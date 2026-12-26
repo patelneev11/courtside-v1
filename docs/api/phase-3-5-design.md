@@ -42,6 +42,14 @@ line-calling features do not change the architecture's v1 boundaries.
   Leaderboards require separate adult opt-in. Reapply eligibility when reading
   projections; neither a prior opt-in nor a historical result exposes a minor
   or unscreened account. No Strava or health-provider connection API is included.
+- Resolve block and report targets server-side from an authorized profile, feed
+  post, match or Gauntlet assignment; never infer an actor from client input.
+  A block in either direction hides affected profiles, feed content, comments,
+  standings, leaderboards and matches before counting, ranking or pagination.
+  Recheck blocks before interaction and match assignment, including Gauntlet.
+  Unresolved blocked matches go to authorized review rather than auto-forfeit.
+  Moderation reports are confidential and do not alter Elo. Honor Score is
+  deferred; contributor identity must remain private if it is introduced.
 
 ## AI Coach and Coach Classes
 

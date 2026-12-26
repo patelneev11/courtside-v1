@@ -47,6 +47,31 @@ describe("Foundation auth API", () => {
     });
   });
 
+  it.each([
+    "https://api.example.com",
+    "http://localhost:4000",
+    "http://127.0.0.1:4000",
+    "http://[::1]:4000",
+    "http://10.0.2.2:4000",
+  ])("allows auth requests to %s", async (baseUrl) => {
+    vi.stubEnv("EXPO_PUBLIC_API_URL", baseUrl);
+    fetchMock.mockResolvedValue(Response.json(session));
+    await expect(signIn(credentials)).resolves.toEqual(session);
+    expect(fetchMock).toHaveBeenCalledWith(`${baseUrl}/api/v1/auth/sign-in`, expect.anything());
+  });
+
+  it.each([
+    "http://api.example.com",
+    "http://localhost.api.example.com",
+    "ws://api.example.com",
+  ])("rejects %s before sending a password or bearer token", async (baseUrl) => {
+    vi.stubEnv("EXPO_PUBLIC_API_URL", baseUrl);
+    const error = { code: "INVALID_API_URL", message: expect.stringContaining("HTTPS") };
+    await expect(signIn(credentials)).rejects.toMatchObject(error);
+    await expect(getSession(session.token)).rejects.toMatchObject(error);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("signs out using Bearer auth and accepts an empty response", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     await expect(signOut(session.token)).resolves.toBeUndefined();

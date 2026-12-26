@@ -26,12 +26,23 @@ export class ApiError extends Error {
 
 type ErrorBody = { code?: string; message?: string; fieldErrors?: FieldErrors };
 
+function authBaseUrl(value: string) {
+  const baseUrl = value.trim().replace(/\/+$/, "");
+  const https = /^https:\/\/[^\s/\\?#]+(?:\/|$)/i;
+  // React Native's URL.hostname does not handle IPv6 literals.
+  const localHttp = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|10\.0\.2\.2)(?::\d{1,5})?(?:\/|$)/i;
+  if (!https.test(baseUrl) && !localHttp.test(baseUrl)) {
+    throw new ApiError(0, "INVALID_API_URL", "Set EXPO_PUBLIC_API_URL to an HTTPS URL. HTTP is only allowed for local development hosts.");
+  }
+  return baseUrl;
+}
+
 async function request(
   route: string,
   method: "GET" | "POST",
   { body, token }: { body?: SignUpInput | SignInInput; token?: string } = {},
 ) {
-  const baseUrl = (process.env.EXPO_PUBLIC_API_URL || "http://localhost:4000").replace(/\/+$/, "");
+  const baseUrl = authBaseUrl(process.env.EXPO_PUBLIC_API_URL || "http://localhost:4000");
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/v1/auth/${route}`, {

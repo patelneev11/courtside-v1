@@ -77,6 +77,17 @@ transaction. Reservations serialize across the same court or coach, and replacem
 stale holds and pending court bookings. Cancellations must start before the reservation;
 the service can finalize a pending cancellation after the slot starts.
 
+The service stores provider reconciliation in `court_bookings.provider_booking_ref`,
+`provider_sync_status`, and `provider_synced_at`. Players can read their own sync status,
+not the provider reference or timestamp. Clubs expose `external_booking_url` under ordinary
+club visibility; `adapter_config` is service-only and must not contain credentials.
+
+Signed-in users can discover open availability for adult coaches in `coach_openings` through
+the published coach directory. Coaches can create, edit, or cancel their own open slots
+without a court; the service manages court-linked openings and marks openings booked.
+Open or booked openings for the same coach cannot overlap. Openings are inventory, not
+court reservations; lesson confirmation still checks court and coach reservations.
+
 The service role manages provider and Stripe IDs, invite-code admissions, age eligibility and
 review moderation, but cannot read the player's virtual bag or edit settled amounts. Only the
 booking owner can pay for a non-split booking; split bookings allow one successful payment per
@@ -90,6 +101,8 @@ writes enqueue push and email rows separately; workers must deduplicate delivery
 Auth.js sets `age_screened_at` and `is_minor` together at signup. A null marker is unscreened;
 never backfill from a default `is_minor = false`. One-on-one lessons and non-draft coaching
 require screened adults, but a coach can cancel an existing class after losing eligibility.
+The service can insert a player profile and its initial `courtside_rating` in one statement
+once the user has the player role, including when the role is granted in the same transaction.
 Classes may admit screened adults, screened juniors, or both, and enrollment requires the coach
 to remain eligible. Only the service can publish a class with a court, after verifying club and
 court authorization. Classes are limited to eight hours and cannot recur.

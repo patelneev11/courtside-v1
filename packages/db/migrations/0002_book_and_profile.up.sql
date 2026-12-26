@@ -5,11 +5,21 @@ CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA courtside_booking_extensio
 
 ALTER TABLE app.users ADD COLUMN age_screened_at timestamptz;
 
+GRANT INSERT (user_id, display_name, self_reported_utr, self_reported_ntrp, courtside_rating,
+  rating_confidence, dominant_hand, backhand_style, preferred_surface, home_city, home_state,
+  home_zip, home_radius_miles) ON app.player_profiles TO courtside_service;
+CREATE POLICY player_profiles_service_insert ON app.player_profiles FOR INSERT TO courtside_service
+  WITH CHECK (EXISTS (
+    SELECT FROM app.user_roles WHERE user_id = player_profiles.user_id AND role = 'player'
+  ));
+
 CREATE TABLE app.clubs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   external_provider text,
   external_club_id text,
+  external_booking_url text,
+  adapter_config jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(adapter_config) = 'object'),
   address text NOT NULL,
   city text NOT NULL,
   state text NOT NULL,
@@ -38,6 +48,25 @@ CREATE TABLE app.courts (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (club_id, external_court_id),
   UNIQUE (club_id, id)
+);
+
+CREATE TABLE app.coach_openings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  coach_id uuid NOT NULL REFERENCES app.coach_profiles(user_id) ON DELETE RESTRICT,
+  club_id uuid REFERENCES app.clubs(id) ON DELETE RESTRICT,
+  court_id uuid,
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL,
+  rate_cents integer NOT NULL CHECK (rate_cents >= 0),
+  currency text NOT NULL DEFAULT 'usd' CHECK (currency ~ '^[a-z]{3}$'),
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'booked', 'cancelled')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (ends_at > starts_at AND ends_at - starts_at <= interval '8 hours'),
+  CHECK (court_id IS NULL OR club_id IS NOT NULL),
+  FOREIGN KEY (club_id, court_id) REFERENCES app.courts(club_id, id) ON DELETE RESTRICT,
+  EXCLUDE USING gist (coach_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&)
+    WHERE (status IN ('open', 'booked'))
 );
 
 CREATE TABLE app.court_availability (
@@ -98,6 +127,10 @@ CREATE TABLE app.court_bookings (
   currency text NOT NULL DEFAULT 'usd' CHECK (currency ~ '^[a-z]{3}$'),
   split_payment_enabled boolean NOT NULL DEFAULT false,
   confirmation_code text UNIQUE,
+  provider_booking_ref text,
+  provider_sync_status text NOT NULL DEFAULT 'not_required'
+    CHECK (provider_sync_status IN ('not_required', 'pending', 'synced', 'failed')),
+  provider_synced_at timestamptz,
   cancelled_at timestamptz,
   cancellation_reason text,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -379,6 +412,8 @@ CREATE INDEX court_bookings_court_time_idx ON app.court_bookings (court_id, star
 CREATE UNIQUE INDEX court_bookings_live_slot_idx ON app.court_bookings (availability_id)
   WHERE status IN ('pending', 'confirmed', 'cancellation_pending');
 CREATE INDEX coach_lessons_coach_time_idx ON app.coach_lessons (coach_id, starts_at);
+CREATE INDEX coach_openings_open_coach_time_idx ON app.coach_openings (coach_id, starts_at)
+  WHERE status = 'open';
 CREATE INDEX coach_lessons_player_time_idx ON app.coach_lessons (player_id, starts_at);
 CREATE INDEX coach_classes_coach_time_idx ON app.coach_classes (coach_id, starts_at);
 CREATE INDEX coach_classes_club_time_idx ON app.coach_classes (club_id, starts_at);
@@ -410,7 +445,7 @@ DECLARE
   relation text;
 BEGIN
   FOREACH relation IN ARRAY ARRAY[
-    'clubs', 'courts', 'court_availability', 'court_holds', 'court_bookings', 'coach_lessons',
+    'clubs', 'courts', 'coach_openings', 'court_availability', 'court_holds', 'court_bookings', 'coach_lessons',
     'coach_classes', 'class_rosters', 'class_waitlists', 'subscriptions', 'payments', 'refunds',
     'payouts', 'coach_reviews', 'player_bag_items', 'idempotency_keys', 'payment_events',
     'booking_confirmation_outbox'
@@ -847,17 +882,20 @@ REVOKE ALL ON FUNCTION app.set_booking_payment_payer() FROM PUBLIC;
 CREATE TRIGGER payments_set_booking_payer BEFORE INSERT OR UPDATE OF booking_id, payer_id, booking_split
   ON app.payments FOR EACH ROW EXECUTE FUNCTION app.set_booking_payment_payer();
 
-GRANT SELECT (id, name, address, city, state, zip, latitude, longitude, timezone, is_active,
+GRANT SELECT (id, name, external_booking_url, address, city, state, zip, latitude, longitude, timezone, is_active,
   is_public, created_at, updated_at) ON app.clubs TO courtside_app;
 GRANT SELECT (id, club_id, name, surface, is_indoor, has_lights, is_active, created_at, updated_at)
   ON app.courts TO courtside_app;
+GRANT SELECT, INSERT (coach_id, club_id, starts_at, ends_at, rate_cents, currency),
+  UPDATE (club_id, starts_at, ends_at, rate_cents, currency, status)
+  ON app.coach_openings TO courtside_app;
 GRANT SELECT (id, court_id, club_id, starts_at, ends_at, price_cents, currency, status,
   created_at, updated_at) ON app.court_availability TO courtside_app;
 GRANT SELECT (id, availability_id, court_id, club_id, player_id, starts_at, ends_at, status,
   expires_at, created_at, updated_at) ON app.court_holds TO courtside_app;
 GRANT SELECT (id, player_id, club_id, court_id, availability_id, hold_id, starts_at, ends_at, status,
     subtotal_cents, platform_fee_cents, total_cents, currency, split_payment_enabled,
-    confirmation_code, expires_at, cancelled_at, cancellation_reason, created_at, updated_at),
+    confirmation_code, provider_sync_status, expires_at, cancelled_at, cancellation_reason, created_at, updated_at),
   UPDATE (status, cancellation_reason)
   ON app.court_bookings TO courtside_app;
 GRANT SELECT (id, coach_id, player_id, club_id, court_id, starts_at, ends_at, status, rate_cents,
@@ -900,6 +938,31 @@ CREATE POLICY clubs_read_public ON app.clubs FOR SELECT TO courtside_app, CURREN
   USING (is_active AND is_public AND app.current_user_id() IS NOT NULL);
 CREATE POLICY courts_read_public ON app.courts FOR SELECT TO courtside_app, CURRENT_USER
   USING (is_active AND EXISTS (SELECT FROM app.clubs WHERE id = courts.club_id));
+CREATE POLICY coach_openings_read_public ON app.coach_openings FOR SELECT TO courtside_app
+  USING (
+    status = 'open' AND EXISTS (SELECT FROM app.coach_directory WHERE user_id = coach_id)
+    AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_openings.club_id))
+    AND (court_id IS NULL OR EXISTS (SELECT FROM app.courts WHERE id = coach_openings.court_id))
+  );
+CREATE POLICY coach_openings_read_own ON app.coach_openings FOR SELECT TO courtside_app
+  USING (coach_id = app.current_user_id() AND EXISTS (
+    SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach'
+  ));
+CREATE POLICY coach_openings_insert_own ON app.coach_openings FOR INSERT TO courtside_app
+  WITH CHECK (
+    coach_id = app.current_user_id() AND court_id IS NULL AND status = 'open'
+    AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_openings.club_id))
+    AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
+  );
+CREATE POLICY coach_openings_update_own ON app.coach_openings FOR UPDATE TO courtside_app
+  USING (coach_id = app.current_user_id() AND court_id IS NULL AND status = 'open')
+  WITH CHECK (
+    coach_id = app.current_user_id() AND court_id IS NULL AND status IN ('open', 'cancelled')
+    AND (status = 'cancelled' OR club_id IS NULL OR EXISTS (
+      SELECT FROM app.clubs WHERE id = coach_openings.club_id
+    ))
+    AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
+  );
 CREATE POLICY court_availability_read_for_slot_check ON app.court_availability FOR SELECT TO CURRENT_USER
   USING (status IN ('open', 'held'));
 CREATE POLICY court_holds_read_for_slot_check ON app.court_holds FOR SELECT TO CURRENT_USER
@@ -1138,7 +1201,7 @@ CREATE POLICY player_bag_items_own ON app.player_bag_items FOR ALL TO courtside_
   USING (user_id = app.current_user_id())
   WITH CHECK (user_id = app.current_user_id());
 
-GRANT SELECT, INSERT, UPDATE ON app.clubs, app.courts, app.court_availability, app.court_holds,
+GRANT SELECT, INSERT, UPDATE ON app.clubs, app.courts, app.coach_openings, app.court_availability, app.court_holds,
   app.court_bookings, app.coach_lessons, app.coach_classes, app.class_rosters, app.class_waitlists,
   app.coach_reviews TO courtside_service;
 GRANT SELECT, INSERT, UPDATE (tier, billing_interval, status, trial_ends_at, current_period_start,
@@ -1169,7 +1232,7 @@ DECLARE
   relation text;
 BEGIN
   FOREACH relation IN ARRAY ARRAY[
-    'clubs', 'courts', 'court_availability', 'court_holds', 'court_bookings', 'coach_lessons',
+    'clubs', 'courts', 'coach_openings', 'court_availability', 'court_holds', 'court_bookings', 'coach_lessons',
     'coach_classes', 'class_rosters', 'class_waitlists', 'subscriptions', 'payments', 'refunds',
     'payouts', 'coach_reviews', 'payment_events'
   ] LOOP

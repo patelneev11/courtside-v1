@@ -42,7 +42,7 @@ DECLARE
   sensitive_column text;
 BEGIN
   FOR relation, expected IN
-    SELECT * FROM (VALUES ('clubs',3), ('courts',4), ('court_availability',6), ('court_holds',2),
+    SELECT * FROM (VALUES ('clubs',3), ('courts',4), ('coach_openings',1), ('court_availability',6), ('court_holds',2),
       ('court_bookings',2), ('coach_lessons',2), ('coach_classes',3), ('class_rosters',2),
       ('class_waitlists',1), ('subscriptions',3), ('payments',2), ('refunds',2), ('payouts',2),
       ('coach_reviews',2), ('player_bag_items',2)) AS fixtures(name, rows)
@@ -91,9 +91,12 @@ BEGIN
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.booking_confirmation_outbox WHERE roster_id IS NOT NULL', 4);
 END;
 $$;
-\echo 'PASS: all nineteen Phase 2 tables force RLS; pilot fixture counts and sensitive grants'
+\echo 'PASS: all twenty Phase 2 tables force RLS; pilot fixture counts and sensitive grants'
 
 UPDATE app.users SET is_minor = true WHERE id = '00000000-0000-4000-8000-000000000002';
+
+INSERT INTO app.coach_openings (coach_id, starts_at, ends_at, rate_cents)
+VALUES ('00000000-0000-4000-8000-000000000004', '2030-06-17 10:00-05', '2030-06-17 11:00-05', 6500);
 
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '';
@@ -106,7 +109,7 @@ DECLARE
   coach constant uuid := '00000000-0000-4000-8000-000000000003';
   class constant uuid := '25000000-0000-4000-8000-000000000001';
 BEGIN
-  FOREACH relation IN ARRAY ARRAY['clubs','courts','court_availability','court_holds','court_bookings',
+  FOREACH relation IN ARRAY ARRAY['clubs','courts','coach_openings','court_availability','court_holds','court_bookings',
     'coach_lessons','coach_classes','class_rosters','class_waitlists','subscriptions',
     'payments','refunds','payouts','coach_reviews','player_bag_items'] LOOP
     PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.%I', relation), 0);
@@ -151,6 +154,13 @@ DECLARE
      VALUES (%L, %L, ''2030-06-16 11:00-05'', ''2030-06-16 12:00-05'', ''Serve practice'')';
 BEGIN
   PERFORM pg_temp.expect_rows('SELECT address, latitude, longitude FROM app.clubs', 2);
+  PERFORM pg_temp.expect_rows('SELECT external_booking_url FROM app.clubs WHERE external_booking_url IS NOT NULL', 1);
+  PERFORM pg_temp.expect_denied('SELECT adapter_config FROM app.clubs');
+  PERFORM pg_temp.expect_denied('UPDATE app.clubs SET external_booking_url = NULL');
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_bookings WHERE provider_sync_status = ''not_required''', 1);
+  PERFORM pg_temp.expect_denied('SELECT provider_booking_ref, provider_synced_at FROM app.court_bookings');
+  PERFORM pg_temp.expect_denied('UPDATE app.court_bookings SET provider_sync_status = ''synced''');
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_openings', 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clubs WHERE city = ''Palatine''', 0);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.courts', 2);
   PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_availability WHERE id = %L', open_slot), 1);
@@ -357,6 +367,11 @@ $$;
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000003';
 DO $$
 DECLARE
+  coach constant uuid := '00000000-0000-4000-8000-000000000003';
+  other_coach constant uuid := '00000000-0000-4000-8000-000000000004';
+  create_opening constant text :=
+    'INSERT INTO app.coach_openings (coach_id, starts_at, ends_at, rate_cents)
+     VALUES (%L, %L, %L, 8500)';
   create_court_class constant text :=
     'INSERT INTO app.coach_classes
      (coach_id, club_id, court_id, title, starts_at, ends_at, max_players, status)
@@ -364,6 +379,13 @@ DECLARE
        ''21000000-0000-4000-8000-000000000001'', ''Court class'', ''2031-01-01 12:00+00'',
        ''2031-01-01 13:00+00'', 6, %L)';
 BEGIN
+  PERFORM pg_temp.expect_denied(format(create_opening, other_coach, '2030-06-17 11:00-05', '2030-06-17 12:00-05'));
+  PERFORM pg_temp.expect_error(format(create_opening, coach, '2030-06-17 10:30-05', '2030-06-17 11:30-05'), '23P01');
+  PERFORM pg_temp.expect_rows(format(create_opening, coach, '2030-06-17 11:00-05', '2030-06-17 12:00-05'), 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_openings SET status = ''booked'' WHERE court_id IS NULL');
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_openings SET status = ''cancelled'' WHERE court_id IS NULL', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_openings SET status = ''cancelled'' WHERE court_id IS NOT NULL', 0);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_openings SET court_id = NULL');
   PERFORM pg_temp.expect_denied(format(create_court_class, 'published'));
   PERFORM pg_temp.expect_rows(format(create_court_class, 'draft'), 1);
   PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET status = ''published'' WHERE title = ''Court class''');
@@ -378,9 +400,16 @@ DO $$
 BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET status = ''published'',
     ends_at = starts_at + interval ''8 hours'' WHERE title = ''Court class''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_openings SET status = ''booked'' WHERE court_id IS NOT NULL', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clubs WHERE adapter_config ->> ''location'' = ''arlington''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.court_bookings SET provider_booking_ref = ''fixture-booking'',
+    provider_sync_status = ''synced'', provider_synced_at = now() WHERE hold_id IS NOT NULL', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_bookings WHERE provider_booking_ref = ''fixture-booking''
+    AND provider_sync_status = ''synced'' AND provider_synced_at IS NOT NULL', 1);
 END;
 $$;
 \echo 'PASS: coaches can draft court classes but cannot publish them; class duration and recurrence are constrained'
+\echo 'PASS: coach openings and provider data enforce request-role and service boundaries'
 
 SET LOCAL ROLE courtside_auth;
 
@@ -388,7 +417,7 @@ DO $$
 DECLARE
   relation text;
 BEGIN
-  FOREACH relation IN ARRAY ARRAY['clubs','courts','court_availability','court_holds','court_bookings',
+  FOREACH relation IN ARRAY ARRAY['clubs','courts','coach_openings','court_availability','court_holds','court_bookings',
     'coach_lessons','coach_classes','class_rosters','class_waitlists','subscriptions',
     'payments','refunds','payouts','coach_reviews','player_bag_items','reservation_guards',
     'idempotency_keys','payment_events','booking_confirmation_outbox'] LOOP
@@ -953,5 +982,30 @@ BEGIN
 END;
 $$;
 \echo 'PASS: age gates, inactive venues, ended memberships and revoked coach access'
+
+RESET ROLE;
+INSERT INTO app.users (id, email) VALUES
+  ('29000000-0000-4000-8000-000000000001', 'profile-init-player@example.test'),
+  ('29000000-0000-4000-8000-000000000002', 'profile-init-no-role@example.test');
+
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.user_roles (user_id, role) VALUES ('29000000-0000-4000-8000-000000000001', 'player');
+DO $$
+DECLARE
+  player constant uuid := '29000000-0000-4000-8000-000000000001';
+  non_player constant uuid := '29000000-0000-4000-8000-000000000002';
+  init_profile constant text :=
+    'INSERT INTO app.player_profiles (user_id, display_name, courtside_rating, rating_confidence)
+     VALUES (%L, ''New Profile'', 1675.25, ''provisional'')';
+BEGIN
+  PERFORM pg_temp.expect_denied(format(init_profile, non_player));
+  PERFORM pg_temp.expect_denied(format('INSERT INTO app.player_profiles (user_id, subscription_tier)
+    VALUES (%L, ''grand_slam'')', player));
+  PERFORM pg_temp.expect_rows(format(init_profile, player), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.player_profiles
+    WHERE user_id = %L AND courtside_rating = 1675.25 AND rating_confidence = ''provisional''', player), 1);
+END;
+$$;
+\echo 'PASS: service can initialize a profile and rating atomically only for a player'
 
 ROLLBACK;

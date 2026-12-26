@@ -18,6 +18,7 @@ DROP TABLE app.court_bookings;
 DROP TABLE app.court_holds;
 DROP TABLE app.court_availability;
 DROP FUNCTION app.is_public_slot_open(uuid);
+DROP TABLE app.coach_openings;
 DROP TABLE app.courts;
 DROP TABLE app.clubs;
 DROP TABLE app.reservation_guards;
@@ -37,6 +38,10 @@ DROP FUNCTION app.enforce_booking_reservation();
 DROP FUNCTION app.lock_booking_resource(text, uuid);
 
 DROP POLICY users_service_age_update ON app.users;
+DROP POLICY player_profiles_service_insert ON app.player_profiles;
+REVOKE INSERT (user_id, display_name, self_reported_utr, self_reported_ntrp, courtside_rating,
+  rating_confidence, dominant_hand, backhand_style, preferred_surface, home_city, home_state,
+  home_zip, home_radius_miles) ON app.player_profiles FROM courtside_service;
 DROP POLICY users_service_age_read ON app.users;
 DROP POLICY users_read_for_booking_checks ON app.users;
 REVOKE SELECT (id, is_minor, age_screened_at), UPDATE (is_minor, age_screened_at)

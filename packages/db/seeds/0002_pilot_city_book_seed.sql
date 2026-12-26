@@ -7,13 +7,14 @@ WHERE age_screened_at IS NULL AND NOT is_minor AND id IN (
 );
 
 INSERT INTO app.clubs (id, name, external_provider, external_club_id, address, city, state, zip,
-  latitude, longitude, timezone, is_public) VALUES
+  latitude, longitude, timezone, is_public, external_booking_url, adapter_config) VALUES
   ('20000000-0000-4000-8000-000000000001', 'Arlington Pilot Tennis', 'pilot', 'arlington',
-    '1 Fixture Way', 'Arlington Heights', 'IL', '60005', 42.088400, -87.980600, 'America/Chicago', true),
+    '1 Fixture Way', 'Arlington Heights', 'IL', '60005', 42.088400, -87.980600, 'America/Chicago', true,
+    'https://arlington.example.test/book', '{"location":"arlington"}'),
   ('20000000-0000-4000-8000-000000000002', 'Schaumburg Pilot Racquet', 'pilot', 'schaumburg',
-    '2 Fixture Way', 'Schaumburg', 'IL', '60193', 42.033400, -88.083400, 'America/Chicago', true),
+    '2 Fixture Way', 'Schaumburg', 'IL', '60193', 42.033400, -88.083400, 'America/Chicago', true, NULL, '{}'),
   ('20000000-0000-4000-8000-000000000003', 'Palatine Pilot Tennis', 'pilot', 'palatine',
-    '3 Fixture Way', 'Palatine', 'IL', '60067', 42.110300, -88.034200, 'America/Chicago', false)
+    '3 Fixture Way', 'Palatine', 'IL', '60067', 42.110300, -88.034200, 'America/Chicago', false, NULL, '{}')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.courts (id, club_id, name, surface, is_indoor, has_lights, external_court_id, is_active)
@@ -27,6 +28,12 @@ VALUES
   ('21000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000001',
     'Court 2', 'hard', false, true, 'court-2', false)
 ON CONFLICT DO NOTHING;
+
+INSERT INTO app.coach_openings (id, coach_id, club_id, court_id, starts_at, ends_at, rate_cents) VALUES
+  ('21100000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003',
+    '20000000-0000-4000-8000-000000000001', '21000000-0000-4000-8000-000000000001',
+    '2030-06-17 10:00-05', '2030-06-17 11:00-05', 8500)
+ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO app.court_availability (id, club_id, court_id, starts_at, ends_at, price_cents, status,
   external_slot_id) VALUES

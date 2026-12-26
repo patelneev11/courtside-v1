@@ -2,6 +2,7 @@ export * from './admission.js';
 export * from './limits.js';
 export * from './ports.js';
 export * from './publisher.js';
+export * from './safety.js';
 export * from './sandbox/provider.js';
 export * from './sandbox/queue.js';
 export * from './sandbox/store.js';

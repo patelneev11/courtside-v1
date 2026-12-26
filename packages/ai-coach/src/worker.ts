@@ -11,6 +11,7 @@ import {
   type JobStore,
   type ProviderInput,
 } from './ports.js';
+import { guardInjurySafety } from './safety.js';
 import {
   callUsageSchema,
   clipAnalysisResultSchema,
@@ -152,7 +153,8 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   }
   const result = clipAnalysisResultSchema.safeParse(response.result);
   if (!result.success || !fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });
-  return finish({ status: 'succeeded', result: result.data });
+  const safe = guardInjurySafety(job.statedInjuries, result.data);
+  return finish(safe ? { status: 'succeeded', result: safe } : { status: 'failed', reason: 'unsafe_result' });
 }
 
 export async function expireOverdueJobs(deps: WorkerDeps): Promise<void> {

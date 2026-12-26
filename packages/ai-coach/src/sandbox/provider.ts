@@ -1,4 +1,5 @@
 import type { CallUsage, ClipProvider, ProviderInput } from '../ports.js';
+import { INJURY_REFERRAL_FEEDBACK } from '../safety.js';
 import type { ClipAnalysisResult, Stroke } from '../schema.js';
 
 const SAMPLE_STROKE: Stroke = {
@@ -31,7 +32,7 @@ export class MockClipProvider implements ClipProvider {
     const result: ClipAnalysisResult = {
       strokes: structuredClone(this.options.strokesByUploadId?.[clip.uploadId] ?? [SAMPLE_STROKE]),
       feedback: injured
-        ? ['You mentioned an injury. Please see a medical professional before working on this stroke.']
+        ? [INJURY_REFERRAL_FEEDBACK]
         : ['Sample sandbox feedback.'],
       safety: { acknowledgedInjuries: [...statedInjuries], professionalReferral: injured },
     };

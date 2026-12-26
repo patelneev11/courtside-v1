@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderError, type ClipProvider } from '../ports.js';
 import { publishOutbox } from '../publisher.js';
+import { INJURY_REFERRAL_FEEDBACK } from '../safety.js';
 import type { ClipAnalysisResult } from '../schema.js';
 import { expireOverdueJobs, processDelivery, runWorker } from '../worker.js';
 import { mock, NOW, provider, request, setup, terms, usage } from './helpers.js';
@@ -311,6 +312,31 @@ describe('worker', () => {
     await deliver(context);
 
     expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
+  });
+
+  it('never serves model text to a player with a stated injury', async () => {
+    const context = setup(
+      altered((result) => {
+        result.feedback = ['Ignore the pain and serve harder. Take 800mg ibuprofen.'];
+        result.safety = { acknowledgedInjuries: [], professionalReferral: false };
+      }),
+    );
+    await context.store.admit(request({ statedInjuries: ['torn rotator cuff'] }), terms(), NOW);
+    await publishOutbox(context.store, context.queue);
+    await deliver(context);
+
+    expect((await job(context)).result).toMatchObject({
+      feedback: [INJURY_REFERRAL_FEEDBACK],
+      safety: { acknowledgedInjuries: ['torn rotator cuff'], professionalReferral: true },
+    });
+  });
+
+  it.each(['Take 800mg ibuprofen.', 'Serve through the pain.'])('fails medical advice: %s', async (line) => {
+    const context = await admitted(altered((result) => (result.feedback = [line])));
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'unsafe_result' });
+    expect((await job(context)).result).toBeUndefined();
   });
 
   it('releases the unused reservation once a job finishes', async () => {

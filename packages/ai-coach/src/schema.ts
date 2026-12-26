@@ -63,7 +63,7 @@ export type Stroke = z.infer<typeof strokeSchema>;
 export type ClipAnalysisResult = z.infer<typeof clipAnalysisResultSchema>;
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'expired';
-export type FailureReason = 'deadline_exceeded' | 'provider_error' | 'provider_timeout' | 'invalid_result' | 'token_limit_exceeded' | 'attempts_exhausted';
+export type FailureReason = 'deadline_exceeded' | 'provider_error' | 'provider_timeout' | 'invalid_result' | 'token_limit_exceeded' | 'unsafe_result' | 'attempts_exhausted';
 
 export interface ClipAnalysisJob {
   id: string;

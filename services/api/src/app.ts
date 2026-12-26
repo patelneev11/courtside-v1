@@ -7,40 +7,62 @@ import {
   loginCsrfCookieName, loginCsrfMaxAge, matchesCsrfToken, openLoginCsrfToken, sealLoginCsrfToken,
   sessionCookieName, sessionCsrfToken, sessionMaxAge,
 } from "./auth/session.js";
+import { BookingService } from "./booking.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
-import { EmailAlreadyExists, type AuthStore } from "./db/types.js";
-import { cookieToken, requireSession, sessionCookieToken } from "./middleware/auth.js";
+import type { BookStore } from "./db/book-store.js";
+import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
+import type { StripeAdapter } from "./integrations/types.js";
+import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
+import { bookingInput, entityId, idempotencyKey, joinClassInput } from "./schemas/book.js";
+import {
+  accountUpdate, coachProfileInput, coachQuery, coachUserId, openingQuery, pageOffset, pageQuery, pageResult,
+  parseProfileInput, playerProfileInput,
+} from "./schemas/profile.js";
 
-type ApiOptions = { store: AuthStore; origin: string; authSecret: string; rateLimit?: AuthRateLimitOptions; trustProxy?: boolean };
+type ApiOptions = {
+  store: AuthStore;
+  origin: string;
+  authSecret: string;
+  rateLimit?: AuthRateLimitOptions;
+  trustProxy?: boolean;
+  booking?: { store: BookStore; stripe: StripeAdapter; webhookSecret: string; joinRateLimit?: AuthRateLimitOptions };
+};
 
 function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(body));
 }
 
-async function readJson(request: IncomingMessage) {
-  if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
-    throw new ApiError("VALIDATION_ERROR");
-  }
+async function readBody(request: IncomingMessage, maxBytes: number) {
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
     bytes += chunk.length;
-    if (bytes > 16 * 1024) throw new ApiError("VALIDATION_ERROR");
+    if (bytes > maxBytes) throw new ApiError("VALIDATION_ERROR");
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(request: IncomingMessage) {
+  if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new ApiError("VALIDATION_ERROR");
+  }
+  const body = await readBody(request, 16 * 1024);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    return JSON.parse(body.toString("utf8")) as unknown;
   } catch {
     throw new ApiError("VALIDATION_ERROR");
   }
 }
 
-export function createApiServer({ store, origin, authSecret, rateLimit, trustProxy = false }: ApiOptions) {
+export function createApiServer({ store, origin, authSecret, rateLimit, trustProxy = false, booking }: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
+  const bookingService = booking && new BookingService(booking.store, store, booking.stripe);
+  const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
   const bootstrapCookie = (value: string, maxAge: number) =>
@@ -107,7 +129,7 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
         const account = await store.register({
           name: name ?? null, email, passwordHash: await hashPassword(password), role, isMinor,
         });
-        return json(response, 201, account);
+        return json(response, 201, publicAccount(account));
       }
 
       if (method === "GET" && path === "/api/v1/auth/csrf") {
@@ -135,7 +157,8 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
         const { expires } = await adapter.createSession({
           sessionToken, userId: account.id, expires: new Date(Date.now() + sessionMaxAge * 1000),
         });
-        const session = { account, expiresAt: expires, csrfToken: transport === "cookie" ? sessionCsrfToken(sessionToken) : null };
+        const session = { account: publicAccount(account), expiresAt: expires,
+          csrfToken: transport === "cookie" ? sessionCsrfToken(sessionToken) : null };
         if (transport === "bearer") return json(response, 200, { transport, session, accessToken: sessionToken });
         response.setHeader("Set-Cookie", [cookie(sessionToken, sessionMaxAge), bootstrapCookie("", 0)]);
         return json(response, 200, { transport, session });
@@ -153,10 +176,154 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
 
       if (method === "GET" && (path === "/api/v1/auth/session" || path === "/api/v1/me")) {
         const { user, session } = await requireSession(request, adapter);
-        const account = await getAccount(user.id);
+        const account = publicAccount(await getAccount(user.id));
         if (path === "/api/v1/me") return json(response, 200, account);
         const csrfToken = request.headers.authorization === undefined ? sessionCsrfToken(session.sessionToken) : null;
         return json(response, 200, { account, expiresAt: session.expires, csrfToken });
+      }
+
+      if (method === "PATCH" && path === "/api/v1/me") {
+        const { user, session } = await requireSession(request, adapter);
+        if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+        const input = parseProfileInput(accountUpdate, await readJson(request));
+        const account = await store.updateAccount(user.id, input);
+        if (!account) throw new ApiError("UNAUTHENTICATED");
+        return json(response, 200, publicAccount(account));
+      }
+
+      if ((method === "GET" || method === "PUT") && (path === "/api/v1/profiles/player/me" || path === "/api/v1/profiles/coach/me")) {
+        const { user, session } = await requireSession(request, adapter);
+        const account = await getAccount(user.id);
+        const isPlayer = path === "/api/v1/profiles/player/me";
+        requireRole(account.roles, isPlayer ? "player" : "coach");
+        if (method === "GET") {
+          const profile = isPlayer ? await store.getPlayerProfile(user.id) : await store.getCoachProfile(user.id);
+          if (!profile) throw new ApiError("PROFILE_NOT_FOUND");
+          return json(response, 200, profile);
+        }
+        if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+        if (isPlayer) {
+          const input = parseProfileInput(playerProfileInput, await readJson(request));
+          const saved = await store.putPlayerProfile(user.id, input);
+          if (!saved) throw new ApiError("PROFILE_ALREADY_INITIALIZED");
+          return json(response, saved.created ? 201 : 200, saved.profile);
+        }
+        const input = parseProfileInput(coachProfileInput, await readJson(request));
+        if (input.isPublic) {
+          if (store.requiresAgeScreening && !account.ageScreenedAt) throw new ApiError("AGE_INELIGIBLE");
+          if (account.isMinor) throw new ApiError("MINOR_COACH_PUBLICATION_FORBIDDEN");
+        }
+        const saved = await store.putCoachProfile(user.id, input);
+        return json(response, saved.created ? 201 : 200, saved.profile);
+      }
+
+      if (method === "GET" && path === "/api/v1/coaches") {
+        const { user } = await requireSession(request, adapter);
+        const { city, state, limit, cursor } = parseProfileInput(coachQuery, Object.fromEntries(url.searchParams));
+        const scope = JSON.stringify([path, city, state]);
+        const offset = pageOffset(cursor, scope);
+        const items = await store.listCoaches(user.id, { city, state, limit, offset });
+        return json(response, 200, pageResult(items, limit, offset, scope));
+      }
+
+      const coachPath = method === "GET" && /^\/api\/v1\/coaches\/([^/]+)(\/availability)?$/.exec(path);
+      if (coachPath) {
+        const { user } = await requireSession(request, adapter);
+        const id = parseProfileInput(coachUserId, coachPath[1]);
+        if (!coachPath[2]) {
+          const coach = await store.getCoach(user.id, id);
+          if (!coach) throw new ApiError("COACH_NOT_FOUND");
+          return json(response, 200, coach);
+        }
+        const { startsAt, endsAt, limit, cursor } = parseProfileInput(openingQuery, Object.fromEntries(url.searchParams));
+        const scope = JSON.stringify([id, startsAt, endsAt]);
+        const offset = pageOffset(cursor, scope);
+        const openings = await store.listCoachAvailability(user.id, id, { startsAt, endsAt, offset, limit });
+        if (!openings) throw new ApiError("COACH_NOT_FOUND");
+        return json(response, 200, { ...pageResult(openings.items, limit, offset, scope), timezone: openings.timezone });
+      }
+
+      if (method === "GET" && path === "/api/v1/me/entitlements") {
+        const { user } = await requireSession(request, adapter);
+        return json(response, 200, await store.getEntitlements(await getAccount(user.id)));
+      }
+
+      if (booking && bookingService) {
+        const bookStore = bookingService.store;
+        if (method === "POST" && path === "/api/v1/webhooks/stripe") {
+          if (!booking.webhookSecret) throw new ApiError("WEBHOOK_UNAVAILABLE");
+          const signature = request.headers["stripe-signature"];
+          if (typeof signature !== "string" || !signature) throw new ApiError("INVALID_WEBHOOK_SIGNATURE");
+          await bookingService.receive(await readBody(request, 256 * 1024), signature, booking.webhookSecret);
+          response.writeHead(204).end();
+          return;
+        }
+
+        if (method === "GET" && path === "/api/v1/clubs") {
+          await requireSession(request, adapter);
+          const { city, state, cursor, limit } = parseProfileInput(coachQuery, Object.fromEntries(url.searchParams));
+          const scope = JSON.stringify([path, city, state]);
+          const offset = pageOffset(cursor, scope);
+          const items = bookStore.listClubs().map(({ club }) => club)
+            .filter((club) => (city === undefined || club.city === city) && (state === undefined || club.state === state))
+            .sort((a, b) => a.id.localeCompare(b.id)).slice(offset, offset + limit + 1);
+          return json(response, 200, pageResult(items, limit, offset, scope));
+        }
+
+        const clubPath = method === "GET" && /^\/api\/v1\/clubs\/([^/]+)\/availability$/.exec(path);
+        if (clubPath) {
+          await requireSession(request, adapter);
+          const id = parseProfileInput(entityId, clubPath[1]);
+          const { startsAt, endsAt, cursor, limit } = parseProfileInput(openingQuery, Object.fromEntries(url.searchParams));
+          const scope = JSON.stringify([path, startsAt, endsAt]);
+          const offset = pageOffset(cursor, scope);
+          const items = await bookingService.availability(id, startsAt, endsAt);
+          return json(response, 200, pageResult(items.slice(offset, offset + limit + 1), limit, offset, scope));
+        }
+
+        if (method === "GET" && (path === "/api/v1/classes" || path === "/api/v1/bookings")) {
+          const { user } = await requireSession(request, adapter);
+          const { cursor, limit } = parseProfileInput(pageQuery, Object.fromEntries(url.searchParams));
+          const scope = JSON.stringify([path, user.id]);
+          const offset = pageOffset(cursor, scope);
+          if (path === "/api/v1/classes") {
+            const items = bookStore.listClasses().sort((a, b) => a.id.localeCompare(b.id)).slice(offset, offset + limit + 1)
+              .map(({ id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents }) =>
+                ({ id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents }));
+            return json(response, 200, pageResult(items, limit, offset, scope));
+          }
+          const items = bookStore.listOwned(user.id).slice(offset, offset + limit + 1).map((entry) => entry.booking);
+          return json(response, 200, pageResult(items, limit, offset, scope));
+        }
+
+        if (method === "POST" && (path === "/api/v1/bookings" || path === "/api/v1/classes/join-by-code")) {
+          const { user, session } = await requireSession(request, adapter);
+          const account = await getAccount(user.id);
+          requireRole(account.roles, "player");
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          const key = parseProfileInput(idempotencyKey, request.headers["idempotency-key"]);
+          const body = await readJson(request);
+          const result = path === "/api/v1/bookings"
+            ? await bookingService.create(account, parseProfileInput(bookingInput, body), key)
+            : await bookingService.join(account, parseProfileInput(joinClassInput, body).code, key,
+              () => enforceRateLimit(response, limitJoin(clientIp(request), user.id)));
+          return json(response, result.status, result.body);
+        }
+
+        const bookingPath = /^\/api\/v1\/bookings\/([^/]+)(\/cancel)?$/.exec(path);
+        if (bookingPath && (bookingPath[2] ? method === "POST" : method === "GET")) {
+          const { user, session } = await requireSession(request, adapter);
+          const id = parseProfileInput(entityId, bookingPath[1]);
+          if (method === "GET") {
+            const reservation = bookStore.getOwned(user.id, id);
+            if (!reservation) throw new ApiError("BOOKING_NOT_FOUND");
+            return json(response, 200, reservation.booking);
+          }
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          const key = parseProfileInput(idempotencyKey, request.headers["idempotency-key"]);
+          const result = await bookingService.cancel(user.id, id, key);
+          return json(response, result.status, result.body);
+        }
       }
 
       throw new ApiError("NOT_FOUND");

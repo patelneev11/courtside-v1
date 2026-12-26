@@ -7,12 +7,13 @@ import { createCourtsideAuthAdapter } from "../../src/db/adapter.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import { EmailAlreadyExists } from "../../src/db/types.js";
 
-const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL } = process.env;
+const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL } = process.env;
 
 describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuthStore with the PR #4 schema", () => {
   const auth = new Pool({ connectionString: TEST_AUTH_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL, connectionTimeoutMillis: 2000 });
-  const store = new PostgresAuthStore(auth, app);
+  const service = TEST_SERVICE_DATABASE_URL && new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2000 });
+  const store = new PostgresAuthStore(auth, app, service || undefined);
   const suffix = randomUUID();
   const email = `player-${suffix}@example.test`;
   const otherEmail = `Other-${suffix}@Example.test`;
@@ -23,7 +24,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
     try {
       await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [[email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail]]);
     } finally {
-      await Promise.all([auth.end(), app.end()]);
+      await Promise.all([auth.end(), app.end(), service && service.end()]);
     }
   });
 
@@ -117,5 +118,93 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
     await expect(store.register({ email: rejectedEmail, role, name: null, isMinor: false, passwordHash: "fixture" }))
       .rejects.toMatchObject({ code: "42501" });
     expect(await store.getUserByEmail(rejectedEmail)).toBeNull();
+  });
+
+  it("uses request-role RLS for owned profiles and public coach discovery, and service-only rating writes", async () => {
+    const fixture = async (role: "player" | "coach", isMinor: boolean) => {
+      const account = await store.register({
+        email: `${randomUUID()}@${suffix}.example.test`, name: "Fixture", role, isMinor, passwordHash: "fixture",
+      });
+      const token = randomBytes(32).toString("base64url");
+      await store.createSession({ userId: account.id, sessionToken: token, expires: new Date(Date.now() + 60_000) });
+      return { id: account.id, authorization: `Bearer ${token}` };
+    };
+    const server = createApiServer({ store, origin: "https://api.example.test", authSecret: randomBytes(32).toString("base64url") });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("No test server port");
+      const player = await fixture("player", false);
+      const coach = await fixture("coach", false);
+      const minor = await fixture("coach", true);
+      const request = (path: string, authorization: string, method = "GET", body?: unknown) =>
+        fetch(`http://127.0.0.1:${address.port}/api/v1${path}`, {
+          method, headers: { authorization, "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+      const patch = await request("/me", player.authorization, "PATCH", { name: null, image: "https://example.test/a" });
+      expect(patch.status).toBe(200);
+      expect(await patch.json()).toMatchObject({ id: player.id, name: null, image: "https://example.test/a" });
+      expect((await store.getAccount(coach.id))?.name).toBe("Fixture");
+      const playerPath = "/profiles/player/me";
+      expect((await request(playerPath, coach.authorization)).status).toBe(403);
+      expect((await request(playerPath, player.authorization)).status).toBe(404);
+      const created = await request(playerPath, player.authorization, "PUT", {
+        provisionalSkillBand: "4.5", homeZip: "12345", selfReportedUtr: 11.11, selfReportedNtrp: 4.1,
+      });
+      expect(created.status).toBe(201);
+      const rating = service ? 1600 : 1500;
+      expect(await created.json()).toMatchObject({
+        userId: player.id, courtsideRating: rating, homeZip: "12345", selfReportedUtr: 11.11, selfReportedNtrp: 4.1,
+      });
+      await expect(app.query("UPDATE app.player_profiles SET courtside_rating = 42")).rejects.toMatchObject({ code: "42501" });
+      const viewer = await app.connect();
+      try {
+        await viewer.query("BEGIN");
+        await viewer.query("SELECT set_config('app.current_user_id', $1, true)", [coach.id]);
+        expect((await viewer.query("SELECT user_id FROM app.player_profiles WHERE user_id = $1", [player.id])).rowCount).toBe(0);
+      } finally {
+        await viewer.query("ROLLBACK");
+        viewer.release();
+      }
+      if (service) {
+        await service.query("UPDATE app.player_profiles SET subscription_tier = 'masters' WHERE user_id = $1", [player.id]);
+      }
+      expect((await request(playerPath, player.authorization, "PUT", {})).status).toBe(200);
+      expect(await (await request(playerPath, player.authorization)).json()).toMatchObject({ courtsideRating: rating, homeZip: null });
+      const coachPath = "/profiles/coach/me";
+      expect((await request(coachPath, player.authorization)).status).toBe(403);
+      expect((await request(coachPath, coach.authorization)).status).toBe(404);
+      expect((await request(coachPath, coach.authorization, "PUT", {})).status).toBe(201);
+      expect(await (await request(coachPath, coach.authorization)).json()).toMatchObject({ isPublic: false });
+      const detail = `/coaches/${coach.id}`;
+      expect((await request(detail, player.authorization)).status).toBe(404);
+      const blocked = await request(coachPath, minor.authorization, "PUT", { isPublic: true });
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toMatchObject({ error: { code: "MINOR_COACH_PUBLICATION_FORBIDDEN" } });
+      expect((await request(coachPath, coach.authorization, "PUT", { isPublic: true, homeCity: suffix, homeState: "TX" })).status).toBe(200);
+      const listing = await request(`/coaches?city=${suffix}`, player.authorization);
+      expect(listing.status).toBe(200);
+      const published = await request(detail, player.authorization);
+      expect(published.status).toBe(200);
+      const item = await published.json();
+      expect(await listing.json()).toEqual({ items: [item], nextCursor: null });
+      for (const field of ["homeZip", "subscriptionTier", "stripeConnectAccountId"]) expect(item).not.toHaveProperty(field);
+      expect((await request(`/coaches/${minor.id}`, player.authorization)).status).toBe(404);
+      expect((await app.query("SELECT user_id FROM app.coach_directory WHERE user_id = $1", [coach.id])).rowCount).toBe(0);
+      const availability = await request(detail + "/availability?startsAt=2030-01-01T10:00:00Z&endsAt=2030-01-01T11:00:00Z",
+        player.authorization);
+      expect(availability.status).toBe(200);
+      expect(await availability.json()).toEqual({ items: [], timezone: "UTC", nextCursor: null });
+      const entitlements = await request("/me/entitlements", player.authorization);
+      expect(entitlements.status).toBe(200);
+      expect(await entitlements.json()).toEqual({
+        playerMembership: { tier: service ? "masters" : "qualis", billing: { provider: null, trialEndsAt: null } },
+        coachMembership: null, grantedEntitlements: [],
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await auth.query("DELETE FROM app.users WHERE email LIKE $1", [`%@${suffix}.example.test`]);
+    }
   });
 });

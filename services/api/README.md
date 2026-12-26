@@ -15,11 +15,17 @@ npm start
 The in-memory tests use a loopback HTTP server and need no database. To also run
 the PostgreSQL tests, apply PR #4's core migration to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
-credentials. Runtime configuration:
+credentials. Set `TEST_SERVICE_DATABASE_URL` to a third login to verify rating
+seeding against the restricted service role. Runtime configuration:
 
 - `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
   Neither login should own the schema or inherit `courtside_service`.
+- `SERVICE_DATABASE_URL` (optional): a separate login inheriting only
+  `courtside_service`. When omitted, new player profiles retain the database
+  default rating. With PR #4's grants, a configured service login seeds the
+  rating immediately after the profile insert commits, in a separate write.
+  If the seed write fails, the default-rated profile still exists.
 - `AUTH_URL`: public API origin (HTTPS outside local development).
 - `AUTH_SECRET`: high-entropy secret for signing login CSRF cookies. Use the
   same value across API replicas.
@@ -28,6 +34,19 @@ credentials. Runtime configuration:
 Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before
 that file lands, pass its file path to `npm run generate:client -- <path>`.
 The generated client takes a base URL ending in `/api/v1` and has no server imports.
+
+Start a local booking sandbox with `BOOKING_SANDBOX=true`, `AUTH_URL`,
+`AUTH_SECRET` and a fixture `STRIPE_WEBHOOK_SECRET`. The process listens only on
+loopback, uses fake club and Stripe adapters, and does not connect to Postgres
+or contact providers. It starts with one court slot for the following day;
+sign up a sandbox player, then use the club availability endpoint for its slot
+reference. Restarting clears all sandbox state.
+
+Booking routes are disabled in Postgres mode until the follow-up migration can
+persist bookings, idempotency keys, Stripe events and the confirmation outbox
+under the appropriate database roles. The sandbox only enqueues notifications;
+it never sends them. The PR #10 club contract cannot release a hold directly;
+failed bookings retain unresolved holds and block conflicting attempts.
 
 Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a

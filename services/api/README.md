@@ -33,7 +33,7 @@ credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 
 ## Phase 3 competition
 
-Apply migrations `0001`–`0003` before starting the standalone server. Competition uses
+Apply migrations `0001`–`0004` before starting the standalone server. Competition uses
 the existing separate app and service logins. Actor-owned reads and permitted writes
 use the app login with a transaction-local actor ID; operations not granted to the app
 login use the service login. Application locks serialize competition mutations
@@ -41,15 +41,18 @@ against concurrent blocks and assignments.
 
 Run `node dist/compete/generate-week.js <division-uuid> <week-number>` from
 `services/api` with `SERVICE_DATABASE_URL` to generate weekly matches for an active
-adult singles division. Set the three restricted test login URLs described above and
+adult singles division. When the division has pending Stripe payments, supply the same
+test-mode `STRIPE_SECRET_KEY` used for enrollment. Pairing checks those payments before
+selecting players and aborts if their status cannot be checked.
+Set the three restricted test login URLs described above and
 `TEST_COMPETE_SETUP_DATABASE_URL` to the owner of a disposable database to enable
 competition integration tests.
 
-Free enrollments do not require a payment provider. With a loopback `AUTH_URL`,
-the PostgreSQL-backed server simulates successful paid enrollment locally without
-calling an external provider. Non-loopback deployments return
-`BOOKING_PROVIDER_UNAVAILABLE` for paid leagues until a provider is configured.
-Enrollment payment status is never inferred from client input.
+Free enrollments do not require a payment provider. For paid enrollments, run
+the PostgreSQL-backed server with a loopback `AUTH_URL` and a test-mode
+`STRIPE_SECRET_KEY`. Paid leagues return `BOOKING_PROVIDER_UNAVAILABLE` without
+that configuration. The server reads enrollment payment status from Stripe,
+not from client input.
 
 Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before
 that file lands, pass its file path to `npm run generate:client -- <path>`.
@@ -76,8 +79,7 @@ Postgres booking routes require the Phase 2 migration from PR #21, in addition
 to the core schema. With a loopback `AUTH_URL` and `BOOKING_SANDBOX` unset, the
 server binds to loopback, reads seeded Postgres inventory, and uses the local
 club and Stripe fixtures. Set `STRIPE_WEBHOOK_SECRET` to enable signed fixture
-webhooks. Real provider writes are not enabled by this configuration; the
-in-process fixtures never contact live services. Use a non-loopback origin
+webhooks. The in-process booking fixtures never contact live services. Use a non-loopback origin
 for non-sandbox auth deployments; unconfigured payment and club providers
 cannot perform paid or integrated reservations there.
 

@@ -202,12 +202,12 @@ describe("Phase 3 HTTP API", () => {
     expect(await (await request(path, c, "POST")).json()).toMatchObject({ status: "matching", currentMatchId: null });
   });
 
-  it("allows reports against visible profiles but not in either direction after a block", async () => {
+  it("allows reports against visible profiles after an outgoing block but not an incoming block", async () => {
     const report = (actor: string, target: string) =>
       request("/safety/reports", actor, "POST", { target: { kind: "profile", id: target }, reason: "other" });
     expect((await report(a, b)).status).toBe(201);
     expect((await request("/safety/blocks", a, "POST", { kind: "profile", id: b })).status).toBe(200);
-    await expectError(await report(a, b), 404, "SAFETY_TARGET_NOT_FOUND");
+    expect((await report(a, b)).status).toBe(201);
     await expectError(await report(b, a), 404, "SAFETY_TARGET_NOT_FOUND");
     await expectError(await report(a, c), 404, "SAFETY_TARGET_NOT_FOUND");
   });

@@ -5,7 +5,6 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApiServer } from "../../src/app.js";
 import { blockId, type EnrollmentPayment } from "../../src/compete/domain.js";
-import { createSandboxEnrollmentPayments } from "../../src/compete/enrollment-fixture.js";
 import { PostgresCompeteStore } from "../../src/compete/postgres-store.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 
@@ -17,7 +16,7 @@ const sets = [{ playerAGames: 6, playerBGames: 4 }, { playerAGames: 6, playerBGa
 
 const configured = TEST_COMPETE_SETUP_DATABASE_URL
   && TEST_AUTH_DATABASE_URL && TEST_APP_DATABASE_URL && TEST_SERVICE_DATABASE_URL;
-describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () => {
+describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0004", () => {
   const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const auth = new Pool({ connectionString: TEST_AUTH_DATABASE_URL, connectionTimeoutMillis: 2000 });
@@ -34,11 +33,13 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
   const feedComment = randomUUID();
   const paid = new Map<string, EnrollmentPayment>();
   const sandbox = {
-    async start(id: string, actor: string, currency: string, amount: number) {
-      const state: EnrollmentPayment = actor === players[1] ? await createSandboxEnrollmentPayments().start(id, actor, currency, amount)
-        : { paymentState: "requires_action", paymentAction: { clientSecret: "sandbox-fixture" }, failureReason: null, retryable: false };
-      paid.set(id, state);
-      return state;
+    async start(id: string) {
+      const paymentIntentId = `pi_${id}`;
+      const state: EnrollmentPayment = {
+        paymentState: "requires_action", paymentAction: { clientSecret: "sandbox-fixture" }, failureReason: null, retryable: false,
+      };
+      paid.set(paymentIntentId, state);
+      return { ...state, paymentIntentId };
     },
     async state(id: string) { return paid.get(id)!; },
   };
@@ -161,9 +162,15 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(item).toMatchObject({ status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "sandbox-fixture" } });
     expect(await request(endpoint, a, 201, "POST", undefined, key)).toEqual(item);
     const info = (await setup.query("SELECT response_body FROM app.idempotency_keys WHERE key=$1", [key])).rows[0].response_body;
-    expect(info.body).toEqual({ id: item.id });
-    paid.set(item.id, { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false });
+    expect(info).toEqual({ body: { id: item.id }, status: 201, location: `/api/v1${endpoint}/${item.id}`,
+      paymentIntentId: `pi_${item.id}` });
+    paid.set(`pi_${item.id}`, { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false });
     expect(await request(`${endpoint}/${item.id}`, a, 200)).toMatchObject({ status: "confirmed", paymentState: "succeeded" });
+    await setup.query("UPDATE app.idempotency_keys SET response_body=response_body - 'paymentIntentId' WHERE key=$1", [key]);
+    paid.delete(`pi_${item.id}`);
+    const legacy = { id: item.id, status: "confirmed", paymentState: "succeeded", paymentAction: null, retryable: false };
+    expect(await request(`${endpoint}/${item.id}`, a, 200)).toMatchObject(legacy);
+    expect(await request(endpoint, a, 201, "POST", undefined, key)).toMatchObject(legacy);
   });
 
   it("reads persisted history for only the actor on the app pool without the mutation lock", async () => {
@@ -224,7 +231,7 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     await setup.query("UPDATE app.coach_profiles SET is_public=true WHERE user_id=$1", [coach]);
     await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
     const block = await request("/safety/blocks", a, 200, "POST", target);
-    await request("/safety/reports", a, 404, "POST", { target, reason: "other" });
+    await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
     await request(`/safety/blocks/${block.id}`, a, 204, "DELETE");
     await setup.query("INSERT INTO app.blocks (blocker_id,blocked_id) VALUES ($1,$2)", [coach, a]);
     await request("/safety/reports", a, 404, "POST", { target, reason: "other" });
@@ -256,11 +263,46 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     )
     INSERT INTO app.enrollments (division_id,player_id,status)
     SELECT id,$2,'pending' FROM division`, [paidLeague, b]);
-    expect(await request(endpoint, b, 201, "POST")).toMatchObject({
+    const enrollment = await request(endpoint, b, 201, "POST");
+    paid.set(`pi_${enrollment.id}`, { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false });
+    expect(await request(`${endpoint}/${enrollment.id}`, b, 200)).toMatchObject({
       divisionId: paidDivision, status: "confirmed", paymentState: "succeeded", pricing: { currency: "USD" },
     });
     expect(await request(endpoint, b, 409, "POST")).toMatchObject({ error: { code: "LEAGUE_ENROLLMENT_CONFLICT" } });
     expect(await request(`${endpoint}/${oldEnrollment.id}`, b, 200)).toMatchObject({ divisionId: oldDivision, status: "confirmed" });
+  });
+
+  it("keeps a failed paid enrollment when the player retries in the same division", async () => {
+    const [, b] = players;
+    const endpoint = `/leagues/${paidLeague}/enrollments`;
+    const { rows: [confirmed] } = await setup.query("SELECT id FROM app.enrollments WHERE division_id=$1 AND player_id=$2", [paidDivision, b]);
+    await setup.query("UPDATE app.enrollments SET status='cancelled' WHERE id=$1", [confirmed.id]);
+    const first = await request(endpoint, b, 201, "POST");
+    paid.set(`pi_${first.id}`, { paymentState: "failed", paymentAction: null, failureReason: "provider_rejected", retryable: false });
+    expect(await request(`${endpoint}/${first.id}`, b, 200)).toMatchObject({ status: "failed", paymentState: "failed" });
+    const next = await request(endpoint, b, 201, "POST");
+    expect(next).toMatchObject({ divisionId: paidDivision, status: "pending" });
+    expect(next.id).not.toBe(first.id);
+    expect((await setup.query("SELECT status FROM app.enrollments WHERE id=$1", [first.id])).rows).toEqual([{ status: "failed" }]);
+  });
+
+  it("includes a settled paid player in weekly pairings without a status request", async () => {
+    const [a, b] = players;
+    const { rows: [pending] } = await setup.query("SELECT id FROM app.enrollments WHERE division_id=$1 AND player_id=$2 AND status='pending'",
+      [paidDivision, b]);
+    await setup.query("UPDATE app.seasons SET status='active' WHERE league_id=$1 AND status='enrolling'", [paidLeague]);
+    await expect(PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1)).rejects
+      .toMatchObject({ code: "BOOKING_PROVIDER_UNAVAILABLE" });
+    await expect(PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1, {
+      async state() { throw new Error("provider unavailable"); },
+    })).rejects.toMatchObject({ code: "BOOKING_PROVIDER_UNAVAILABLE" });
+    expect(await PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1, sandbox)).toBe(0);
+    paid.set(`pi_${pending.id}`, { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false });
+    expect(await PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1, sandbox)).toBe(1);
+    const { rows: [pairing] } = await setup.query(
+      "SELECT player_a_id,player_b_id FROM app.weekly_pairings WHERE division_id=$1 AND week_number=1", [paidDivision]);
+    expect([pairing.player_a_id, pairing.player_b_id].sort()).toEqual([a, b].sort());
+    expect((await setup.query("SELECT status FROM app.enrollments WHERE id=$1", [pending.id])).rows).toEqual([{ status: "confirmed" }]);
   });
 
   it("records stable block context across keys and allows confidential reports without opening hidden reads", async () => {
@@ -271,7 +313,7 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(await request("/safety/blocks", a, 200)).toMatchObject({ items: [receipt] });
     expect(await request(`/matches/${match}`, b, 404)).toMatchObject({ error: { code: "MATCH_NOT_FOUND" } });
     await request("/safety/reports", a, 201, "POST", { target: { kind: "feed_comment", id: feedComment }, reason: "other" });
-    await request("/safety/reports", a, 404, "POST", { target: { kind: "profile", id: b }, reason: "other" });
+    await request("/safety/reports", a, 201, "POST", { target: { kind: "profile", id: b }, reason: "other" });
     await request("/safety/reports", a, 201, "POST", { target: { kind: "match", id: match }, reason: "other" });
     await request("/safety/reports", b, 404, "POST", { target: { kind: "profile", id: a }, reason: "other" });
     await request("/safety/reports", b, 201, "POST", { target: { kind: "match", id: match }, reason: "other" });
@@ -279,12 +321,49 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     await request(`/safety/blocks/${receipt.id}`, a, 204, "DELETE");
     expect(await request("/safety/blocks", a, 200, "POST", type)).toEqual(receipt);
     expect(await request("/safety/blocks", a, 200, "POST", type)).toEqual(receipt);
+    await request(`/safety/blocks/${receipt.id}`, a, 204, "DELETE");
+  });
+
+  it("allows a player profile report after blocking that profile, but not from the blocked player", async () => {
+    const [a, b] = players;
+    const target = { kind: "profile", id: b };
+    const receipt = await request("/safety/blocks", a, 200, "POST", target);
+    await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
+    expect(await request("/safety/reports", b, 404, "POST", { target: { kind: "profile", id: a }, reason: "other" }))
+      .toMatchObject({ error: { code: "SAFETY_TARGET_NOT_FOUND" } });
+    expect(await request("/safety/blocks", b, 404, "POST", { kind: "profile", id: a }))
+      .toMatchObject({ error: { code: "SAFETY_TARGET_NOT_FOUND" } });
+    await request(`/safety/blocks/${receipt.id}`, a, 204, "DELETE");
+  });
+
+  it("rolls back the safety report if the receipt cannot commit", async () => {
+    const [actor, target] = players;
+    const key = randomUUID();
+    const body = { target: { kind: "profile", id: target }, reason: "other", details: key };
+    const failReceipt = `
+      CREATE FUNCTION app.test_reject_report_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'test receipt commit failure';
+      END;
+      $$;
+      CREATE CONSTRAINT TRIGGER test_reject_report_receipt AFTER UPDATE ON app.idempotency_keys
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+      WHEN (NEW.key = '${key}') EXECUTE FUNCTION app.test_reject_report_receipt()`;
+    await setup.query(failReceipt);
+    try {
+      await request("/safety/reports", actor, 500, "POST", body, key);
+      expect((await setup.query("SELECT id FROM app.reports WHERE reporter_id=$1 AND details=$2", [actor, key])).rowCount).toBe(0);
+      expect((await setup.query("SELECT key FROM app.idempotency_keys WHERE user_id=$1 AND key=$2", [actor, key])).rowCount).toBe(0);
+    } finally {
+      await setup.query("DROP TRIGGER test_reject_report_receipt ON app.idempotency_keys; DROP FUNCTION app.test_reject_report_receipt()");
+    }
+    const report = await request("/safety/reports", actor, 201, "POST", body, key);
+    expect(await request("/safety/reports", actor, 201, "POST", body, key)).toEqual(report);
+    expect((await setup.query("SELECT id FROM app.reports WHERE reporter_id=$1 AND details=$2", [actor, key])).rows).toEqual([report]);
   });
 
   it("materializes a league week once and enforces its pairing window", async () => {
     const [a, b] = players;
-    const receipts = await request("/safety/blocks", a, 200);
-    await request(`/safety/blocks/${receipts.items[0].id}`, a, 204, "DELETE");
     await setup.query("UPDATE app.seasons SET status='active' WHERE league_id=$1", [league]);
     expect(await PostgresCompeteStore.generateWeeklyPairings(service, division, 2)).toBe(1);
     expect(await PostgresCompeteStore.generateWeeklyPairings(service, division, 2)).toBe(0);

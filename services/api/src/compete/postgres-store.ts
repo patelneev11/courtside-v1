@@ -3,7 +3,7 @@ import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { AccountRecord } from "../db/types.js";
 import { ApiError } from "../schemas/auth.js";
 import {
-  authorizeReplay, dispatch, eligible, type Block, type CompeteTransaction, type Division,
+  authorizeReplay, dispatch, eligible, pendingEnrollmentStatus, type Block, type CompeteTransaction, type Division,
   type Enrollment, type League, type Match, type Player, type Proposal, type RatedMatch, type Run,
   type RatingEntry, type SandboxEnrollmentPayments, type Score, type Standing,
 } from "./domain.js";
@@ -29,19 +29,30 @@ const pilotAlgorithmVersion = "elo-v1";
 export class PostgresCompeteStore implements CompeteStore {
   constructor(private readonly appPool: Pool, private readonly servicePool: Pool, private readonly payments?: SandboxEnrollmentPayments) {}
 
-  static async generateWeeklyPairings(servicePool: Pool, divisionId: string, week: number) {
+  static async generateWeeklyPairings(servicePool: Pool, divisionId: string, week: number, payments?: Pick<SandboxEnrollmentPayments, "state">) {
     if (!Number.isInteger(week) || week < 1 || week > 8) throw new ApiError("VALIDATION_ERROR");
     const client = await servicePool.connect();
     try {
       await client.query("BEGIN");
       await client.query(`SELECT pg_advisory_xact_lock(${mutationLock})`);
-      const { rows: [window] } = await client.query<{ starts: Date; ends: Date }>(`
-        SELECT (s.starts_on+($2::int-1)*7)::timestamp AT TIME ZONE 'UTC' starts,
+      const { rows: [window] } = await client.query<{ starts: Date; ends: Date; leagueId: string }>(`
+        SELECT s.league_id "leagueId", (s.starts_on+($2::int-1)*7)::timestamp AT TIME ZONE 'UTC' starts,
           least(s.ends_on,s.starts_on+$2::int*7)::timestamp AT TIME ZONE 'UTC' ends
         FROM app.divisions d JOIN app.seasons s ON s.id=d.season_id
         WHERE d.id=$1 AND d.format='singles' AND NOT d.is_junior AND s.status='active'
           AND s.starts_on+($2::int-1)*7<s.ends_on`, [divisionId, week]);
       if (!window) throw new ApiError("DIVISION_NOT_FOUND");
+      const { rows: pending } = await client.query<{ id: string; intentId: string }>(`
+        SELECT e.id, r.response_body->>'paymentIntentId' "intentId" FROM app.enrollments e
+        JOIN app.idempotency_keys r ON r.user_id=e.player_id AND r.response_body->'body'->>'id'=e.id::text
+        WHERE e.division_id=$1 AND e.status='pending' AND r.operation=$2
+          AND r.response_body->>'paymentIntentId' IS NOT NULL`, [divisionId, `${namespace}enroll:${window.leagueId}`]);
+      for (const { id, intentId } of pending) {
+        if (!payments) throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE");
+        const payment = await payments.state(intentId).catch(() => { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); });
+        const status = pendingEnrollmentStatus(payment);
+        if (status !== "pending") await client.query("UPDATE app.enrollments SET status=$2 WHERE id=$1 AND status='pending'", [id, status]);
+      }
       const { rows: eligible } = await client.query<{ playerId: string; paired: boolean }>(`
         SELECT e.player_id "playerId", EXISTS (SELECT FROM app.weekly_pairings p WHERE p.division_id=e.division_id
            AND p.week_number=$2 AND e.player_id IN (p.player_a_id,p.player_b_id)) paired
@@ -105,7 +116,7 @@ export class PostgresCompeteStore implements CompeteStore {
       if (idempotency) {
         const ledger = await privileged();
         const scope = namespace + idempotency.scope;
-        const { rows: [existing] } = await ledger.query<{ fingerprint: string; outcome: Result | null }>(`
+        const { rows: [existing] } = await ledger.query<{ fingerprint: string; outcome: (Result & { paymentIntentId?: string }) | null }>(`
           SELECT request_fingerprint fingerprint, response_body outcome FROM app.idempotency_keys
           WHERE user_id=$1 AND operation=$2 AND key=$3`, [account.id, scope, idempotency.key]);
         if (existing) {
@@ -114,19 +125,29 @@ export class PostgresCompeteStore implements CompeteStore {
           if (existing.fingerprint !== idempotency.fingerprint) throw new ApiError("IDEMPOTENCY_CONFLICT");
           if (action.name === "enroll") {
             const id = (outcome.body as { id: string }).id;
-            const enrollment = await dispatch(tx, account.id, { ...action, name: "enrollment", ids: [...action.ids, id] }, this.payments);
+            const enrollment = await dispatch(tx, account.id, { ...action, name: "enrollment", ids: [...action.ids, id] },
+              this.payments, existing.outcome.paymentIntentId);
             outcome = { ...outcome, body: enrollment.body };
           }
         } else {
           await ledger.query(`INSERT INTO app.idempotency_keys (user_id,operation,key,request_fingerprint)
             VALUES ($1,$2,$3,$4)`, [account.id, scope, idempotency.key, idempotency.fingerprint]);
-          outcome = await dispatch(tx, account.id, action, this.payments);
-          const stored = action.name === "enroll" ? { ...outcome, body: { id: (outcome.body as { id: string }).id } } : outcome;
+          const dispatched = await dispatch(tx, account.id, action, this.payments);
+          outcome = dispatched;
+          const stored = action.name === "enroll" ? { ...dispatched, body: { id: (outcome.body as { id: string }).id } } : outcome;
           await ledger.query(`UPDATE app.idempotency_keys SET response_body=$4,response_status=$5,completed_at=clock_timestamp()
             WHERE user_id=$1 AND operation=$2 AND key=$3`, [account.id, scope, idempotency.key, stored, outcome.status]);
         }
       } else {
-        outcome = await dispatch(tx, account.id, action, this.payments);
+        let paymentIntentId: string | undefined;
+        if (action.name === "enrollment" && this.payments) {
+          const { rows: [receipt] } = await (await privileged()).query<{ paymentIntentId: string }>(`
+            SELECT response_body->>'paymentIntentId' "paymentIntentId" FROM app.idempotency_keys
+            WHERE user_id=$1 AND operation=$2 AND response_body->'body'->>'id'=$3 LIMIT 1`,
+          [account.id, `${namespace}enroll:${action.ids[0]}`, action.ids[1]]);
+          paymentIntentId = receipt?.paymentIntentId;
+        }
+        outcome = await dispatch(tx, account.id, action, this.payments, paymentIntentId);
       }
       await client.query("COMMIT");
       await service?.query("COMMIT");
@@ -184,14 +205,19 @@ export class PostgresCompeteStore implements CompeteStore {
       },
       blocked: async (a, b) => !!await one(`SELECT 1 FROM app.blocks
         WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)`, a, b),
-      canAccessProfile: async (actor, target) => {
+      canAccessProfile: async (actor, target, reporting) => {
         const coach = await app.one("SELECT user_id FROM app.coach_directory WHERE user_id=$1", target);
-        const visible = coach ?? await app.one(`${matchBase}
-          AND $1 IN (m.player_a_id,m.player_b_id) AND $2 IN (m.player_a_id,m.player_b_id) LIMIT 1`, actor, target);
-        return !!visible && !!await one(`SELECT 1 FROM app.users u
+        const sharedMatch = `${matchBase}
+          AND $1 IN (m.player_a_id,m.player_b_id) AND $2 IN (m.player_a_id,m.player_b_id) LIMIT 1`;
+        const visible = coach ?? await app.one(sharedMatch, actor, target);
+        if (!visible) {
+          if (!reporting || !await app.one("SELECT 1 FROM app.blocks WHERE blocker_id=$1 AND blocked_id=$2", actor, target)
+            || !await one(sharedMatch, actor, target)) return false;
+        }
+        return !!await one(`SELECT 1 FROM app.users u
           WHERE u.id=$2 AND NOT u.is_minor AND u.age_screened_at IS NOT NULL
           AND NOT EXISTS (SELECT FROM app.blocks WHERE (blocker_id=$2 AND blocked_id=$1)
-            OR (blocker_id=$1 AND blocked_id=$2))`, actor, target);
+            OR (NOT $3 AND blocker_id=$1 AND blocked_id=$2))`, actor, target, reporting);
       },
       leagues: () => app.list<League>(`SELECT DISTINCT ON (l.id) l.id,l.name,l.city,l.state,
         s.starts_on::timestamp AT TIME ZONE 'UTC' "startsAt",s.ends_on::timestamp AT TIME ZONE 'UTC' "endsAt",
@@ -393,7 +419,7 @@ export class PostgresCompeteStore implements CompeteStore {
               WHERE m.club_id=p.club_id AND m.user_id=$2 AND m.status='active')))`, target.id, actor, reporting);
         return row?.author;
       },
-      safetyReport: async (actor, target, reason, details) => (await app.one<{ id: string }>(`
+      safetyReport: async (actor, target, reason, details) => (await one<{ id: string }>(`
         INSERT INTO app.reports (reporter_id,target_type,target_id,reason,details) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
       actor, target.type, target.id, reason, details))!.id,
     };

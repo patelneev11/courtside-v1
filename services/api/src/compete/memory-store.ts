@@ -28,6 +28,7 @@ export class MemoryCompeteStore implements CompeteStore {
   private blocks = new Map<string, (Block & { contexts: SafetyTarget[] })[]>();
   private reports = new Map<string, { actor: string; target: TargetResolution; reason: string; details?: string }>();
   private outcomes = new Map<string, { fingerprint: string; outcome: Result }>();
+  private enrollmentIntents = new Map<string, string>();
   private tail = Promise.resolve();
 
   constructor(fixture: Fixture = {}, private readonly payments?: SandboxEnrollmentPayments) {
@@ -41,7 +42,7 @@ export class MemoryCompeteStore implements CompeteStore {
       const tx = this.transaction();
       await eligible(account, action, tx);
       const idempotency = action.idempotency;
-      if (!idempotency) return dispatch(tx, account.id, action, this.payments);
+      if (!idempotency) return dispatch(tx, account.id, action, this.payments, this.enrollmentIntents.get(action.ids[1]));
       const key = JSON.stringify([account.id, idempotency.scope, idempotency.key]);
       const existing = this.outcomes.get(key);
       if (existing) {
@@ -53,7 +54,8 @@ export class MemoryCompeteStore implements CompeteStore {
         fixtures: this.fixtures, proposals: this.proposals, scores: this.scores, blocks: this.blocks, reports: this.reports,
       });
       try {
-        const outcome = await dispatch(tx, account.id, action, this.payments);
+        const { paymentIntentId, ...outcome } = await dispatch(tx, account.id, action, this.payments);
+        if (action.name === "enroll" && paymentIntentId) this.enrollmentIntents.set((outcome.body as { id: string }).id, paymentIntentId);
         this.outcomes.set(key, { fingerprint: idempotency.fingerprint, outcome: structuredClone(outcome) });
         return outcome;
       } catch (error) {
@@ -75,7 +77,7 @@ export class MemoryCompeteStore implements CompeteStore {
     const tx: CompeteTransaction = {
       player: async (id) => data.players.find((row) => row.id === id),
       blocked: async (a, b) => blocked(a, b) || blocked(b, a),
-      canAccessProfile: async (actor, target) => !blocked(target, actor) && !blocked(actor, target)
+      canAccessProfile: async (actor, target, reporting) => !blocked(target, actor) && (reporting || !blocked(actor, target))
         && !!data.players.find((row) => row.id === target && row.adult) && data.matches.some((row) =>
           (row.playerAId === actor && row.playerBId === target) || (row.playerBId === actor && row.playerAId === target)),
       persistCurrentRating: async () => {},

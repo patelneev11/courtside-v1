@@ -66,18 +66,26 @@ const form = ({ hideServerError, customValidation, disableInvalidSubmit }) => `<
 </script>`;
 
 function fixture(accounts) {
+  let redirectedPosts = 0;
   return createServer(async (req, res) => {
-    if (req.method === 'GET' && ['/web', '/mobile', '/quiet-web'].includes(req.url)) {
+    if (req.method === 'GET' && ['/web', '/mobile', '/quiet-web', '/redirect-web'].includes(req.url)) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(form({
         hideServerError: req.url === '/quiet-web',
         customValidation: req.url !== '/web',
         disableInvalidSubmit: req.url === '/mobile',
       }));
-    } else if (req.method === 'POST' && ['/web/submit', '/mobile/submit', '/quiet-web/submit'].includes(req.url)) {
+    } else if (req.method === 'POST' && req.url === '/redirect-web/submit') {
+      res.writeHead(307, { location: '/redirect-web/final' }).end();
+    } else if (req.method === 'POST' &&
+        ['/web/submit', '/mobile/submit', '/quiet-web/submit', '/redirect-web/final'].includes(req.url)) {
       req.setEncoding('utf8');
       let body = '';
       for await (const data of req) body += data;
+      if (req.url === '/redirect-web/final' && ++redirectedPosts === 2) {
+        res.writeHead(500, { 'content-type': 'application/json', 'x-e2e-injected-500': '1' }).end('{}');
+        return;
+      }
       let payload;
       try {
         payload = JSON.parse(body);
@@ -135,6 +143,21 @@ test('the full smoke suite exercises working web and touch-mobile sign-up and re
       assert.equal(error.code, 1);
       assert.match(error.stdout, /not ok 4 - shows an error when the sign-up server returns HTTP 500/);
       assert.match(error.stdout, /waiting for locator.*signup-server-error/);
+      assert.match(error.stdout, /# fail 1\b/);
+      return true;
+    });
+  });
+
+  await t.test('rejects a real HTTP 500 after a POST redirect even if it carries the injection header', async () => {
+    await assert.rejects(runSmoke({
+      ...env,
+      E2E_WEB_SIGNUP_PATH: '/redirect-web',
+      E2E_WEB_SIGNUP_POST_PATH: '/redirect-web/final',
+      E2E_TIMEOUT_MS: '3000',
+    }), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stdout, /not ok 4 - shows an error when the sign-up server returns HTTP 500/);
+      assert.match(error.stdout, /was not injected; configure the initial sign-up POST URL/);
       assert.match(error.stdout, /# fail 1\b/);
       return true;
     });

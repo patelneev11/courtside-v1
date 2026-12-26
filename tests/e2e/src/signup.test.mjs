@@ -105,22 +105,28 @@ for (const target of targets) {
       await withForm(target, async (page, form) => {
         await form.serverError.waitFor({ state: 'hidden' });
         const isSignupUrl = (url) => url.origin + url.pathname === target.postUrl;
+        const injectedHeader = 'x-e2e-injected-500';
+        const intercepted = new Set();
         await page.route(isSignupUrl, async (route) => {
           const request = route.request();
           if (request.method() !== 'POST') {
             return route.fallback();
           }
+          intercepted.add(request);
           const requestOrigin = request.headers().origin;
           await route.fulfill({
             status: 500,
             json: { code: 'INTERNAL_ERROR', message: 'Sign-up failed' },
-            headers: requestOrigin ? {
-              'access-control-allow-origin': requestOrigin,
-              'access-control-allow-credentials': 'true',
-            } : {},
+            headers: {
+              [injectedHeader]: '1',
+              ...(requestOrigin ? {
+                'access-control-allow-origin': requestOrigin,
+                'access-control-allow-credentials': 'true',
+              } : {}),
+            },
           });
         });
-        await Promise.all([
+        const [response] = await Promise.all([
           page.waitForResponse((response) =>
             isSignupUrl(new URL(response.url())) && response.request().method() === 'POST' &&
             response.status() === 500,
@@ -128,6 +134,8 @@ for (const target of targets) {
             `Did not observe the injected HTTP 500 for ${target.postUrl}; check the sign-up POST configuration`)),
           submit(form),
         ]);
+        assert(intercepted.has(response.request()) && response.headers()[injectedHeader] === '1',
+          `HTTP 500 for ${target.postUrl} was not injected; configure the initial sign-up POST URL before any redirect`);
         await form.serverError.waitFor({ state: 'visible' });
         assert.equal(await form.success.isVisible(), false, 'Sign-up incorrectly reported success');
       });

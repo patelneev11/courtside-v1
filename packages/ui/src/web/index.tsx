@@ -233,8 +233,12 @@ function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }
   useEffect(() => {
     const element = dialog.current;
     if (!open || !element) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     element.showModal();
-    return () => element.close();
+    return () => {
+      if (element.open) element.close();
+      if (opener?.isConnected) opener.focus();
+    };
   }, [open]);
 
   if (!open) return null;

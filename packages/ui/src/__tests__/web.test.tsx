@@ -90,6 +90,7 @@ describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) =>
     const onClose = vi.fn();
     const showModal = vi.fn(function (this: HTMLDialogElement) {
       this.setAttribute("open", "");
+      this.querySelector("button")?.focus();
     });
     const close = vi.fn(function (this: HTMLDialogElement) {
       this.removeAttribute("open");
@@ -100,13 +101,16 @@ describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) =>
       Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value });
     }
     try {
-      const fixture = (open: boolean) => <ThemeProvider mode={mode}>
+      const fixture = (open: boolean, showOpener = true) => <ThemeProvider mode={mode}>
+        {showOpener && <button type="button">Open booking</button>}
         <Component open={open} onClose={onClose} title="Booking" closeLabel={Component === Sheet ? "Dismiss sheet" : undefined}>
           Contact the club.
         </Component>
       </ThemeProvider>;
       const { rerender } = render(fixture(false));
       expect(screen.queryByRole("dialog")).toBeNull();
+      const opener = screen.getByRole("button", { name: "Open booking" });
+      opener.focus();
       rerender(fixture(true));
       const dialog = screen.getByRole("dialog", { name: "Booking" });
       expect(showModal).toHaveBeenCalledTimes(1);
@@ -116,12 +120,20 @@ describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) =>
       if (Component === Sheet) expect(dialog).toHaveStyle({ inset: "auto 0 0", borderRadius: "16px 16px 0 0" });
       const button = screen.getByRole("button", { name: Component === Sheet ? "Dismiss sheet" : "Close" });
       expect(button).toHaveStyle({ minWidth: "44px", minHeight: "44px" });
+      expect(button).toHaveFocus();
       fireEvent.click(button);
       expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false);
       expect(onClose).toHaveBeenCalledTimes(2);
       rerender(fixture(false));
       expect(close).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opener).toHaveFocus();
+
+      rerender(fixture(true));
+      const focusOpener = vi.spyOn(opener, "focus");
+      rerender(fixture(false, false));
+      expect(opener).not.toBeInTheDocument();
+      expect(focusOpener).not.toHaveBeenCalled();
     } finally {
       cleanup();
       for (const name of Object.keys(methods)) {

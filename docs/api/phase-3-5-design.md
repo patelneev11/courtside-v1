@@ -67,6 +67,14 @@ line-calling features do not change the architecture's v1 boundaries.
   Bind work and media access to the grant. Revocation stops new work and media
   access, suppresses queued and in-flight results, and does not allow old work
   to resume after a new grant. Owner-only status exposes no feedback.
+- Deletion is owner-authorized even after consent or entitlement changes.
+  Return success only after committing the tombstone and durable purge work.
+  Fence dispatch, retries, writeback, storage callbacks and replay by deletion
+  state; keep minimal tombstones until queued work and grants cannot replay.
+  An approved schedule must cover source media, health inputs, derived results,
+  caches, backups and provider copies. Purge expired or deleted data end to end,
+  including late uploads and restored copies; retain only necessary
+  non-identifying audit and accounting data after cleanup.
 - Create a single class occurrence, invite-only by default. Existing listed
   booking and code join share one capacity and payment transaction; neither
   bypasses server-owned age or entitlement rules. New classes default to

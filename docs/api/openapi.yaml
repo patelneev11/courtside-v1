@@ -2086,6 +2086,41 @@ paths:
         '503':
           $ref: '#/components/responses/Error'
           description: 'CLIP_UPLOAD_UNAVAILABLE'
+  /ai-coach/clips/{uploadId}:
+    delete:
+      operationId: deleteAiCoachClip
+      tags: [AI Coach]
+      summary: Delete an owned AI Coach clip
+      description: >-
+        Owner-only; allowed without active consent or entitlement. Immediately hide the clip and its jobs and invalidate upload and playback access. Atomically commit a deletion marker and durable purge of source media, associated inputs, jobs and feedback. Queued and in-flight work cannot restore deleted data.
+      parameters:
+        - $ref: '#/components/parameters/UploadId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Delete an owned AI Coach clip
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'CLIP_UPLOAD_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_DELETION_UNAVAILABLE'
   /ai-coach/jobs:
     post:
       operationId: createAiCoachClipJob
@@ -2130,7 +2165,7 @@ paths:
           description: 'CLIP_UPLOAD_NOT_FOUND'
         '409':
           $ref: '#/components/responses/Error'
-          description: 'CLIP_UPLOAD_INCOMPLETE, CLIP_UPLOAD_EXPIRED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+          description: 'CLIP_UPLOAD_INCOMPLETE, CLIP_UPLOAD_EXPIRED, CLIP_UPLOAD_CONSUMED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
         '422':
           $ref: '#/components/responses/Error'
           description: 'CLIP_INVALID'
@@ -2170,6 +2205,40 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'AI_COACH_JOB_NOT_FOUND'
+    delete:
+      operationId: deleteAiCoachClipJob
+      tags: [AI Coach]
+      summary: Delete an owned AI Coach clip job
+      description: >-
+        Owner-only; allowed without active consent or entitlement. Immediately hide the job and feedback and invalidate its playback grants. Atomically mark the job deleted and queue purge of job-specific inputs and results. This does not delete the source clip; use the clip delete to purge it. Deletion does not let the same upload start another job.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Delete an owned AI Coach clip job
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_JOB_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_DELETION_UNAVAILABLE'
   /ai-coach/jobs/{jobId}/feedback:
     get:
       operationId: getAiCoachClipFeedback
@@ -2494,6 +2563,11 @@ components:
       schema: { type: string, format: uuid }
     BlockId:
       name: blockId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UploadId:
+      name: uploadId
       in: path
       required: true
       schema: { type: string, format: uuid }

@@ -6,6 +6,9 @@ These rules apply to every spec in this folder.
 | --- | --- |
 | [Foundation](foundation.md) | Web and mobile sign-up, sign-in and role onboarding |
 | [Book and Profile](book-and-profile.md) | Courts, coaches, classes, payments, confirmations and player profile |
+| [Play and Gauntlet](play-and-gauntlet.md) | Play, leagues, match scheduling, score confirmation and Gauntlet |
+| [Feed and Ratings](feed-and-ratings.md) | Activity, court sessions, Courtside Elo, leaderboards and minor privacy |
+| [AI Coach and Classes](ai-coach-and-classes.md) | Clip upload, analysis and feedback, coach class management and payouts |
 
 Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). `packages/ui` names match [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), which was not merged when these specs were written. Re-check them if it changes. Auth fields, limits and error codes follow the API contract in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11), also not merged.
 
@@ -18,7 +21,7 @@ Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): 
 | Page title (one per screen) | `Text variant="display"` (web `h1`) |
 | Section title / card title | `heading` (`h2`) / `subheading` (`h3`) |
 | Body, field label, helper | `body`, `label`, `caption` |
-| UTR, NTRP, Courtside rating | `metric` (JetBrains Mono). Prices, times and dates stay in Inter. |
+| UTR, NTRP, Courtside rating, biometric and biomechanical readings | `metric` (JetBrains Mono). Prices, times and dates stay in Inter. |
 | Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32 |
 | Radii | `control` 8, `card` 16, `pill` 999 |
 | Target size | `minTouchTarget` 44 |
@@ -99,6 +102,9 @@ PR #5 does not provide these additions. They are UI/UX work to land before the s
 | `Dialog` / bottom sheet | Confirm cancel, filters | Book |
 | `Tabs` / segmented control | Courts, Coaches, Classes | Book |
 | `Skeleton` | Loading placeholders | Book |
+| `RatingBadge` | Labelled rating value and confidence, not color alone | Profile, Feed and Ratings |
+| `Progress` | Labelled determinate upload progress and indeterminate status on web and native | AI Coach |
+| `TextArea` | Labelled multiline notes with accessible errors | Session logging |
 
 ## Open decisions
 
@@ -114,3 +120,9 @@ Screens must not guess these. Each needs an answer before the affected part is b
 | 6 | Native tier upgrades use store billing (ADR 0004, founder gate). | Founder | Show the current plan only until catalog support and approval; no purchase controls until billing is supported and approved. |
 | 7 | Should a refused under-13 applicant be blocked from retrying with another date? PR #11 defines no retry block. | Security & Privacy | No retry link; no device marker is stored. |
 | 8 | Accounts created before age screening need a recheck (PR #11 denies them lessons, classes and coach publishing with `AGE_INELIGIBLE`). No recheck endpoint or screen exists. | Architect, Security & Privacy | Not designed. |
+| 9 | League entry and division rules, match format and confirmation window, dispute/review and expiry actions, and Gauntlet entry and progression rules. | Competition, CEO | Render only API-provided rules, windows and actions. No UI-calculated standings or advancement. |
+| 10 | Can ages 13–17 participate in interactive fixtures without exposing their participation? What guardian consent or public opt-in, if any, is permitted? | Security & Privacy, Founder | Profiles and feeds stay private. No disclosure to other players, public rankings or opt-in control; no fixture that would expose participation. |
+| 11 | Which verified results, eligibility rules and tie handling determine each city or club leaderboard? | Activity & Social, Competition | Use only server-authorized rows and ranks. No client ranking or score inclusion rules. |
+| 12 | What clip formats, size/duration limits, tier quotas and retry quota effects are approved? | AI, Founder | No numeric limits or quota promises in the client. Upload needs API limits; show only API-authorized actions. |
+| 13 | Which recurrence and waitlist operations, roster fields (including any minor-related handling), and class-code lifecycle are supported? | Coach app, Backend, Security & Privacy | Show only approved, API-authorized actions and data. No minor participation in rosters pending approval. |
+| 14 | What payout timing and status explanations are approved for each launch region? | Payments, Founder | Show only returned status and dates. Do not estimate deposit timing. |

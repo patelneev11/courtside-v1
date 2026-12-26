@@ -6,17 +6,17 @@ import { fonts, minTouchTarget, radii, spacing, typeScale } from "@courtside/ui/
 type FormInputProps = Omit<InputProps, "type"> & {
   type?: InputProps["type"] | "decimal";
   ref?: Ref<TextInput>;
-} & Pick<TextInputProps, "returnKeyType" | "onSubmitEditing" | "submitBehavior">;
+} & Pick<TextInputProps, "returnKeyType" | "onSubmitEditing" | "submitBehavior" | "autoCapitalize" | "autoCorrect">;
 
 const birthDateAutocomplete: Record<string, string> = {
   "birthdate-month": "bday-month", "birthdate-day": "bday-day", "birthdate-year": "bday-year",
 };
 
-export function AuthInput({ type, onSubmitEditing, returnKeyType, submitBehavior, ref, ...props }: FormInputProps) {
+export function AuthInput({ type, onSubmitEditing, returnKeyType, submitBehavior, autoCapitalize, autoCorrect, ref, ...props }: FormInputProps) {
   const [passwordVisible, setPasswordVisible] = useState(false);
   const theme = useTheme();
   const hintId = useId();
-  if (!ref && !onSubmitEditing && type !== "password" && type !== "decimal") return <Input {...props} type={type} />;
+  if (!ref && !onSubmitEditing && autoCapitalize === undefined && autoCorrect === undefined && type !== "password" && type !== "decimal") return <Input {...props} type={type} />;
 
   const { label, required, disabled, helperText, error, autoComplete, ...input } = props;
   const hint = [helperText, error].filter(Boolean).join(". ");
@@ -30,7 +30,7 @@ export function AuthInput({ type, onSubmitEditing, returnKeyType, submitBehavior
         accessibilityHint={hint || undefined} aria-describedby={hint ? hintId : undefined}
         accessibilityState={{ disabled }} editable={!disabled}
         keyboardType={type === "decimal" ? "decimal-pad" : type === "number" ? "numeric" : type === "email" ? "email-address" : "default"}
-        autoCapitalize={type === "email" || type === "password" ? "none" : undefined}
+        autoCapitalize={autoCapitalize ?? (type === "email" || type === "password" ? "none" : undefined)} autoCorrect={autoCorrect}
         autoComplete={autocomplete as TextInputProps["autoComplete"]} secureTextEntry={type === "password" && !passwordVisible}
         returnKeyType={returnKeyType} submitBehavior={submitBehavior} blurOnSubmit={submitBehavior === "blurAndSubmit"}
         onSubmitEditing={onSubmitEditing} placeholderTextColor={theme.textSecondary}

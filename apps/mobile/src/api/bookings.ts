@@ -19,6 +19,15 @@ export type Club = {
 
 type BookingTime = { startsAt: string; endsAt: string; timezone: string };
 
+export type PublicCoach = {
+  userId: string; displayName: string | null; bio: string | null; certifications: string[];
+  playingBackground: string | null; hourlyRateCents: number | null; homeCity: string | null; homeState: string | null;
+};
+export type LessonSlot = Omit<BookingTime, "timezone"> & {
+  slotRef: string; durationMinutes: number; priceCents: number; currency: string; bookable: true;
+};
+export type ClassSession = BookingTime & { id: string; coachUserId: string; name: string; currency: string; priceCents: number };
+
 export type CourtSlot = BookingTime & {
   slotRef: string;
   courtName: string;
@@ -60,6 +69,27 @@ export async function listClubs(token: string, query: ClubQuery = {}) {
 export async function getClubAvailability(token: string, clubId: string, query: AvailabilityQuery) {
   const path = withQuery(`/clubs/${encodeURIComponent(clubId)}/availability`, query);
   return (await apiRequest<Page<CourtSlot>>(path, { token })).data;
+}
+
+export async function listCoaches(token: string, query: ClubQuery = {}) {
+  return (await apiRequest<Page<PublicCoach>>(withQuery("/coaches", query), { token })).data;
+}
+
+export async function getCoach(token: string, userId: string) {
+  return (await apiRequest<PublicCoach>(`/coaches/${encodeURIComponent(userId)}`, { token })).data;
+}
+
+export async function listLessonSlots(token: string, userId: string, query: AvailabilityQuery) {
+  const path = withQuery(`/coaches/${encodeURIComponent(userId)}/availability`, query);
+  return (await apiRequest<Page<LessonSlot> & { timezone: string }>(path, { token })).data;
+}
+
+export async function listClasses(token: string, query: PageQuery = {}) {
+  return (await apiRequest<Page<ClassSession>>(withQuery("/classes", query), { token })).data;
+}
+
+export async function joinClassByCode(token: string, code: string, idempotencyKey: string) {
+  return (await apiRequest<Booking>("/classes/join-by-code", { token, method: "POST", body: { code }, idempotencyKey })).data;
 }
 
 export async function createBooking(token: string, body: CreateBookingInput, idempotencyKey: string) {

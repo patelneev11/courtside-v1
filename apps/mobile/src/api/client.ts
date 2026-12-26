@@ -7,6 +7,7 @@ export class ApiError extends Error {
     message: string,
     readonly details: Record<string, unknown> = {},
     readonly requestId?: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = "ApiError";
@@ -64,9 +65,11 @@ export async function apiRequest<T = unknown>(
     const data: unknown = response.status === 204 ? null : await response.json().catch(() => null);
     if (!response.ok) {
       const error = (data as ErrorBody | null)?.error;
+      const retryAfter = response.headers.get("Retry-After");
       throw new ApiError(
         response.status, error?.code ?? "REQUEST_FAILED",
         error?.message ?? "Courtside couldn't complete your request. Try again.", error?.details, error?.requestId,
+        retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined,
       );
     }
     return { status: response.status, data: data as T };

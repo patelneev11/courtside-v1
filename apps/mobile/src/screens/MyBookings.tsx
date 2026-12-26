@@ -4,7 +4,7 @@ import { Alert, Button, Modal, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import { ApiError } from "../api/auth";
 import { cancelBooking, getBooking, listBookings, type Booking, type Page } from "../api/bookings";
-import { bookingKey } from "./BookingCheckout";
+import { bookingKey } from "./booking-attempt";
 import { BookingDetails } from "./BookingStatus";
 import { Choices } from "./ProfileForm";
 import { RouteHeading } from "./RouteHeading";
@@ -131,7 +131,7 @@ export function MyBookings({ token, onBack, onResume }: {
                 <View key={item.id} style={{ gap: spacing.xs }}>
                   <BookingDetails booking={item} />
                   <Button variant="secondary" disabled={busy}
-                    accessibilityLabel={`View booking ${item.id}`} onPress={() => { void openBooking(item); }}>View details</Button>
+                    accessibilityLabel={`View details, booking ${item.id}`} onPress={() => { void openBooking(item); }}>View details</Button>
                 </View>
               ))}
               {page?.nextCursor && <Button variant="secondary" loading={busy} onPress={() => { void more(); }}>More bookings</Button>}

@@ -97,3 +97,20 @@ and the trusted proxy appends or overwrites the rightmost `X-Forwarded-For`
 entry with the client IP. Earlier entries are ignored because a client can
 supply them. For multiple proxy hops, configure the proxy chain so the rightmost
 entry reaching the API is the verified client IP, not another proxy's address.
+
+## Activity, Social and AI Coach sandbox
+
+The Phase 4–5 routes default to a process-local store. This sandbox does not
+provide PostgreSQL persistence, cross-replica consistency or a durable purge
+queue. A local caller can inject a `MemoryActivityStore` into `createApiServer`
+to supply trusted screening evidence, activity-health consent, blocks and
+verified ratings for configured venues. AI Coach consent does not grant
+activity-health consent.
+
+To enable sandbox clip analysis, supply `coach.termsFor` with server-owned
+entitlement and quota/spend limits, and configure the approved sandbox policy
+version through `coach.policyVersion`. The server fails closed without
+entitlement configuration. The sandbox provider returns canned coaching, and
+upload/playback URLs are intentionally non-fetchable. The injected
+`SandboxCoachStore` exposes `completeUpload` and `canPlay` for tests; neither
+is a public API route.

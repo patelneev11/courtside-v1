@@ -1,10 +1,15 @@
-import { Children, createContext, isValidElement, useContext, useEffect, useRef } from "react";
+import { Children, createContext, forwardRef, isValidElement, useContext, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
-import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, Text as NativeText, TextInput, View } from "react-native";
-import { getTheme, minTouchTarget, radii, spacing } from "../tokens/index.js";
+import {
+  AccessibilityInfo, ActivityIndicator, Image, Modal as NativeModal, Platform, Pressable, Text as NativeText, TextInput, View,
+} from "react-native";
+import { getTheme, maxWidth, minTouchTarget, radii, spacing } from "../tokens/index.js";
 import type { Theme } from "../tokens/index.js";
-import { alertColors, badgeColors, buttonColors, typography } from "../styles.js";
-import type { AlertProps, BadgeProps, ButtonProps, ContentProps, InputProps, TextProps, ThemeProviderProps } from "../types.js";
+import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, selectionColors, typography } from "../styles.js";
+import type {
+  AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, InputProps, ModalProps,
+  PillProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
+} from "../types.js";
 
 export type * from "../types.js";
 
@@ -104,9 +109,9 @@ export function Button({
 
 const keyboardType = { email: "email-address", tel: "phone-pad", url: "url", number: "numeric" } as const;
 
-export function Input({
-  label, placeholder, helperText, error, required, disabled, type = "text", value, defaultValue, onChangeText,
-}: InputProps) {
+export const Input = forwardRef<unknown, InputProps>(function Input({
+  label, placeholder, helperText, error, required, disabled, type = "text", autoComplete, value, defaultValue, onChangeText,
+}, ref) {
   const theme = useTheme();
   const keyboard = type in keyboardType ? keyboardType[type as keyof typeof keyboardType] : "default";
   useVoiceOverAnnouncement(error);
@@ -114,12 +119,14 @@ export function Input({
     <View style={{ gap: spacing.xs }}>
       <NativeText style={{ ...textStyle("label"), color: theme.text }}>{label}{required && " *"}</NativeText>
       <TextInput
+        ref={ref}
         accessibilityLabel={required ? `${label}, required` : label}
         accessibilityHint={[helperText, error].filter(Boolean).join(". ") || undefined}
         accessibilityState={{ disabled }}
         editable={!disabled}
         keyboardType={keyboard}
         secureTextEntry={type === "password"}
+        autoComplete={autoComplete}
         autoCapitalize={type === "email" || type === "password" || type === "url" ? "none" : undefined}
         placeholder={placeholder}
         placeholderTextColor={theme.textSecondary}
@@ -137,7 +144,7 @@ export function Input({
       {error && <NativeText accessibilityLiveRegion="assertive" style={{ ...textStyle("caption"), color: theme.error }}>{error}</NativeText>}
     </View>
   );
-}
+});
 
 export function Badge({ variant = "neutral", children }: BadgeProps) {
   const theme = useTheme();
@@ -168,6 +175,137 @@ export function Alert({ variant = "info", accessibilityLabel, children }: AlertP
       <NativeText style={{ ...textStyle("body"), color }}>
         <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
       </NativeText>
+    </View>
+  );
+}
+
+const touchTarget = { minHeight: minTouchTarget, minWidth: minTouchTarget };
+const centered = { alignItems: "center", justifyContent: "center" } as const;
+
+export function Pill({ children, selected = false, disabled = false, onPress, accessibilityLabel }: PillProps) {
+  const theme = useTheme();
+  const { color, ...colors } = selectionColors(theme, selected);
+  const style = {
+    ...colors, ...centered, alignSelf: "flex-start" as const, borderWidth: 1, borderRadius: radii.pill,
+    paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: disabled ? 0.65 : 1,
+  };
+  const content = (
+    <NativeText style={{ ...textStyle("label"), color }}>
+      <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
+    </NativeText>
+  );
+  return onPress ? (
+    <Pressable
+      accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ selected, disabled }}
+      disabled={disabled} onPress={onPress}
+      style={({ pressed }) => ({ ...style, ...touchTarget, borderColor: pressed ? theme.text : style.borderColor })}
+    >{content}</Pressable>
+  ) : (
+    <View accessible={!!accessibilityLabel} accessibilityLabel={accessibilityLabel} style={style}>{content}</View>
+  );
+}
+
+export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) {
+  const theme = useTheme();
+  return (
+    <View accessibilityRole="tablist" accessibilityLabel={accessibilityLabel} style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+      {items.map(({ id, label, badge }) => {
+        const selected = id === value;
+        const { color, ...colors } = selectionColors(theme, selected);
+        return (
+          <Pressable
+            key={id} accessibilityRole="tab" accessibilityLabel={badge ? `${label} ${badge}` : label}
+            accessibilityState={{ selected }} onPress={() => onChange(id)}
+            style={({ pressed }) => ({
+              ...colors, ...touchTarget, ...centered, borderWidth: 1, borderRadius: radii.control,
+              borderColor: pressed ? theme.text : colors.borderColor,
+              flexDirection: "row", gap: spacing.sm, paddingHorizontal: spacing.md,
+            })}
+          >
+            <NativeText style={{ ...textStyle("label"), color }}>{label}</NativeText>
+            {badge && <NativeText style={{ ...textStyle("caption"), color }}>{badge}</NativeText>}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }: ModalProps & { sheet?: boolean }) {
+  const theme = useTheme();
+  if (!open) return null;
+  return (
+    <NativeModal transparent visible presentationStyle="overFullScreen" onRequestClose={onClose}>
+      <View style={{
+        flex: 1, alignItems: "center", justifyContent: sheet ? "flex-end" : "center",
+        backgroundColor: "rgba(0, 0, 0, 0.55)", paddingHorizontal: sheet ? 0 : spacing.xl,
+      }}>
+        <View accessibilityViewIsModal style={{
+          width: "100%", maxWidth: maxWidth.content, backgroundColor: theme.surface, padding: spacing.xl,
+          borderTopLeftRadius: radii.card, borderTopRightRadius: radii.card, borderRadius: sheet ? 0 : radii.card,
+          borderWidth: 1, borderColor: theme.border, gap: spacing.md,
+        }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md }}>
+            <NativeText accessibilityRole="header" style={{ ...textStyle("subheading"), color: theme.text, flex: 1 }}>{title}</NativeText>
+            <Pressable
+              accessibilityRole="button" accessibilityLabel={closeLabel} onPress={onClose}
+              style={({ pressed }) => ({
+                ...touchTarget, ...centered, borderWidth: 1, borderRadius: radii.control,
+                borderColor: pressed ? theme.text : theme.border,
+              })}
+            ><NativeText style={{ ...textStyle("subheading"), color: theme.text }}>×</NativeText></Pressable>
+          </View>
+          {children}
+        </View>
+      </View>
+    </NativeModal>
+  );
+}
+
+export function Modal(props: ModalProps) {
+  return <Overlay {...props} />;
+}
+
+export function Sheet(props: ModalProps) {
+  return <Overlay {...props} sheet />;
+}
+
+export function Avatar({ name, src, size = "md", accessibilityLabel }: AvatarProps) {
+  const theme = useTheme();
+  const label = accessibilityLabel ?? name;
+  const dimension = avatarSizes[size];
+  const style = { width: dimension, height: dimension, borderRadius: radii.pill };
+  if (src) return <Image source={{ uri: src }} accessible accessibilityRole="image" accessibilityLabel={label} style={style} />;
+  return (
+    <View accessible accessibilityRole="image" accessibilityLabel={label} style={{ ...style, ...centered, backgroundColor: theme.accent }}>
+      <NativeText style={{ ...textStyle("label"), color: theme.onAccent }}>{avatarInitials(name)}</NativeText>
+    </View>
+  );
+}
+
+export function EmptyState({ title, description, actionLabel, onAction, icon }: EmptyStateProps) {
+  const theme = useTheme();
+  return (
+    <View style={{ alignSelf: "center", alignItems: "center", width: "100%", maxWidth: maxWidth.content, gap: spacing.sm }}>
+      {icon != null && <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{icon}</View>}
+      <NativeText accessibilityRole="header" style={{ ...textStyle("subheading"), color: theme.text, textAlign: "center" }}>{title}</NativeText>
+      {description && <NativeText style={{ ...textStyle("body"), color: theme.textSecondary, textAlign: "center" }}>{description}</NativeText>}
+      {actionLabel && onAction && <Button onPress={onAction}>{actionLabel}</Button>}
+    </View>
+  );
+}
+
+export function RatingBadge({ rating, label = "Elo", tier, provisional, accessibilityLabel }: RatingBadgeProps) {
+  const theme = useTheme();
+  return (
+    <View accessible accessibilityLabel={accessibilityLabel} style={{
+      alignSelf: "flex-start", flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", gap: spacing.sm,
+      backgroundColor: theme.surface, borderRadius: radii.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
+    }}>
+      <NativeText style={{ ...textStyle("label"), color: theme.textSecondary }}>{label}</NativeText>
+      <NativeText style={{ ...textStyle("metric"), color: theme.text }}>{rating}</NativeText>
+      {tier && <NativeText style={{ ...textStyle("caption"), color: theme.textSecondary }}>{tier}</NativeText>}
+      {provisional && <NativeText style={{ ...textStyle("caption"), color: theme.textSecondary }}>Provisional</NativeText>}
     </View>
   );
 }

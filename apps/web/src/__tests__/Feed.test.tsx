@@ -1,0 +1,298 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+import { AppShell } from "@/components/AppShell";
+import { Feed } from "@/components/Feed";
+import { type Account, type ActivitySession, type FeedComment, type FeedPost } from "@/lib/api";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/feed", useRouter: () => ({ replace: vi.fn() }) }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const createdAt = "2026-12-26T14:00:00Z";
+const account: Account = {
+  id: "player", email: "player@example.test", name: "Ace", image: null, emailVerified: null, roles: ["player"],
+  isMinor: false, createdAt, updatedAt: createdAt,
+};
+const post: FeedPost = {
+  id: "post-1", authorDisplayName: "Ace", text: "Great rally", visibility: "community", kudosCount: 2,
+  viewerHasKudos: false, viewerIsAuthor: false, commentCount: 1, createdAt,
+};
+const session: ActivitySession = {
+  id: "session-1", startsAt: createdAt, endsAt: "2026-12-26T15:00:00Z", distanceMeters: 950, caloriesBurned: 0, createdAt,
+};
+const comment: FeedComment = { id: "comment-1", authorDisplayName: "Sam", text: "Well played", createdAt };
+const page = <T,>(items: T[] = [], nextCursor: string | null = null) => ({ items, nextCursor });
+const fail = (code = "UNKNOWN", status = 500, headers?: HeadersInit) => Response.json({ error: { code } }, { status, headers });
+const noContent = () => new Response(null, { status: 204 });
+const button = (name: string) => screen.getByRole("button", { name });
+const field = (name: string) => screen.getByLabelText(new RegExp(`^${name.replace(/[()]/g, "\\$&")}(?: \\*)?$`)) as HTMLInputElement;
+const change = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+const tab = (name: string) => screen.getByRole("tab", { name });
+const submit = (name: string) => fireEvent.click(button(name));
+const writeKey = (options?: RequestInit) => new Headers(options?.headers).get("Idempotency-Key");
+
+function mount(routes: Record<string, (init?: RequestInit) => unknown> = {}, isMinor = false) {
+  const defaults = { "/me": { ...account, isMinor }, "/feed": page(), "/sessions": page(), "/auth/session": { csrfToken: "token" } };
+  const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+    const path = input.slice("/api/v1".length);
+    const route = routes[`${init?.method ?? "GET"} ${path}`] ?? routes[path];
+    const payload = route ? await route(init) : defaults[path as keyof typeof defaults] ?? fail();
+    return payload instanceof Response ? payload : Response.json(payload);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<AppShell><Feed /></AppShell>);
+  return fetch;
+}
+
+it("displays Feed in the navigation and announces the loading then empty activity and sessions states", async () => {
+  let resolveFeed!: (value: unknown) => void;
+  let resolveSessions!: (value: unknown) => void;
+  const fetch = mount({
+    "/feed": () => new Promise((resolve) => { resolveFeed = resolve; }),
+    "/sessions": () => new Promise((resolve) => { resolveSessions = resolve; }),
+  });
+  expect(await screen.findByText("Loading activity…")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Feed", current: "page" }).getAttribute("href")).toBe("/feed");
+  expect(fetch).not.toHaveBeenCalledWith("/api/v1/sessions", expect.anything());
+  await act(async () => resolveFeed(page()));
+  const activity = screen.getByRole("tabpanel", { name: "Activity feed" });
+  expect(within(activity).getByText("No activity yet.")).toBeTruthy();
+  expect(within(activity).getByRole("button", { name: "Log a session" })).toBeTruthy();
+  tab("Activity feed").focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(tab("My sessions"));
+  expect(await screen.findByText("Loading sessions…")).toBeTruthy();
+  await act(async () => resolveSessions(page()));
+  const sessions = screen.getByRole("tabpanel", { name: "My sessions" });
+  expect(within(sessions).getByText("No sessions logged yet.")).toBeTruthy();
+  expect(within(sessions).getByRole("button", { name: "Log a session" })).toBeTruthy();
+});
+
+it("retries initial activity and sessions errors", async () => {
+  const loadFeed = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([post]));
+  const loadSessions = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([session]));
+  mount({ "/feed": loadFeed, "/sessions": loadSessions });
+  expect(await screen.findByText("We couldn't load activity.")).toBeTruthy();
+  submit("Try again");
+  expect(await screen.findByText(post.text)).toBeTruthy();
+  fireEvent.click(tab("My sessions"));
+  expect(await screen.findByText("We couldn't load your sessions.")).toBeTruthy();
+  submit("Try again");
+  expect(await screen.findByText("60 minutes")).toBeTruthy();
+  expect(screen.getByText("Distance: 950 meters")).toBeTruthy();
+  expect(screen.getByText("Calories burned: 0")).toBeTruthy();
+});
+
+it("retains earlier posts after a page error, announces additions, and moves focus only when Load more disappears", async () => {
+  const second = { ...post, id: "post-2", text: "Second page" };
+  const third = { ...post, id: "post-3", text: "Third page" };
+  const loadMore = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([second], "last"));
+  mount({ "/feed": () => page([post], "a/b?"), "/feed?cursor=a%2Fb%3F": loadMore, "/feed?cursor=last": () => page([third]) });
+  await screen.findByText(post.text);
+  const more = button("Load more");
+  await userEvent.click(more);
+  expect(await screen.findByText("We couldn't load activity.")).toBeTruthy();
+  expect(screen.getByText(post.text)).toBeTruthy();
+  expect(document.activeElement).toBe(button("Try again"));
+  await userEvent.click(button("Try again"));
+  expect(await screen.findByText(second.text)).toBeTruthy();
+  expect(screen.getByText("1 item added.").getAttribute("role")).toBe("status");
+  expect(document.activeElement).toBe(more);
+  await userEvent.click(more);
+  expect(await screen.findByText(third.text)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  const card = screen.getByText(third.text).closest("li");
+  expect(card?.getAttribute("tabindex")).toBe("-1");
+  expect(document.activeElement).toBe(card);
+});
+
+it("keeps existing sessions when the next page fails", async () => {
+  const more = { ...session, id: "session-2", distanceMeters: 120 };
+  const next = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([more]));
+  mount({ "/sessions": () => page([session], "next"), "/sessions?cursor=next": next });
+  await screen.findByText("No activity yet.");
+  fireEvent.click(tab("My sessions"));
+  await screen.findByText("Distance: 950 meters");
+  submit("Load more");
+  expect(await screen.findByText("We couldn't load your sessions.")).toBeTruthy();
+  expect(screen.getByText("Distance: 950 meters")).toBeTruthy();
+  submit("Try again");
+  expect(await screen.findByText("Distance: 120 meters")).toBeTruthy();
+});
+
+it.each(["private", "community"] as const)("creates a trimmed %s post at the top of the feed", async (visibility) => {
+  const save = vi.fn<(_init?: RequestInit) => FeedPost>(() => ({ ...post, id: "new", text: "New rally", visibility, viewerIsAuthor: true }));
+  mount({ "/feed": () => page([post]), "POST /feed": save });
+  await screen.findByText(post.text);
+  submit("New post");
+  expect(field("Visibility").value).toBe("private");
+  expect(field("Post text").getAttribute("maxlength")).toBe("2000");
+  change("Post text", "   ");
+  submit("Save post");
+  expect(screen.getByText("Enter text for your post.")).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+  change("Post text", " New rally ");
+  change("Visibility", visibility);
+  submit("Save post");
+  const activity = within(screen.getByRole("tabpanel", { name: "Activity feed" }));
+  const card = (await activity.findByText("New rally")).closest("li")!;
+  expect(JSON.parse(String(save.mock.calls[0][0]?.body))).toEqual({ text: "New rally", visibility });
+  expect(screen.getByText("Post saved.")).toBeTruthy();
+  expect(activity.getAllByRole("listitem")[0]).toBe(card);
+  if (visibility === "private") {
+    expect(within(card).getByText("Private")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /kudos|comments/ })).toBeNull();
+  } else expect(within(card).getByText("Community")).toBeTruthy();
+});
+
+it("never renders community opt-in or a comment form for minors and posts privately", async () => {
+  const save = vi.fn(() => ({ ...post, id: "private", visibility: "private", text: "Private note" }));
+  mount({ "/feed": () => page([post]), "/feed/posts/post-1/comments": () => page([comment]), "POST /feed": save }, true);
+  expect(await screen.findByText("Your activity is private.")).toBeTruthy();
+  await screen.findByText(post.text);
+  expect(button("2 kudos").hasAttribute("disabled")).toBe(true);
+  submit("1 comments");
+  expect(await screen.findByText(comment.text)).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+  submit("New post");
+  expect(screen.queryByRole("option", { name: /Community/ })).toBeNull();
+  change("Post text", "Private note");
+  submit("Save post");
+  expect(await screen.findByText("Private note")).toBeTruthy();
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ body: JSON.stringify({ text: "Private note", visibility: "private" }) }));
+});
+
+it("retains post text, reuses the retry key, and handles rate limits and community restrictions", async () => {
+  const save = vi.fn().mockReturnValueOnce(fail("RATE_LIMITED", 429, { "Retry-After": "30" }))
+    .mockReturnValueOnce(fail("AGE_INELIGIBLE", 403)).mockReturnValue({ ...post, text: "A rally", visibility: "private" });
+  mount({ "POST /feed": save });
+  await screen.findByText("No activity yet.");
+  submit("New post");
+  change("Post text", "A rally");
+  change("Visibility", "community");
+  submit("Save post");
+  expect(await screen.findByText("Too many requests. Try again in 30 seconds.")).toBeTruthy();
+  submit("Try again");
+  expect(await screen.findByText("Community posting is unavailable for this account. You can still save private posts.")).toBeTruthy();
+  expect(field("Post text").value).toBe("A rally");
+  expect(writeKey(save.mock.calls[0][0])).toBeTruthy();
+  expect(writeKey(save.mock.calls[1][0])).toBe(writeKey(save.mock.calls[0][0]));
+  change("Visibility", "private");
+  submit("Try again");
+  expect(await screen.findByText("Post saved.")).toBeTruthy();
+  expect(writeKey(save.mock.calls[2][0])).not.toBe(writeKey(save.mock.calls[1][0]));
+});
+
+it("gives and removes kudos, leaves counts unchanged on restriction, and loads and appends comments", async () => {
+  const give = vi.fn().mockReturnValueOnce(fail("MINOR_SOCIAL_RESTRICTED", 403)).mockImplementation(noContent);
+  const remove = vi.fn(noContent);
+  const older = { ...comment, id: "comment-2", text: "Nice point" };
+  const save = vi.fn(() => ({ ...comment, id: "comment-3", text: "Thanks" }));
+  mount({
+    "/feed": () => page([{ ...post, commentCount: 2 }]),
+    "PUT /feed/posts/post-1/kudos": give, "DELETE /feed/posts/post-1/kudos": remove,
+    "/feed/posts/post-1/comments": () => page([comment], "more"),
+    "/feed/posts/post-1/comments?cursor=more": () => page([older]),
+    "POST /feed/posts/post-1/comments": save,
+  });
+  await screen.findByText(post.text);
+  expect(button("2 kudos").getAttribute("aria-pressed")).toBe("false");
+  submit("2 kudos");
+  expect(await screen.findByText("Giving kudos is unavailable for this account.")).toBeTruthy();
+  submit("2 kudos");
+  expect((await screen.findByRole("button", { name: "3 kudos" })).getAttribute("aria-pressed")).toBe("true");
+  submit("3 kudos");
+  expect((await screen.findByRole("button", { name: "2 kudos" })).getAttribute("aria-pressed")).toBe("false");
+  expect(give).toHaveBeenCalledTimes(2);
+  expect(remove).toHaveBeenCalledOnce();
+  expect(button("2 comments").getAttribute("aria-expanded")).toBe("false");
+  submit("2 comments");
+  expect(button("2 comments").getAttribute("aria-expanded")).toBe("true");
+  expect(await screen.findByText(comment.text)).toBeTruthy();
+  submit("Load more comments");
+  expect(await screen.findByText(older.text)).toBeTruthy();
+  expect(field("Comment").getAttribute("maxlength")).toBe("1000");
+  change("Comment", " Thanks ");
+  submit("Post comment");
+  expect(await screen.findByText("Thanks")).toBeTruthy();
+  expect(button("3 comments").getAttribute("aria-expanded")).toBe("true");
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ body: JSON.stringify({ text: "Thanks" }) }));
+});
+
+it("confirms deletion of owned posts, preserves the card on error, and removes it on retry", async () => {
+  Object.assign(HTMLDialogElement.prototype, {
+    close(this: HTMLDialogElement) { this.removeAttribute("open"); },
+    showModal(this: HTMLDialogElement) { this.setAttribute("open", ""); },
+  });
+  const remove = vi.fn().mockReturnValueOnce(fail()).mockImplementation(noContent);
+  mount({ "/feed": () => page([{ ...post, viewerIsAuthor: true }]), "DELETE /feed/posts/post-1": remove });
+  await screen.findByText(post.text);
+  submit("Delete post");
+  const dialog = screen.getByRole("dialog", { name: "Delete this post?" });
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Go back" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete post" }));
+  expect(await within(dialog).findByText("We couldn't delete your post. Try again.")).toBeTruthy();
+  expect(screen.getByText(post.text)).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete post" }));
+  expect(await screen.findByText("Post deleted.")).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(post.text)).toBeNull();
+  expect(screen.getByText("No activity yet.")).toBeTruthy();
+});
+
+it("validates session duration and consent-gated metrics, retains fields on failure, and prepends a successful retry", async () => {
+  let resolveSave!: (value: unknown) => void;
+  const save = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))
+    .mockImplementation((init?: RequestInit) => ({ id: "saved", createdAt, ...JSON.parse(String(init?.body)) }));
+  mount({ "/sessions": () => page([session]), "POST /sessions": save });
+  await screen.findByText("No activity yet.");
+  fireEvent.click(tab("My sessions"));
+  await screen.findByText("60 minutes");
+  submit("Log a session");
+  expect(field("Start time").value).toBe("09:00");
+  expect(field("Date").value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  change("Date", "2026-12-27");
+  change("Start time", "13:25");
+  change("Court time in minutes", "0");
+  submit("Save session");
+  expect(screen.getByText("Enter court time in minutes.").id).toBeTruthy();
+  expect(field("Court time in minutes").getAttribute("aria-invalid")).toBe("true");
+  expect(field("Court time in minutes").getAttribute("aria-describedby")).toContain(screen.getByText("Enter court time in minutes.").id);
+  expect(field("Date").value).toBe("2026-12-27");
+  expect(field("Start time").value).toBe("13:25");
+  expect(field("Court time in minutes").value).toBe("0");
+  expect(screen.queryByLabelText("Distance (meters)")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Include optional health metrics/ }));
+  change("Court time in minutes", "35");
+  change("Distance (meters)", "-5");
+  change("Calories burned", "0");
+  submit("Save session");
+  expect(field("Distance (meters)").getAttribute("aria-invalid")).toBe("true");
+  expect(save).not.toHaveBeenCalled();
+  change("Distance (meters)", "500");
+  submit("Save session");
+  expect(screen.getByText("Saving session", { selector: '[role="status"]' })).toBeTruthy();
+  expect((screen.getByRole("button", { name: /Save session/ }) as HTMLButtonElement).disabled).toBe(true);
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  await act(async () => resolveSave(fail()));
+  expect(await screen.findByText("We couldn't save your session.")).toBeTruthy();
+  expect(field("Distance (meters)").value).toBe("500");
+  expect(field("Calories burned").value).toBe("0");
+  expect(field("Court time in minutes").value).toBe("35");
+  submit("Try again");
+  expect(await screen.findByText("Session saved.")).toBeTruthy();
+  const input = JSON.parse(save.mock.calls[1][0].body);
+  expect(input).toEqual({ startsAt: new Date("2026-12-27T13:25").toISOString(), endsAt: new Date("2026-12-27T14:00").toISOString(), distanceMeters: 500, caloriesBurned: 0 });
+  expect(writeKey(save.mock.calls[1][0])).toBe(writeKey(save.mock.calls[0][0]));
+  expect(within(screen.getByRole("tabpanel")).getAllByRole("listitem")[0].textContent).toContain("Distance: 500 meters");
+  submit("Log a session");
+  expect(field("Court time in minutes").value).toBe("");
+  expect(screen.queryByLabelText("Distance (meters)")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox"));
+  change("Distance (meters)", "700");
+  fireEvent.click(screen.getByRole("checkbox"));
+  change("Court time in minutes", "30");
+  submit("Save session");
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+  expect(JSON.parse(save.mock.calls[2][0].body)).toMatchObject({ distanceMeters: null, caloriesBurned: null });
+});

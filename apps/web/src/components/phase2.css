@@ -38,6 +38,9 @@
 .cs-step-title { margin: 0; font: inherit; font-weight: 700; }
 .cs-metric { font-family: var(--cs-font-mono); }
 .cs-field-error { color: var(--cs-color-error); }
+.cs-feed-text { white-space: pre-wrap; }
+.cs-feed-skeleton { height: var(--cs-space-lg); background: var(--cs-color-border); border-radius: var(--cs-radius-control); }
+.cs-feed-skeleton:first-child { width: 50%; }
 @media (max-width: 767px) {
   .cs-cta > :is(button, .cs-action) { width: 100%; justify-content: center; }
 }

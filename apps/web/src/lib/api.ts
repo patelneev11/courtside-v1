@@ -57,6 +57,16 @@ export type Booking = Window & Timestamps & {
   retryable: boolean;
   paymentAction: { clientSecret: string } | null;
 };
+export type CreateActivitySessionInput = Window & { distanceMeters?: number | null; caloriesBurned?: number | null };
+export type ActivitySession = Window & { id: string; distanceMeters: number | null; caloriesBurned: number | null; createdAt: string };
+export type FeedVisibility = "private" | "community";
+export type CreateFeedPostInput = { text: string; visibility?: FeedVisibility };
+export type FeedPost = {
+  id: string; authorDisplayName: string; text: string; visibility: FeedVisibility; kudosCount: number;
+  viewerHasKudos: boolean; viewerIsAuthor: boolean; commentCount: number; createdAt: string;
+};
+export type CreateFeedCommentInput = { text: string };
+export type FeedComment = CreateFeedCommentInput & { id: string; authorDisplayName: string; createdAt: string };
 export type Page<T> = { items: T[]; nextCursor: string | null };
 type Pagination = { cursor?: string; limit?: number };
 type Location = { city?: string; state?: string };
@@ -71,7 +81,7 @@ async function get<T>(path: string, query?: Record<string, string | number | und
 
 type WriteKey = string | (() => string);
 
-async function write(path: string, method: "POST" | "PATCH" | "PUT", body?: object, writeKey?: WriteKey) {
+async function write(path: string, method: "POST" | "PATCH" | "PUT" | "DELETE", body?: object, writeKey?: WriteKey) {
   const { csrfToken } = await get<{ csrfToken: string | null }>("/auth/session");
   if (typeof csrfToken !== "string" || !csrfToken) throw new AuthError("CSRF_INVALID", 403);
   const idempotencyKey = typeof writeKey === "function" ? writeKey() : writeKey;
@@ -113,5 +123,17 @@ export const api = {
   createBooking: (input: BookingInput, key: WriteKey) => writeJson<Booking>("/bookings", "POST", input, key),
   booking: (id: string) => get<Booking>(byId("/bookings", id)),
   cancelBooking: (id: string, key: string) => writeJson<Booking>(`${byId("/bookings", id)}/cancel`, "POST", undefined, key),
+  sessions: (query?: Pagination) => get<Page<ActivitySession>>("/sessions", query),
+  createSession: (input: CreateActivitySessionInput, key: WriteKey) => writeJson<ActivitySession>("/sessions", "POST", input, key),
+  session: (id: string) => get<ActivitySession>(byId("/sessions", id)),
+  feed: (query?: Pagination) => get<Page<FeedPost>>("/feed", query),
+  createFeedPost: (input: CreateFeedPostInput, key: WriteKey) => writeJson<FeedPost>("/feed", "POST", input, key),
+  feedPost: (id: string) => get<FeedPost>(byId("/feed/posts", id)),
+  deleteFeedPost: async (id: string, key: WriteKey) => { await write(byId("/feed/posts", id), "DELETE", undefined, key); },
+  giveFeedKudos: async (id: string, key: WriteKey) => { await write(`${byId("/feed/posts", id)}/kudos`, "PUT", undefined, key); },
+  removeFeedKudos: async (id: string, key: WriteKey) => { await write(`${byId("/feed/posts", id)}/kudos`, "DELETE", undefined, key); },
+  feedComments: (id: string, query?: Pagination) => get<Page<FeedComment>>(`${byId("/feed/posts", id)}/comments`, query),
+  createFeedComment: (id: string, input: CreateFeedCommentInput, key: WriteKey) =>
+    writeJson<FeedComment>(`${byId("/feed/posts", id)}/comments`, "POST", input, key),
   logout: async () => { await write("/auth/logout", "POST"); },
 };

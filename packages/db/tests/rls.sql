@@ -7,7 +7,7 @@ DECLARE
   actual integer;
 BEGIN
   FOR relation, expected IN
-    SELECT * FROM (VALUES ('users',4), ('user_roles',4), ('accounts',4), ('sessions',4),
+    SELECT * FROM (VALUES ('users',5), ('user_roles',5), ('accounts',4), ('sessions',4),
       ('verification_tokens',1), ('player_profiles',2), ('coach_profiles',2)) AS fixtures(name, rows)
   LOOP
     IF NOT EXISTS (
@@ -80,7 +80,7 @@ BEGIN
     'INSERT INTO app.coach_profiles (user_id) VALUES (''00000000-0000-4000-8000-000000000003'')');
   PERFORM pg_temp.expect_rows('UPDATE app.users SET name = ''blocked''', 0);
   PERFORM pg_temp.expect_denied('UPDATE app.user_roles SET role = ''admin''');
-  PERFORM pg_temp.expect_rows('UPDATE app.accounts SET scope = ''blocked''', 0);
+  PERFORM pg_temp.expect_denied('UPDATE app.accounts SET scope = ''blocked''');
   PERFORM pg_temp.expect_denied('UPDATE app.sessions SET expires = now()');
   PERFORM pg_temp.expect_rows('UPDATE app.player_profiles SET display_name = ''blocked''', 0);
   PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET display_name = ''blocked''', 0);
@@ -124,12 +124,18 @@ BEGIN
   PERFORM pg_temp.expect_rows(format('UPDATE app.users SET name = ''Taylor B.'' WHERE id = %L', own), 1);
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.player_profiles SET display_name = ''Taylor Brooks'' WHERE user_id = %L', own), 1);
-  PERFORM pg_temp.expect_rows(format(
-    'UPDATE app.accounts SET scope = ''profile'' WHERE user_id = %L', own), 1);
-  PERFORM pg_temp.expect_rows(format(
+  PERFORM pg_temp.expect_denied(format(
+    'UPDATE app.accounts SET scope = ''profile'' WHERE user_id = %L', own));
+  PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.accounts (user_id, type, provider, provider_account_id)
-     VALUES (%L, ''oidc'', ''seed-provider'', ''own-extra'')', own), 1);
-  PERFORM pg_temp.expect_rows('DELETE FROM app.accounts WHERE provider_account_id = ''own-extra''', 1);
+     VALUES (%L, ''oidc'', ''seed-provider'', ''own-extra'')', own));
+  PERFORM pg_temp.expect_denied('SELECT password_hash FROM app.users');
+  PERFORM pg_temp.expect_denied('SELECT refresh_token FROM app.accounts');
+  PERFORM pg_temp.expect_denied('SELECT access_token FROM app.accounts');
+  PERFORM pg_temp.expect_denied('SELECT id_token FROM app.accounts');
+  PERFORM pg_temp.expect_rows(format('SELECT provider, provider_account_id FROM app.accounts WHERE user_id = %L', own), 1);
+  PERFORM pg_temp.expect_rows('DELETE FROM app.accounts WHERE provider_account_id = ''seed-taylor''', 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.accounts WHERE user_id = %L', own), 0);
   PERFORM pg_temp.expect_rows(format('DELETE FROM app.sessions WHERE user_id = %L', own), 1);
 
   PERFORM pg_temp.expect_denied('INSERT INTO app.users (email) VALUES (''other@example.test'')');
@@ -142,7 +148,7 @@ BEGIN
     'INSERT INTO app.accounts (user_id, type, provider, provider_account_id)
      VALUES (%L, ''oidc'', ''seed-provider'', ''other-extra'')', other));
   PERFORM pg_temp.expect_denied(format('UPDATE app.accounts SET user_id = %L WHERE user_id = %L', other, own));
-  PERFORM pg_temp.expect_rows(format('UPDATE app.accounts SET scope = ''blocked'' WHERE user_id = %L', other), 0);
+  PERFORM pg_temp.expect_denied(format('UPDATE app.accounts SET scope = ''blocked'' WHERE user_id = %L', other));
   PERFORM pg_temp.expect_rows(format('DELETE FROM app.accounts WHERE user_id = %L', other), 0);
   PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.sessions (session_token, user_id, expires) VALUES (''other-extra'', %L, now())', other));
@@ -176,6 +182,7 @@ BEGIN
 END;
 $$;
 \echo 'PASS: player owns their rows, cannot alter roles or tiers, and sees only published coach directory data'
+\echo 'PASS: request role cannot read password hashes or OAuth tokens, and can only read metadata or unlink its own accounts'
 
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000004';
 DO $$
@@ -184,6 +191,7 @@ BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET bio = ''Updated draft'' WHERE NOT is_public', 1);
   PERFORM pg_temp.expect_denied('UPDATE app.coach_profiles SET subscription_tier = ''tour_pro_coach''');
   PERFORM pg_temp.expect_denied('DELETE FROM app.coach_profiles WHERE user_id = app.current_user_id()');
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET is_public = true WHERE user_id = app.current_user_id()', 1);
 END;
 $$;
 \echo 'PASS: coach can read and update their own unpublished profile'
@@ -205,6 +213,22 @@ END;
 $$;
 \echo 'PASS: players and coaches can create their own profiles'
 
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000005';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.users WHERE id = app.current_user_id() AND is_minor', 1);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.coach_profiles (user_id, is_public)
+    VALUES (app.current_user_id(), true)');
+  PERFORM pg_temp.expect_rows('INSERT INTO app.coach_profiles (user_id, is_public)
+    VALUES (app.current_user_id(), false)', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_profiles SET is_public = true
+    WHERE user_id = app.current_user_id()');
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET bio = ''Private draft''
+    WHERE user_id = app.current_user_id() AND NOT is_public', 1);
+END;
+$$;
+\echo 'PASS: minors can save draft coach profiles but cannot publish them on insert or update'
+
 SET LOCAL ROLE courtside_auth;
 SET LOCAL app.current_user_id = '';
 SET LOCAL request.jwt.claim.sub = '';
@@ -217,8 +241,12 @@ BEGIN
   PERFORM pg_temp.expect_rows(format('INSERT INTO app.user_roles (user_id, role) VALUES (%L, ''player'')', signup_id), 1);
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.user_roles (user_id, role) VALUES (%L, ''admin'')', signup_id));
   PERFORM pg_temp.expect_rows(format(
-    'INSERT INTO app.accounts (user_id, type, provider, provider_account_id)
-     VALUES (%L, ''oidc'', ''seed-provider'', ''new-player'')', signup_id), 1);
+    'INSERT INTO app.accounts (user_id, type, provider, provider_account_id, refresh_token)
+     VALUES (%L, ''oidc'', ''seed-provider'', ''new-player'', ''fixture-refresh-token'')', signup_id), 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.accounts SET access_token = ''fixture-access-token'', id_token = ''fixture-id-token''
+    WHERE provider_account_id = ''new-player''', 1);
+  PERFORM pg_temp.expect_rows('SELECT refresh_token, access_token, id_token FROM app.accounts
+    WHERE provider_account_id = ''new-player''', 1);
   PERFORM pg_temp.expect_rows(format(
     'INSERT INTO app.sessions (session_token, user_id, expires) VALUES (''new-session'', %L, now())', signup_id), 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.sessions WHERE session_token = ''new-session''', 1);
@@ -234,6 +262,6 @@ BEGIN
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.sessions WHERE session_token = ''new-session''', 0);
 END;
 $$;
-\echo 'PASS: Auth.js role can provision users, resolve and renew sessions, and consume verification tokens'
+\echo 'PASS: Auth.js role can provision users, manage OAuth tokens, resolve and renew sessions, and consume verification tokens'
 
 ROLLBACK;

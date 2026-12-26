@@ -46,7 +46,10 @@ session state; do not expose these connections directly to clients.
 
 Under `courtside_app`, player profiles and draft coach profiles are owner-only. Signed-in
 users can see published coach directory columns, but not the coaching ZIP, tier or Stripe
-Connect account ID. Use an explicit column list for coach and user reads. Role grants,
+Connect account ID. Minors can save draft coach profiles but cannot publish them. Use an
+explicit column list for coach, user and OAuth account reads. The request role can read
+non-secret metadata and unlink its own OAuth accounts; only the Auth.js role reads OAuth
+tokens and creates or updates OAuth accounts. Role grants,
 ratings, and paid tiers are not user-editable. The request role cannot delete profiles;
 they are removed when the server deletes the associated user account. The request role can
 read or revoke its own sessions; creation and renewal use the Auth.js connection.

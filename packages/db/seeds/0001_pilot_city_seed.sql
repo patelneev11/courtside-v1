@@ -1,17 +1,19 @@
 BEGIN;
 
-INSERT INTO app.users (id, name, email) VALUES
-  ('00000000-0000-4000-8000-000000000001', 'Taylor Brooks', 'taylor@example.test'),
-  ('00000000-0000-4000-8000-000000000002', 'Morgan Reed', 'morgan@example.test'),
-  ('00000000-0000-4000-8000-000000000003', 'Jordan Ellis', 'jordan@example.test'),
-  ('00000000-0000-4000-8000-000000000004', 'Riley Shaw', 'riley@example.test')
+INSERT INTO app.users (id, name, email, is_minor) VALUES
+  ('00000000-0000-4000-8000-000000000001', 'Taylor Brooks', 'taylor@example.test', false),
+  ('00000000-0000-4000-8000-000000000002', 'Morgan Reed', 'morgan@example.test', false),
+  ('00000000-0000-4000-8000-000000000003', 'Jordan Ellis', 'jordan@example.test', false),
+  ('00000000-0000-4000-8000-000000000004', 'Riley Shaw', 'riley@example.test', false),
+  ('00000000-0000-4000-8000-000000000005', 'Casey Foster', 'casey@example.test', true)
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.user_roles (user_id, role) VALUES
   ('00000000-0000-4000-8000-000000000001', 'player'),
   ('00000000-0000-4000-8000-000000000002', 'player'),
   ('00000000-0000-4000-8000-000000000003', 'coach'),
-  ('00000000-0000-4000-8000-000000000004', 'coach')
+  ('00000000-0000-4000-8000-000000000004', 'coach'),
+  ('00000000-0000-4000-8000-000000000005', 'coach')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.player_profiles (

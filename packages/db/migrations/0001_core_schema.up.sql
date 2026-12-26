@@ -160,7 +160,9 @@ $$;
 GRANT SELECT (id, name, email, email_verified, image, is_minor, created_at, updated_at),
   UPDATE (name, image) ON app.users TO courtside_app;
 GRANT SELECT ON app.user_roles TO courtside_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON app.accounts TO courtside_app;
+GRANT SELECT (id, user_id, type, provider, provider_account_id, expires_at, token_type, scope,
+    session_state, created_at, updated_at),
+  DELETE ON app.accounts TO courtside_app;
 GRANT SELECT, DELETE ON app.sessions TO courtside_app;
 GRANT SELECT,
   INSERT (user_id, display_name, self_reported_utr, self_reported_ntrp, dominant_hand, backhand_style,
@@ -182,8 +184,10 @@ CREATE POLICY users_update_own ON app.users FOR UPDATE TO courtside_app
   USING (id = app.current_user_id()) WITH CHECK (id = app.current_user_id());
 CREATE POLICY user_roles_read_own ON app.user_roles FOR SELECT TO courtside_app
   USING (user_id = app.current_user_id());
-CREATE POLICY accounts_own ON app.accounts FOR ALL TO courtside_app
-  USING (user_id = app.current_user_id()) WITH CHECK (user_id = app.current_user_id());
+CREATE POLICY accounts_read_own ON app.accounts FOR SELECT TO courtside_app
+  USING (user_id = app.current_user_id());
+CREATE POLICY accounts_delete_own ON app.accounts FOR DELETE TO courtside_app
+  USING (user_id = app.current_user_id());
 CREATE POLICY sessions_read_own ON app.sessions FOR SELECT TO courtside_app
   USING (user_id = app.current_user_id());
 CREATE POLICY sessions_delete_own ON app.sessions FOR DELETE TO courtside_app
@@ -209,12 +213,18 @@ CREATE POLICY coach_profiles_insert_own ON app.coach_profiles FOR INSERT TO cour
     user_id = app.current_user_id() AND EXISTS (
       SELECT FROM app.user_roles WHERE user_id = app.current_user_id() AND role = 'coach'
     )
+    AND (NOT is_public OR EXISTS (
+      SELECT FROM app.users WHERE id = app.current_user_id() AND NOT is_minor
+    ))
   );
 CREATE POLICY coach_profiles_update_own ON app.coach_profiles FOR UPDATE TO courtside_app
   USING (user_id = app.current_user_id()) WITH CHECK (
     user_id = app.current_user_id() AND EXISTS (
       SELECT FROM app.user_roles WHERE user_id = app.current_user_id() AND role = 'coach'
     )
+    AND (NOT is_public OR EXISTS (
+      SELECT FROM app.users WHERE id = app.current_user_id() AND NOT is_minor
+    ))
   );
 CREATE POLICY coach_profiles_read_public ON app.coach_profiles FOR SELECT TO courtside_app
   USING (is_public AND app.current_user_id() IS NOT NULL);

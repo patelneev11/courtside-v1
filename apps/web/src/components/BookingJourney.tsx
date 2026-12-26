@@ -50,7 +50,7 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
   const [hasSubmitted, setHasSubmitted] = useState(submitted);
   const requestInFlight = useRef(false);
   const [priceNotice, setPriceNotice] = useState(displayedPrice &&
-    (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.totalCents));
+    (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.subtotalCents));
 
   useEffect(() => {
     reconcileAttempts(accountId, [booking]);

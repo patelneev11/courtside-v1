@@ -605,7 +605,7 @@ it.each(["create", "cancel"])("shows Retry-After for a rate-limited booking %s w
   expect(limited).toHaveBeenCalledTimes(1);
 });
 
-it("announces a new review total and waits for an authoritative read before allowing another payment", async () => {
+it("announces a fee-only change to the quoted total and waits for an authoritative read before allowing another payment", async () => {
   vi.stubEnv("NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_mock");
   let settle!: (result: { error: { message: string } }) => void;
   const confirmPayment = vi.fn(() => new Promise((resolve) => { settle = resolve; }));
@@ -613,14 +613,19 @@ it("announces a new review total and waits for an authoritative read before allo
     on: (event: string, handler: () => void) => { if (event === "ready") handler(); }, mount: vi.fn(), destroy: vi.fn(),
   }) }) }));
   const pending = { ...booking, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "intent_secret_test" },
-    pricing: { ...booking.pricing, subtotalCents: 2400, feeCents: 650, totalCents: 3050 } };
+    pricing: { ...booking.pricing, subtotalCents: 2400, feeCents: 350, totalCents: 2750 } };
+  const repriced = { ...pending, pricing: { ...pending.pricing, feeCents: 650, totalCents: 3050 } };
+  const refreshQuote = vi.fn().mockReturnValueOnce(repriced);
   const read = vi.fn().mockReturnValueOnce(fail("UNKNOWN", 500))
-    .mockReturnValueOnce({ ...pending, retryable: true, failureReason: "payment_declined" });
+    .mockReturnValueOnce({ ...repriced, retryable: true, failureReason: "payment_declined" });
   backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": () => pending,
-    "/bookings/booking": read });
+    "/bookings/booking": () => refreshQuote.mock.calls.length === 0 ? refreshQuote() : read() });
   render(<Courts />);
   await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
   await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  await screen.findByRole("button", { name: "Pay $27.50" });
+  expect(screen.queryByText(/The price changed/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check status" }));
   expect((await screen.findByText("The price changed to $30.50. Review and pay.")).getAttribute("role")).toBe("status");
   await userEvent.click(await screen.findByRole("button", { name: "Pay $30.50" }));
   expect(screen.getByText("Processing payment").getAttribute("role")).toBe("status");
@@ -634,6 +639,16 @@ it("announces a new review total and waits for an authoritative read before allo
   expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Pay $30.50" })).disabled).toBe(false);
   expect(confirmPayment).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("announces a base price change even when the fee brings the total back to the listed price", async () => {
+  const pending = { ...booking, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "intent_secret_test" },
+    pricing: { ...booking.pricing, subtotalCents: 2200, feeCents: 200, totalCents: 2400 } };
+  backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": () => pending });
+  render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  expect((await screen.findByText("The price changed to $24.00. Review and pay.")).getAttribute("role")).toBe("status");
 });
 
 it("lets the player correct Stripe validation errors without recording a payment attempt", async () => {

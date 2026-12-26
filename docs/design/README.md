@@ -1,0 +1,113 @@
+# Screen specs: shared conventions
+
+These rules apply to every spec in this folder.
+
+| Spec | Covers |
+| --- | --- |
+| [Foundation](foundation.md) | Web and mobile sign-up, sign-in and role onboarding |
+| [Book and Profile](book-and-profile.md) | Courts, coaches, classes, payments, confirmations and player profile |
+
+Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). `packages/ui` names match [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), which was not merged when these specs were written. Re-check them if it changes.
+
+## Components and tokens
+
+Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`.
+
+| Use | Value |
+| --- | --- |
+| Page title (one per screen) | `Text variant="display"` (web `h1`) |
+| Section title / card title | `heading` (`h2`) / `subheading` (`h3`) |
+| Body, field label, helper | `body`, `label`, `caption` |
+| UTR, NTRP, Courtside rating | `metric` (JetBrains Mono). Prices, times and dates stay in Inter. |
+| Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32 |
+| Radii | `control` 8, `card` 16, `pill` 999 |
+| Target size | `minTouchTarget` 44 |
+| Colors | `background`, `surface`, `primary`, `accent`, `text`, `textSecondary`, `border`, `error`, `onPrimary`, `onAccent` |
+
+Do not hard-code hex values. The app passes `mode="light"` or `"dark"` to `ThemeProvider`, following the system setting.
+
+`Button`: one `primary` per view; `secondary` for alternatives; `ghost` for Back, Cancel and text actions.
+
+`ScreenContainer` pads by `xl` and does not scroll or handle safe areas on native. Wrap native screens in the app's safe-area and scroll containers, with keyboard avoidance on forms.
+
+## Layout
+
+| Width | Layout |
+| --- | --- |
+| Under 768 px (all phones) | One column. The primary action is full width, at the end of the content. |
+| 768–1023 px | One column, centered, max 640 px. |
+| 1024 px and up | Forms stay 480 px max, centered. Lists and detail use two columns (content, 360 px side panel), max 1120 px. |
+
+Gap between cards is `lg`; between sections, `xxl`.
+
+## States
+
+Every screen lists five states: **empty**, **loading**, **error**, **success** and **locked by tier**. "N/A" means the state cannot occur there.
+
+- **Loading:** keep the title and filters visible. Show a text status ("Loading courts…"), announced once. Skeletons are decorative and hidden from screen readers. A submitting button uses `loading` and changes its label ("Signing in").
+- **Error:** `Alert variant="error"` next to what failed, with a retry. Never show provider or server messages. Keep what the user typed.
+- **Offline** (any screen): "You're offline. Check your connection and try again." Button: "Try again". Payment is never queued for later.
+- **Session expired** (signed-in screens): go to Sign in with "Sign in again to continue.", then return to the same screen. No booking or charge is retried automatically.
+- **Locked by tier:** only when the API says so. Keep the item visible with a `Badge` naming the tier, one sentence on what it unlocks, and a "See plans" button. Clients never decide entitlements. Features deferred to v2 are hidden, not locked.
+
+## Copy
+
+Sentence case, plain words, no exclamation marks. Say what happened and what to do next. `{braces}` mark server data. Money is formatted from the quoted currency and minor units. Times use the club's time zone and show its abbreviation when it differs from the device's.
+
+## Accessibility (WCAG 2.1 AA)
+
+### Contrast
+
+Ratios calculated from the PR #5 palette.
+
+| Pair | Day: on background / surface | Night: on background / surface | Allowed use |
+| --- | --- | --- | --- |
+| `text` | 16.5 / 14.8 | 16.9 / 15.2 | Any text |
+| `textSecondary` | 7.2 / 6.4 | 7.3 / 6.6 | Any text |
+| `error` | 6.1 / 5.5 | 6.7 / 6.0 | Any text |
+| `primary` | 4.0 / 3.6 | 5.7 / 5.1 | Fills, icons, focus and selection marks. **Not body text or small links in day mode.** |
+| `border` | 4.7 / 4.2 | 5.0 / 4.4 | Control and card boundaries |
+| `accent` | 10.5 / 9.4 | 2.3 / 2.1 | Fills with `onAccent` text. **In night mode, never the only boundary or state cue.** |
+
+`onPrimary` on `primary` is 5.0 (day) and 5.7 (night). `onAccent` on `accent` is 10.5 and 7.4. Links use `text` with an underline.
+
+### Every screen
+
+- **Targets:** every button, field, row, chip, checkbox, link in a list and icon control is at least 44 × 44 px (pt on iOS, dp on Android), with `sm` between neighbors. Links inside a sentence are repeated as, or replaced by, a full-size control when they are the only route.
+- **Keyboard (web):** all actions work with Tab, Shift+Tab, Enter and Space, in visual order, with a visible focus ring and a "Skip to content" link where there is navigation.
+- **Focus:** on route change, move to the `h1`. On failed submit, move to the first invalid field. Dialogs and sheets trap focus, close with Escape or the platform back action, and return focus to the opener.
+- **Names:** a control's accessible name starts with its visible text. Repeated actions add context: "Book 6:00 PM, Court 2". Decorative images and icons are hidden.
+- **Color:** selection, availability, status and errors always have text or an icon as well.
+- **Announcements:** results, errors and status changes use a live region that exists before the text changes (web) or `AccessibilityInfo` / live region (native).
+- **Forms:** visible labels; errors in text, tied to their field; autocomplete or autofill type set for personal data; paste allowed.
+- **Reflow and text size:** works at 320 px width and 400% zoom without sideways scrolling, at 200% text size and with platform font scaling. Both orientations work.
+- **Motion:** honor reduced motion.
+
+## Needed in `packages/ui`
+
+PR #5 does not provide these. They are UI/UX work to land before the screens that need them; apps should not build their own copies. Names are proposals.
+
+| Addition | Why | Needed for |
+| --- | --- | --- |
+| `Input`: `autoComplete` / `textContentType`, `ref`, password show/hide | WCAG 1.3.5, moving focus to errors, autofill | Foundation |
+| `RadioGroup` (card options) and `Checkbox` | Role choice, player card, filters | Foundation |
+| `Select` | State, rating band, time filters | Foundation |
+| `Button`: `accessibilityLabel`, selected/pressed state | Contextual names, time-slot chips | Foundation, Book |
+| `Link` | Accessible in-text and row navigation | Foundation |
+| `Text`: secondary tone | `Text` only renders `theme.text` today | Foundation |
+| `Dialog` / bottom sheet | Confirm cancel, filters | Book |
+| `Tabs` / segmented control | Courts, Coaches, Classes | Book |
+| `Skeleton` | Loading placeholders | Book |
+
+## Open decisions
+
+Screens must not guess these. Each needs an answer before the affected part is built.
+
+| # | Question | Owner | Spec behavior until answered |
+| --- | --- | --- | --- |
+| 1 | Which sign-in methods: email and password only, or also Apple/Google or magic link? Is email verification required? Password rules? | CEO, Architect | Email and password; verification screen only if the API requires it; rules text comes from the API. No social buttons. |
+| 2 | Is password reset in Foundation? | CEO | Specified; ship the link only with a working reset endpoint. |
+| 3 | How is age captured for `is_minor`, and what may minors do? Consent and terms wording. | Founder, Security & Privacy | No age field designed. Consent line is a placeholder. |
+| 4 | Masters booking fee ("~1–2%"), the peak-hour and class priority rules, and cancellation/refund policy. | Founder | All amounts, windows and policy text come from the API. Nothing is hard-coded. |
+| 5 | Split payments: share amounts, deadline, and what happens if a partner does not pay. | CEO, Payments | Split option stays hidden until defined. |
+| 6 | Native tier upgrades use store billing (ADR 0004, founder gate). | Founder | "See plans" shows the current plan only until approved. |

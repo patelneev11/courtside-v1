@@ -1,0 +1,12 @@
+environment            = "staging"
+aws_region             = "us-east-1"
+staging_account_id     = "111111111111"
+web_image              = "111111111111.dkr.ecr.us-east-1.amazonaws.com/courtside-web:staging"
+api_image              = "111111111111.dkr.ecr.us-east-1.amazonaws.com/courtside-api:staging"
+worker_image           = "111111111111.dkr.ecr.us-east-1.amazonaws.com/courtside-ai-coach-worker:staging"
+origin_hostname        = "origin.staging.courtside.example"
+origin_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-000000000000"
+viewer_hostname        = "staging.courtside.example"
+viewer_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-000000000000"
+allowed_origins        = ["https://staging.courtside.example"]
+monthly_budget_usd     = 150

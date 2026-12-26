@@ -1,0 +1,14 @@
+{
+  "projects": [
+    {"slug": "courtside-web", "platform": "javascript-nextjs"},
+    {"slug": "courtside-api", "platform": "node"},
+    {"slug": "courtside-mobile", "platform": "react-native"}
+  ],
+  "environments": ["staging", "production"],
+  "alerts": [
+    {"environment": "staging", "metric": "error_count", "threshold": 10, "windowMinutes": 5, "severity": "P2"},
+    {"environment": "production", "metric": "error_count", "threshold": 10, "windowMinutes": 5, "severity": "P1"},
+    {"environment": "production", "metric": "error_count", "threshold": 50, "windowMinutes": 5, "severity": "P0"}
+  ],
+  "relay": {"from": "Sentry", "to": "CEO", "phase": "Phase 1 — Foundation", "dedupeBy": ["environment", "project", "issueId"]}
+}

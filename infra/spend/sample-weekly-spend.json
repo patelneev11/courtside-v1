@@ -1,0 +1,30 @@
+{
+  "currency": "USD",
+  "weekStart": "2026-06-08",
+  "coverageStart": "2026-06-01",
+  "coverageEnd": "2026-06-14",
+  "budgets": {
+    "accounts": {
+      "dev": {"weeklyUsd": 20, "monthlyUsd": 80},
+      "staging": {"weeklyUsd": 25, "monthlyUsd": 150},
+      "production": {"weeklyUsd": 40, "monthlyUsd": 160}
+    },
+    "global": {"weeklyUsd": 65, "monthlyUsd": 380}
+  },
+  "aiRates": {
+    "synthetic-anthropic-model": {
+      "usdPerMillionInputTokens": 3,
+      "usdPerMillionOutputTokens": 15,
+      "usdPerClip": 0.10
+    }
+  },
+  "aws": [
+    {"date": "2026-06-02", "account": "staging", "costUsd": 12},
+    {"date": "2026-06-09", "account": "dev", "costUsd": 4},
+    {"date": "2026-06-10", "account": "staging", "costUsd": 18},
+    {"date": "2026-06-12", "account": "production", "costUsd": 40}
+  ],
+  "ai": [
+    {"date": "2026-06-11", "account": "staging", "model": "synthetic-anthropic-model", "inputTokens": 300000, "outputTokens": 60000, "clips": 2}
+  ]
+}

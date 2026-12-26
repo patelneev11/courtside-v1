@@ -1,0 +1,324 @@
+"use client";
+
+import { createContext, forwardRef, useContext, useEffect, useId, useRef } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
+import { fonts, getTheme, maxWidth, minTouchTarget, radii, spacing } from "../tokens/index.js";
+import type { Theme } from "../tokens/index.js";
+import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, selectionColors, typography } from "../styles.js";
+import type {
+  AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, InputProps, ModalProps,
+  PillProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
+} from "../types.js";
+
+export type * from "../types.js";
+
+const ThemeContext = createContext<Theme>(getTheme("light"));
+const ForegroundContext = createContext<string | undefined>(undefined);
+
+export function ThemeProvider({ mode, children }: ThemeProviderProps) {
+  return (
+    <ThemeContext.Provider value={getTheme(mode)}>
+      <style>{":where([data-courtside-input])::placeholder { color: var(--cs-placeholder-color); opacity: 1; }"}</style>
+      {children}
+    </ThemeContext.Provider>
+  );
+}
+
+export function useTheme() {
+  return useContext(ThemeContext);
+}
+
+function textStyle(variant: NonNullable<TextProps["variant"]>): CSSProperties {
+  const { fontFamily, lineHeight, ...style } = typography(variant);
+  return {
+    ...style,
+    lineHeight: `${lineHeight}px`,
+    fontFamily: fontFamily.map((family) => family.includes(" ") ? `"${family}"` : family).join(", "),
+  };
+}
+
+export function ScreenContainer({ children }: ContentProps) {
+  const theme = useTheme();
+  return (
+    <main style={{
+      backgroundColor: theme.background, color: theme.text, fontFamily: fonts.sans.join(", "),
+      boxSizing: "border-box", minHeight: "100dvh", padding: spacing.xl,
+    }}>
+      {children}
+    </main>
+  );
+}
+
+export function Card({ children }: ContentProps) {
+  const theme = useTheme();
+  return (
+    <div style={{ backgroundColor: theme.surface, color: theme.text, borderRadius: radii.card, padding: spacing.xl }}>
+      {children}
+    </div>
+  );
+}
+
+export function Text({ variant = "body", children }: TextProps) {
+  const theme = useTheme();
+  const color = useContext(ForegroundContext) ?? theme.text;
+  const Tag = variant === "display" ? "h1" : variant === "heading" ? "h2" : variant === "subheading" ? "h3" : "span";
+  return <Tag style={{ ...textStyle(variant), color, margin: 0 }}>{children}</Tag>;
+}
+
+export type WebButtonProps = ButtonProps & {
+  type?: "button" | "submit" | "reset";
+  "aria-label"?: string;
+};
+
+export function Button({
+  variant = "primary", size = "md", loading = false, disabled = false, type = "button",
+  accessibilityLabel, "aria-label": ariaLabel, onPress, children,
+}: WebButtonProps) {
+  const theme = useTheme();
+  const colors = buttonColors(theme, variant);
+  return (
+    <button
+      type={type}
+      onClick={onPress}
+      disabled={disabled || loading}
+      aria-label={accessibilityLabel ?? ariaLabel}
+      aria-busy={loading || undefined}
+      style={{
+        ...textStyle("label"), ...colors,
+        minHeight: size === "lg" ? minTouchTarget + spacing.sm : minTouchTarget,
+        minWidth: minTouchTarget, padding: `${spacing.sm}px ${spacing.lg}px`,
+        border: `1px solid ${variant === "secondary" ? theme.border : "transparent"}`,
+        borderRadius: radii.control, outlineColor: theme.text,
+        opacity: disabled ? 0.65 : 1, cursor: disabled || loading ? "default" : "pointer",
+      }}
+    >
+      <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
+      {loading && "…"}
+    </button>
+  );
+}
+
+export const Input = forwardRef<HTMLInputElement, InputProps>(function Input({
+  label, name, placeholder, helperText, error, required, disabled, type = "text", autoComplete, value, defaultValue, onChangeText,
+}, ref) {
+  const theme = useTheme();
+  const id = useId();
+  const description = [helperText && `${id}-help`, error && `${id}-error`].filter(Boolean).join(" ");
+  return (
+    <div style={{ display: "grid", gap: spacing.xs, color: theme.text }}>
+      <label htmlFor={id} style={textStyle("label")}>{label}{required && <span aria-hidden="true"> *</span>}</label>
+      <input
+        ref={ref}
+        id={id}
+        name={name}
+        data-courtside-input=""
+        type={type}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        required={required}
+        disabled={disabled}
+        value={value}
+        defaultValue={defaultValue}
+        onChange={onChangeText ? (event) => onChangeText(event.currentTarget.value) : undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={description || undefined}
+        style={{
+          ...textStyle("body"), backgroundColor: theme.background, color: theme.text, colorScheme: theme === getTheme("dark") ? "dark" : "light",
+          minHeight: minTouchTarget, minWidth: minTouchTarget, boxSizing: "border-box", padding: `${spacing.sm}px ${spacing.md}px`,
+          border: `1px solid ${error ? theme.error : theme.border}`, borderRadius: radii.control,
+          outlineColor: theme.text, opacity: disabled ? 0.65 : 1, "--cs-placeholder-color": theme.textSecondary,
+        } as CSSProperties}
+      />
+      {helperText && <span id={`${id}-help`} style={{ ...textStyle("caption"), color: theme.textSecondary }}>{helperText}</span>}
+      {error && <span id={`${id}-error`} role="alert" style={{ ...textStyle("caption"), color: theme.error }}>{error}</span>}
+    </div>
+  );
+});
+
+export function Badge({ variant = "neutral", children }: BadgeProps) {
+  const theme = useTheme();
+  const colors = badgeColors(theme, variant);
+  return (
+    <span style={{
+      ...textStyle("label"), ...colors, display: "inline-block",
+      borderRadius: radii.pill, padding: `${spacing.xs}px ${spacing.md}px`,
+    }}>
+      <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
+    </span>
+  );
+}
+
+export function Alert({ variant = "info", accessibilityLabel, children }: AlertProps) {
+  const theme = useTheme();
+  const { borderColor, ...colors } = alertColors(theme, variant);
+  return (
+    <div role={variant === "error" || variant === "warning" ? "alert" : "status"} aria-label={accessibilityLabel} style={{
+      ...textStyle("body"), ...colors, borderInlineStart: `3px solid ${borderColor}`,
+      borderRadius: radii.control, padding: spacing.md,
+    }}>
+      <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
+    </div>
+  );
+}
+
+const touchTarget = { minHeight: minTouchTarget, minWidth: minTouchTarget };
+
+export function Pill({ children, selected = false, disabled = false, onPress, accessibilityLabel }: PillProps) {
+  const theme = useTheme();
+  const colors = selectionColors(theme, selected);
+  const style: CSSProperties = {
+    ...textStyle("label"), ...colors, borderStyle: "solid", borderWidth: 1, borderRadius: radii.pill,
+    display: "inline-flex", alignItems: "center", justifyContent: "center", outlineColor: theme.text,
+    padding: `${spacing.xs}px ${spacing.md}px`, opacity: disabled ? 0.65 : 1,
+  };
+  const content = <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>;
+  return onPress ? (
+    <button
+      type="button" aria-label={accessibilityLabel} aria-pressed={selected} disabled={disabled} onClick={onPress}
+      style={{ ...style, ...touchTarget, cursor: disabled ? "default" : "pointer" }}
+    >{content}</button>
+  ) : (
+    <span role={accessibilityLabel ? "group" : undefined} aria-label={accessibilityLabel} style={style}>{content}</span>
+  );
+}
+
+export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) {
+  const theme = useTheme();
+  const selectedIndex = items.findIndex(({ id }) => id === value);
+
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft": next = (index - 1 + items.length) % items.length; break;
+      case "ArrowRight": next = (index + 1) % items.length; break;
+      case "Home": next = 0; break;
+      case "End": next = items.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+    if (items[next].id !== value) onChange(items[next].id);
+  }
+
+  return (
+    <div role="tablist" aria-label={accessibilityLabel} style={{ display: "flex", flexWrap: "wrap", gap: spacing.sm }}>
+      {items.map(({ id, label, badge }, index) => {
+        const selected = index === selectedIndex;
+        return (
+          <button
+            key={id} type="button" role="tab" aria-selected={selected}
+            aria-label={badge ? `${label} ${badge}` : undefined}
+            tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
+            onClick={() => onChange(id)} onKeyDown={(event) => navigate(event, index)}
+            style={{
+              ...textStyle("label"), ...selectionColors(theme, selected), ...touchTarget,
+              display: "inline-flex", alignItems: "center", justifyContent: "center", gap: spacing.sm,
+              padding: `0 ${spacing.md}px`, borderStyle: "solid", borderWidth: 1,
+              borderRadius: radii.control, outlineColor: theme.text, cursor: "pointer",
+            }}
+          >
+            {label}{badge && <span style={textStyle("caption")}>{badge}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }: ModalProps & { sheet?: boolean }) {
+  const theme = useTheme();
+  const titleId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (!open || !element) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    element.showModal();
+    return () => {
+      if (element.open) element.close();
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [open]);
+
+  if (!open) return null;
+  return (
+    <dialog
+      ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      data-courtside-dialog=""
+      style={{
+        boxSizing: "border-box", width: sheet ? "100%" : `calc(100% - ${spacing.xl * 2}px)`,
+        maxWidth: maxWidth.content, maxHeight: `calc(100dvh - ${spacing.xl}px)`,
+        backgroundColor: theme.surface, color: theme.text, border: `1px solid ${theme.border}`,
+        borderRadius: sheet ? `${radii.card}px ${radii.card}px 0 0` : radii.card,
+        inset: sheet ? "auto 0 0" : undefined, padding: spacing.xl,
+      }}
+    >
+      <style>{":where([data-courtside-dialog])::backdrop { background: rgba(0, 0, 0, 0.55); }"}</style>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: spacing.md, marginBottom: spacing.md }}>
+        <h2 id={titleId} style={{ ...textStyle("subheading"), margin: 0 }}>{title}</h2>
+        <button
+          type="button" aria-label={closeLabel} onClick={onClose}
+          style={{
+            ...textStyle("subheading"), ...touchTarget, flexShrink: 0, color: theme.text, backgroundColor: theme.surface,
+            border: `1px solid ${theme.border}`, borderRadius: radii.control, outlineColor: theme.text, cursor: "pointer",
+          }}
+        >×</button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+
+export function Modal(props: ModalProps) {
+  return <Overlay {...props} />;
+}
+
+export function Sheet(props: ModalProps) {
+  return <Overlay {...props} sheet />;
+}
+
+export function Avatar({ name, src, size = "md", accessibilityLabel }: AvatarProps) {
+  const theme = useTheme();
+  const label = accessibilityLabel ?? name;
+  const dimension = avatarSizes[size];
+  const style = { width: dimension, height: dimension, borderRadius: radii.pill };
+  if (src) return <img src={src} alt={label} style={{ ...style, display: "block", objectFit: "cover" }} />;
+  return (
+    <span role="img" aria-label={label} style={{
+      ...textStyle("label"), ...style, backgroundColor: theme.accent, color: theme.onAccent,
+      display: "inline-flex", alignItems: "center", justifyContent: "center",
+    }}>{avatarInitials(name)}</span>
+  );
+}
+
+export function EmptyState({ title, description, actionLabel, onAction, icon }: EmptyStateProps) {
+  const theme = useTheme();
+  return (
+    <div style={{
+      maxWidth: maxWidth.content, marginInline: "auto", textAlign: "center", display: "grid",
+      justifyItems: "center", gap: spacing.sm,
+    }}>
+      {icon != null && <div aria-hidden="true">{icon}</div>}
+      <Text variant="subheading">{title}</Text>
+      {description && <p style={{ ...textStyle("body"), color: theme.textSecondary, margin: 0 }}>{description}</p>}
+      {actionLabel && onAction && <Button onPress={onAction}>{actionLabel}</Button>}
+    </div>
+  );
+}
+
+export function RatingBadge({ rating, label = "Elo", tier, provisional, accessibilityLabel }: RatingBadgeProps) {
+  const theme = useTheme();
+  return (
+    <span role="group" aria-label={accessibilityLabel} style={{
+      display: "inline-flex", gap: spacing.sm, alignItems: "baseline", flexWrap: "wrap",
+      backgroundColor: theme.surface, padding: `${spacing.xs}px ${spacing.md}px`, borderRadius: radii.pill,
+    }}>
+      <span style={{ ...textStyle("label"), color: theme.textSecondary }}>{label}</span>
+      <span style={{ ...textStyle("metric"), color: theme.text }}>{rating}</span>
+      {tier && <span style={{ ...textStyle("caption"), color: theme.textSecondary }}>{tier}</span>}
+      {provisional && <span style={{ ...textStyle("caption"), color: theme.textSecondary }}>Provisional</span>}
+    </span>
+  );
+}

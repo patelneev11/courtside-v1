@@ -1,0 +1,11 @@
+{
+  "extends": "expo/tsconfig.base",
+  "include": ["App.tsx", "index.ts", "src", "vitest.config.ts"],
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@courtside/ui/native": ["../../packages/ui/src/native/index.tsx", "./src/ui/compat/native.tsx"],
+      "@courtside/ui/tokens": ["../../packages/ui/src/tokens/index.ts", "./src/ui/compat/tokens.ts"]
+    }
+  }
+}

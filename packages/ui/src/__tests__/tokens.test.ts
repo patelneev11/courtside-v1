@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fonts, getTheme, maxWidth, minTouchTarget, toCssVariables } from "../tokens/index.js";
+import { fonts, getTheme, iconNames, maxWidth, minTouchTarget, motion, toCssVariables, typeScale } from "../tokens/index.js";
 
 function luminance(hex: string): number {
   const linear = [1, 3, 5].map((offset) => {
@@ -39,9 +39,43 @@ describe("design tokens", () => {
     expect(toCssVariables("dark")["--cs-color-text-secondary"]).toBe("#9CA3AF");
   });
 
+  it("defines the bold display scale and a dedicated serif stack", () => {
+    expect(typeScale).toMatchObject({
+      hero: { fontSize: 56, lineHeight: 60, fontWeight: "800", letterSpacing: -1.68 },
+      display: { fontSize: 40, lineHeight: 44, fontWeight: "800", letterSpacing: -1 },
+      heading: { fontSize: 28, lineHeight: 34, fontWeight: "700", letterSpacing: -0.56 },
+      kicker: { fontSize: 12, lineHeight: 16, fontWeight: "700", letterSpacing: 1.2 },
+    });
+    expect(fonts.serif).toEqual(["Georgia", "Iowan Old Style", "Times New Roman", "serif"]);
+    expect(toCssVariables("light")["--cs-font-serif"]).toBe('Georgia, "Iowan Old Style", "Times New Roman", serif');
+  });
+
+  it("exposes all icon names", () => {
+    expect(iconNames).toEqual([
+      "calendar", "clock", "mapPin", "search", "user", "users", "trophy", "court", "racquet", "tennisBall",
+      "video", "sparkles", "check", "chevronRight", "chevronDown", "plus", "close", "bell", "settings", "arrowRight",
+    ]);
+  });
+
+  it("defines durations, easing, springs and reduced motion", () => {
+    expect(motion.duration).toEqual({ instant: 80, fast: 150, normal: 240, slow: 380, expressive: 520 });
+    expect(motion.easing).toEqual({
+      standard: "cubic-bezier(0.2, 0, 0, 1)", emphasize: "cubic-bezier(0.16, 1, 0.3, 1)",
+      exit: "cubic-bezier(0.4, 0, 1, 1)", spring: "cubic-bezier(0.34, 1.56, 0.64, 1)",
+    });
+    expect(motion.spring).toEqual({ snappy: { stiffness: 420, damping: 32, mass: 1 }, gentle: { stiffness: 260, damping: 26, mass: 1 } });
+    expect(motion.reducedMotion).toEqual({ duration: 0, easing: "linear" });
+    for (const mode of ["light", "dark"] as const) {
+      const vars = toCssVariables(mode);
+      for (const [name, duration] of Object.entries(motion.duration)) expect(vars[`--cs-duration-${name}`]).toBe(`${duration}ms`);
+      for (const [name, easing] of Object.entries(motion.easing)) expect(vars[`--cs-easing-${name}`]).toBe(easing);
+    }
+  });
+
   it.each(["light", "dark"] as const)("%s component color pairs meet WCAG AA", (mode) => {
     const theme = getTheme(mode);
     for (const background of [theme.background, theme.surface]) {
+      expect(contrast(mode === "light" ? theme.accent : theme.text, background)).toBeGreaterThanOrEqual(4.5);
       for (const foreground of [theme.text, theme.textSecondary, theme.error]) {
         expect(contrast(foreground, background)).toBeGreaterThanOrEqual(4.5);
       }

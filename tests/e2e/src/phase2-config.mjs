@@ -31,6 +31,9 @@ export function loadPhase2Config(env = process.env) {
   if (!/^https?:\/\/[^/\\?#]+\/?$/i.test(base) || url.username || url.password || url.pathname !== '/') {
     throw configError('E2E_API_BASE_URL must be an HTTP(S) origin without credentials, path, query or fragment');
   }
+  if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw configError('E2E_API_BASE_URL must use HTTPS for non-loopback hosts');
+  }
   const timeoutValue = value('E2E_TIMEOUT_MS') ?? '15000';
   const timeout = Number(timeoutValue);
   if (!/^\d+$/.test(timeoutValue) || timeout < 1 || timeout > 2_147_483_647) {

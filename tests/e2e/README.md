@@ -38,7 +38,7 @@ Once `apps/mobile` lands, run the same sign-up and failure cases on staging-conn
 
 ## Phase 2 Book & Profile
 
-Run `npm run test:phase2` from `tests/e2e/` with Node 24. Set `E2E_API_BASE_URL` to a local or staging sandbox HTTP(S) origin (without `/api/v1`), and inject `E2E_PLAYER_TOKEN` and `E2E_COACH_TOKEN` for separate screened adult accounts with **no existing profiles**. Reset these disposable accounts before reruns. `E2E_TIMEOUT_MS` defaults to 15000 ms.
+Run `npm run test:phase2` from `tests/e2e/` with Node 24. Set `E2E_API_BASE_URL` to a sandbox origin (without `/api/v1`): HTTPS is required except for loopback HTTP (`localhost`, `127.0.0.1`, or `[::1]`). Inject `E2E_PLAYER_TOKEN` and `E2E_COACH_TOKEN` for separate screened adult accounts with **no existing profiles**. Reset these disposable accounts before reruns. `E2E_TIMEOUT_MS` defaults to 15000 ms.
 
 The suite discovers integrated and external-link clubs (or uses `E2E_INTEGRATED_CLUB_ID` and `E2E_EXTERNAL_CLUB_ID` to select them). Seed a paid, holdable and cancellable integrated slot in the next 14 days, or two distinct paid slots for payment coverage. It verifies the external HTTPS link without following it. Optional fixtures enable extra cases: `E2E_MINOR_COACH_TOKEN` for publication denial, `E2E_MINOR_COACH_USER_ID` (or the minor token) for directory exclusion, and `E2E_UNAVAILABLE_CLUB_ID` for a provider outage. The minor must be seeded because normal coach signup requires adulthood.
 

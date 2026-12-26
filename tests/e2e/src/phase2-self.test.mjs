@@ -291,6 +291,16 @@ test('Phase 2 rejects an invalid API origin', async () => {
     /E2E_API_BASE_URL must be an HTTP\(S\) origin/);
 });
 
+test('Phase 2 rejects remote HTTP before making requests but accepts HTTPS and loopback HTTP', async () => {
+  const baseUrl = 'http://staging.example.test';
+  await expectConfigFailure({ ...env, E2E_API_BASE_URL: baseUrl }, /must use HTTPS for non-loopback hosts/);
+  for (const allowed of [
+    'https://staging.example.test', 'http://localhost:4000', 'http://127.0.0.1:4000', 'http://[::1]:4000',
+  ]) {
+    assert.equal(loadPhase2Config({ ...env, E2E_API_BASE_URL: allowed }).baseUrl, allowed);
+  }
+});
+
 test('Phase 2 rejects a live Stripe key before any network call', async (t) => {
   const { base, audit } = await listen(t);
   await expectConfigFailure({ ...env, E2E_API_BASE_URL: base },

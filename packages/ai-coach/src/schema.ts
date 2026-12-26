@@ -18,6 +18,16 @@ export const clipAnalysisRequestSchema = z.strictObject({
   statedInjuries: z.array(z.string().min(1).max(500)),
 });
 
+const count = z.number().int().nonnegative();
+
+/** Provider-reported, so validated before it can reach a spend total. */
+export const callUsageSchema = z.object({
+  inputTokens: count,
+  outputTokens: count,
+  modelCostMicroUsd: count,
+  videoCostMicroUsd: count,
+});
+
 export const queueMessageSchema = z.strictObject({ jobId: id });
 
 const angle = z.number().min(-360).max(360);

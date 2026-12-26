@@ -108,6 +108,7 @@ export class InMemoryJobStore implements JobStore {
   async settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number) {
     const job = this.require(jobId);
     if (!holdsLease(job, owner, now)) return false;
+    if (!Number.isSafeInteger(actualCostMicroUsd) || actualCostMicroUsd < 0) return false;
     const call = this.calls.get(`${jobId}:${attempt}`);
     if (!call) throw new Error(`Unknown call ${jobId}:${attempt}`);
     job.committedMicroUsd += actualCostMicroUsd - call.costMicroUsd;

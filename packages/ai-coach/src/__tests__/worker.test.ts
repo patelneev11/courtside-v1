@@ -253,6 +253,27 @@ describe('worker', () => {
     expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'attempts_exhausted' });
   });
 
+  it.each([
+    ['missing', { videoCostMicroUsd: undefined }],
+    ['NaN', { modelCostMicroUsd: NaN }],
+    ['negative', { modelCostMicroUsd: -1e9 }],
+    ['infinite', { videoCostMicroUsd: Infinity }],
+  ])('charges worst case and keeps spend caps when usage is %s', async (_, bad) => {
+    const capped = terms({ globalDailyCapMicroUsd: 200 });
+    const context = await admitted(
+      provider(async (input) => ({ ...(await mock.analyze(input)), usage: { ...usage, ...bad } as typeof usage })),
+      capped,
+    );
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result', committedMicroUsd: 100 });
+    expect(context.events[0]).toMatchObject({ type: 'model_call', estimated: true, costMicroUsd: 100 });
+    expect(await context.store.admit(request({ userId: 'user-2' }), capped, Date.now())).toEqual({
+      ok: false,
+      reason: 'global_daily_cap',
+    });
+  });
+
   it('fails on a malformed provider result', async () => {
     const context = await admitted(provider(async () => ({ result: { strokes: 'none' }, usage })));
     await deliver(context);

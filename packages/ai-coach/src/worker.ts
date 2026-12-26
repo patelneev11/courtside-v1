@@ -11,7 +11,7 @@ import {
   type JobStore,
   type ProviderInput,
 } from './ports.js';
-import { clipAnalysisResultSchema, queueMessageSchema, type ClipAnalysisJob } from './schema.js';
+import { callUsageSchema, clipAnalysisResultSchema, queueMessageSchema, type ClipAnalysisJob } from './schema.js';
 
 const LEASE_GRACE_MS = 5_000;
 
@@ -124,11 +124,17 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
     return finish({ status: 'failed', reason: timedOut ? 'provider_timeout' : 'provider_error' });
   }
 
-  const costMicroUsd = response.usage.modelCostMicroUsd + response.usage.videoCostMicroUsd;
-  await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
-  deps.onEvent({ ...call, ...response.usage, estimated: false, costMicroUsd });
+  const usage = callUsageSchema.safeParse(response?.usage);
+  if (usage.success) {
+    const costMicroUsd = usage.data.modelCostMicroUsd + usage.data.videoCostMicroUsd;
+    await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
+    deps.onEvent({ ...call, ...usage.data, estimated: false, costMicroUsd });
+  } else {
+    deps.onEvent({ ...call, estimated: true, costMicroUsd: job.worstCaseCallMicroUsd });
+  }
 
   if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
+  if (!usage.success) return finish({ status: 'failed', reason: 'invalid_result' });
   const result = clipAnalysisResultSchema.safeParse(response.result);
   return finish(
     result.success ? { status: 'succeeded', result: result.data } : { status: 'failed', reason: 'invalid_result' },

@@ -1,5 +1,5 @@
 import { Children, createContext, forwardRef, isValidElement, useContext, useEffect, useRef } from "react";
-import type { ReactNode, RefObject } from "react";
+import type { ComponentProps, ComponentRef, ReactNode, RefObject } from "react";
 import {
   AccessibilityInfo, ActivityIndicator, findNodeHandle, Image, Modal as NativeModal, Platform, Pressable, Text as NativeText,
   TextInput, View,
@@ -110,7 +110,7 @@ export function Button({
 
 const keyboardType = { email: "email-address", tel: "phone-pad", url: "url", number: "numeric" } as const;
 
-export const Input = forwardRef<unknown, InputProps>(function Input({
+export const Input = forwardRef<ComponentRef<typeof TextInput>, InputProps>(function Input({
   label, placeholder, helperText, error, required, disabled, type = "text", autoComplete, value, defaultValue, onChangeText,
 }, ref) {
   const theme = useTheme();
@@ -127,7 +127,7 @@ export const Input = forwardRef<unknown, InputProps>(function Input({
         editable={!disabled}
         keyboardType={keyboard}
         secureTextEntry={type === "password"}
-        autoComplete={autoComplete}
+        autoComplete={autoComplete as ComponentProps<typeof TextInput>["autoComplete"]}
         autoCapitalize={type === "email" || type === "password" || type === "url" ? "none" : undefined}
         placeholder={placeholder}
         placeholderTextColor={theme.textSecondary}
@@ -240,9 +240,11 @@ export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) 
   );
 }
 
-export type NativeModalProps = ModalProps & { returnFocusRef?: RefObject<unknown> };
+type NativeFocusTarget = Parameters<typeof findNodeHandle>[0];
 
-function focusAccessibilityNode(node: unknown) {
+export type NativeModalProps = ModalProps & { returnFocusRef?: RefObject<NativeFocusTarget> };
+
+function focusAccessibilityNode(node: NativeFocusTarget | undefined) {
   if (node == null) return;
   const handle = findNodeHandle(node);
   if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
@@ -252,7 +254,7 @@ function Overlay({
   open, onClose, title, children, closeLabel = "Close", returnFocusRef, sheet,
 }: NativeModalProps & { sheet?: boolean }) {
   const theme = useTheme();
-  const heading = useRef<unknown>(null);
+  const heading = useRef<ComponentRef<typeof NativeText>>(null);
   const wasOpen = useRef(false);
 
   useEffect(() => {

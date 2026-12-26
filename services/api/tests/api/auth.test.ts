@@ -55,6 +55,13 @@ describe("standalone API", () => {
     await error(await post("/auth/signup", { ...input, email: input.email.toUpperCase() }), 409, "EMAIL_ALREADY_EXISTS");
   });
 
+  it("accepts an equals sign in the email local part at signup", async () => {
+    const email = "alex=tennis@example.com";
+    const response = await post("/auth/signup", { ...player, email });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ user: { email } });
+  });
+
   it("rejects invalid and admin signup input", async () => {
     await error(await post("/auth/signup", { ...player, role: "admin" }), 400, "VALIDATION_ERROR");
     await error(await post("/auth/signup", { email: "", password: "", role: "player" }), 400, "VALIDATION_ERROR");

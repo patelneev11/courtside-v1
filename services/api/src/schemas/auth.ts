@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-const email = z.string().trim().max(254).pipe(z.email()).transform((value) => value.toLowerCase());
+const emailPattern = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i;
+const email = z.string().trim().max(254).pipe(z.email({ pattern: emailPattern })).transform((value) => value.toLowerCase());
 
 export const signIn = z.object({
   email,

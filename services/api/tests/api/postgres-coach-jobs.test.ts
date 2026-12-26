@@ -302,6 +302,28 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await job(lost.jobId)).toMatchObject({ status: "failed", failure_code: "CONSENT_REVOKED" });
   });
 
+  it("leaves a revoked job being settled to its lock holder during the sweep", async () => {
+    const now = noon(9);
+    const { owner, jobId } = await admitted(now);
+    await jobs.claim(jobId, "a", now, 1000);
+    await jobs.startAttempt(jobId, "a", now);
+    await coach.revoke(owner);
+    const settling = await service.connect();
+    try {
+      await settling.query("BEGIN");
+      await settling.query("SELECT 1 FROM app.ai_coach_jobs WHERE id = $1 FOR UPDATE", [jobId]);
+      await jobs.expireOverdue(now + 120_000);
+      await settling.query(`INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd)
+        VALUES ($1, $2, 1, 3)`, [jobId, owner]);
+      await settling.query("COMMIT");
+    } finally {
+      await settling.query("ROLLBACK");
+      settling.release();
+    }
+    await jobs.expireOverdue(now + 120_000);
+    expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 3 }]);
+  });
+
   it("fails a queued job whose health grant was withdrawn", async () => {
     const { owner, jobId } = await admitted(noon(5));
     await phaseAsUser(app, owner, (db) => db.query(

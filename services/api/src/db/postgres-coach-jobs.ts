@@ -127,7 +127,8 @@ export function expireClipJobs(pool: Pool, now: number, jobId?: string) {
     const { rows: unsettled } = await db.query<{ id: string }>(
       `SELECT j.id FROM app.ai_coach_jobs j WHERE j.kind = 'clip_analysis' AND j.status = 'failed'
         AND j.deadline_at <= ${at("$1")} AND ($2::uuid IS NULL OR j.id = $2)
-        AND j.attempts > (SELECT count(*) FROM app.ai_coach_spend_ledger l WHERE l.job_id = j.id)`, [now, jobId ?? null],
+        AND j.attempts > (SELECT count(*) FROM app.ai_coach_spend_ledger l WHERE l.job_id = j.id)
+        FOR UPDATE SKIP LOCKED`, [now, jobId ?? null],
     );
     for (const { id } of unsettled) await chargeUnsettled(db, id, now);
     return rows;

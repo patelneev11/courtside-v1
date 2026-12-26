@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { Badge, Button, Card, Text } from "@courtside/ui/native";
 import { listRatingHistory, type RatingConfidence, type RatingHistoryEntry } from "../api/ratings";
 import { displayTime, usePlayPage } from "./play-data";
@@ -8,9 +8,15 @@ import { RouteHeading } from "./RouteHeading";
 export const confidenceText = (confidence: RatingConfidence) =>
   confidence === "provisional" ? "Provisional until five rated matches" : "Established";
 
-export function RatingHistory({ token, onBack, active }: { token: string; onBack: () => void; active: boolean }) {
+export function RatingHistory({ token, onBack, active, onRatingRead }: {
+  token: string; onBack: () => void; active: boolean;
+  onRatingRead?: (rating: { courtsideRating: number; ratingConfidence: RatingConfidence }) => void;
+}) {
   const read = useCallback((cursor?: string) => listRatingHistory(token, { cursor }), [token]);
   const page = usePlayPage<RatingHistoryEntry, Awaited<ReturnType<typeof listRatingHistory>>>(read);
+  useEffect(() => {
+    if (page.data) onRatingRead?.(page.data);
+  }, [onRatingRead, page.data]);
   return <PlayColumn>
     <RouteHeading active={active}>Rating history</RouteHeading>
     <Button variant="ghost" onPress={onBack}>Back to Profile</Button>

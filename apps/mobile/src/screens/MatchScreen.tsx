@@ -110,7 +110,7 @@ function ScoreForm({ match, busy, onSubmit }: { match: SinglesMatch; busy: boole
 }
 
 export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, onRestricted, initialResult = false }: {
-  token: string; userId: string; id: string; onBack: () => void; onChange: () => void; onBlocked: () => void; onRestricted: () => void;
+  token: string; userId: string; id: string; onBack: () => void; onChange: (match?: SinglesMatch) => void; onBlocked: () => void; onRestricted: () => void;
   initialResult?: boolean;
 }) {
   const read = useCallback(() => getMatch(token, id), [token, id]);
@@ -136,7 +136,7 @@ export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, on
       current.replace(next);
       setAnotherTime(false);
       setNotice(message(next));
-      onChange();
+      onChange(next);
     }, (cause) => {
       if (ageRestricted(cause)) onRestricted();
       else if (code(cause) === "MATCH_NOT_FOUND") { setHidden(true); onChange(); }

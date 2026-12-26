@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Button, Card, EmptyState, Pill, Tabs, Text } from "@courtside/ui/web";
+import { Badge, Button, Card, EmptyState, Tabs, Text } from "@courtside/ui/web";
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, type ActivitySession, type FeedComment, type FeedPost, type FeedVisibility } from "@/lib/api";
@@ -47,12 +47,17 @@ function NewPost({ isMinor, onSaved, onClose }: { isMinor: boolean; onSaved: (po
   const [error, setError] = useState("");
   const { busy, run } = useFeedWrite();
   const id = useId();
+  const textField = useRef<HTMLTextAreaElement>(null);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setError("");
     setInvalid(!text.trim());
-    if (!text.trim()) return;
+    if (!text.trim()) {
+      textField.current?.focus();
+      return;
+    }
     const input = { text: text.trim(), visibility: isMinor ? "private" as const : visibility };
     void run(input, (key) => api.createFeedPost(input, key), onSaved, (failure) => {
       setError(socialError(failure, "We couldn't save your post.", "Community posting is unavailable for this account. You can still save private posts."));
@@ -62,22 +67,22 @@ function NewPost({ isMinor, onSaved, onClose }: { isMinor: boolean; onSaved: (po
   return <Panel>
     <StepTitle>New post</StepTitle>
     <form onSubmit={submit} noValidate>
-      <fieldset className="cs-fieldset cs-stack" disabled={busy}>
+      <fieldset className="cs-fieldset cs-stack" aria-disabled={busy || undefined}>
         <div className="cs-field">
           <label htmlFor={id}>Post text</label>
-          <textarea id={id} value={text} required maxLength={2000} onChange={(event) => {
+          <textarea ref={textField} id={id} value={text} required maxLength={2000} readOnly={busy} onChange={(event) => {
             setText(event.target.value);
             setInvalid(false);
           }} aria-invalid={invalid || undefined} aria-describedby={invalid ? `${id}-error` : undefined} />
           {invalid && <span role="alert" className="cs-field-error" id={`${id}-error`}>Enter text for your post.</span>}
         </div>
-        <SelectField label="Visibility" value={isMinor ? "private" : visibility} onChange={(value) => setVisibility(value as FeedVisibility)}
+        <SelectField label="Visibility" value={isMinor ? "private" : visibility} onChange={(value) => { if (!busy) setVisibility(value as FeedVisibility); }}
           options={isMinor ? [["private", "Private — only you"]] :
             [["private", "Private — only you"], ["community", "Community — visible to eligible players"]]} />
         <Feedback loading={busy ? "Publishing" : undefined} error={error} />
         <div className="cs-row cs-cta">
-          <Button type="submit" loading={busy}>{error ? "Try again" : "Publish post"}</Button>
-          <Button variant="secondary" onPress={onClose}>Cancel</Button>
+          <button className="cs-feed-submit" type="submit" aria-disabled={busy || undefined}>{error ? "Try again" : "Publish post"}</button>
+          <Button variant="secondary" onPress={() => { if (!busy) onClose(); }}>Cancel</Button>
         </div>
       </fieldset>
     </form>
@@ -96,6 +101,7 @@ function Comments({ postId, enabled, isMinor, onComment, onUnavailable }: {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const id = useId();
+  const textField = useRef<HTMLTextAreaElement>(null);
   const comments = [...pages.items, ...created.filter(({ id }) => !pages.items.some((comment) => comment.id === id))];
   const focusId = pages.added?.focusId;
   const firstAddedComment = useRef<HTMLLIElement>(null);
@@ -109,11 +115,14 @@ function Comments({ postId, enabled, isMinor, onComment, onUnavailable }: {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isMinor) return;
+    if (isMinor || busy) return;
     setError("");
     setStatus("");
     setInvalid(!text.trim());
-    if (!text.trim()) return;
+    if (!text.trim()) {
+      textField.current?.focus();
+      return;
+    }
     const input = { text: text.trim() };
     void run(input, (key) => api.createFeedComment(postId, input, key), (comment) => {
       setCreated((previous) => [...previous, comment]);
@@ -135,17 +144,17 @@ function Comments({ postId, enabled, isMinor, onComment, onUnavailable }: {
     </li>)}</ul>}
     {!pages.loading && !pages.failed && comments.length === 0 && <Text>No comments yet.</Text>}
     <Pager pages={pages} loading="Loading comments…" error="We couldn't load comments." more="Load more comments" />
-    {!isMinor && <form className="cs-stack" onSubmit={submit} noValidate>
+    {!isMinor && <form className="cs-stack cs-feed-form" onSubmit={submit} noValidate>
       <div className="cs-field">
         <label htmlFor={id}>Comment</label>
-        <textarea id={id} required maxLength={1000} value={text} disabled={busy} onChange={(event) => {
+        <textarea ref={textField} id={id} required maxLength={1000} value={text} readOnly={busy} onChange={(event) => {
           setText(event.target.value);
           setInvalid(false);
         }} aria-invalid={invalid || undefined} aria-describedby={invalid ? `${id}-error` : undefined} />
         {invalid && <span role="alert" id={`${id}-error`} className="cs-field-error">Enter text for your comment.</span>}
       </div>
       <Feedback loading={busy ? "Posting comment" : undefined} error={error} status={status} />
-      <div className="cs-cta"><Button type="submit" loading={busy}>{error ? "Try again" : "Post comment"}</Button></div>
+      <div className="cs-cta"><button className="cs-feed-submit" type="submit" aria-disabled={busy || undefined}>{error ? "Try again" : "Post comment"}</button></div>
     </form>}
   </div>;
 }
@@ -175,7 +184,7 @@ function PostCard({ post, isMinor, onDeleted, onUpdate }: {
 
   function toggleKudos() {
     const give = !post.viewerHasKudos;
-    if (isMinor && give) return;
+    if (kudos.busy || (isMinor && give)) return;
     setKudosError("");
     setKudosStatus("");
     void kudos.run({ give }, async (key) => {
@@ -218,9 +227,10 @@ function PostCard({ post, isMinor, onDeleted, onUpdate }: {
     </div>
     {(post.visibility === "community" || post.viewerIsAuthor) && <div className="cs-row cs-tabs">
       {post.visibility === "community" && <>
-        <Pill selected={post.viewerHasKudos} disabled={kudos.busy || (isMinor && !post.viewerHasKudos)} onPress={toggleKudos}>
-          {post.kudosCount} kudos{post.viewerHasKudos ? " — given" : ""}
-        </Pill>
+        <button className="cs-feed-kudos" type="button" aria-pressed={post.viewerHasKudos}
+          aria-disabled={kudos.busy || (isMinor && !post.viewerHasKudos) || undefined} onClick={toggleKudos}>
+          {post.kudosCount} kudos — {post.viewerHasKudos ? "given" : "not given"}
+        </button>
         <button type="button" aria-expanded={expanded} aria-controls={commentsId} onClick={() => {
           setExpanded(!expanded);
           setVisited(true);
@@ -326,70 +336,78 @@ function PlayerFeed({ isMinor }: { isMinor: boolean }) {
     setStatus("Post saved.");
   }
 
-  return <>
+  return <div className="cs-feed cs-stack">
     <div ref={feedTitle} tabIndex={-1}><Text variant="display">Feed</Text></div>
     {isMinor && <Text>Your activity is private.</Text>}
-    <div className="cs-row cs-cta" ref={logShortcut}>
-      <Button onPress={() => open("session")}>Log a session</Button>
-      <Button variant="secondary" onPress={() => open("post")}>New post</Button>
-    </div>
-    <Feedback status={status} />
-    {editor === "session" && <SessionLog onSaved={sessionSaved} onClose={() => closeEditor()} />}
-    {editor === "post" && <NewPost isMinor={isMinor} onSaved={postSaved} onClose={() => closeEditor()} />}
-    <Tabs items={tabs} value={tab} onChange={selectTab} idPrefix={prefix} accessibilityLabel="Feed views" />
-    <section role="tabpanel" id={`${prefix}-panel-activity`} aria-labelledby={`${prefix}-tab-activity`}
-      hidden={tab !== "activity"} tabIndex={0}>
-      <div className="cs-stack">
-        {!feed.loading && !feed.failed && feed.items.length === 0 && <Panel>
-          <EmptyState title="No posts yet." />
-        </Panel>}
-        {feed.items.length > 0 && <ul className="cs-list cs-stack">{feed.items.map((post, index) =>
-          <li id={`${prefix}-post-${post.id}`} key={post.id} tabIndex={-1}>
-            <PostCard post={post} isMinor={isMinor} onUpdate={(update) =>
-              feed.setItems((previous) => previous.map((item) => item.id === post.id ? update(item) : item))}
-            onDeleted={() => {
-              feed.setItems((previous) => previous.filter(({ id }) => id !== post.id));
-              setStatus("Post deleted.");
-              const next = feed.items[index + 1] ?? feed.items[index - 1];
+    <div className="cs-feed-layout">
+      <aside className="cs-stack cs-feed-tools" aria-label="Feed actions">
+        <div className="cs-row cs-cta" ref={logShortcut}>
+          <Button onPress={() => open("session")}>Log a session</Button>
+          <Button variant="secondary" onPress={() => open("post")}>New post</Button>
+        </div>
+        {editor !== null && <div className="cs-feed-form">
+          {editor === "session" ? <SessionLog onSaved={sessionSaved} onClose={() => closeEditor()} />
+            : <NewPost isMinor={isMinor} onSaved={postSaved} onClose={() => closeEditor()} />}
+        </div>}
+      </aside>
+      <div className="cs-stack cs-feed-main">
+        <Feedback status={status} />
+        <Tabs items={tabs} value={tab} onChange={selectTab} idPrefix={prefix} accessibilityLabel="Feed views" />
+        <section role="tabpanel" id={`${prefix}-panel-activity`} aria-labelledby={`${prefix}-tab-activity`}
+          hidden={tab !== "activity"} tabIndex={0}>
+          <div className="cs-stack">
+            {!feed.loading && !feed.failed && feed.items.length === 0 && <Panel>
+              <EmptyState title="No posts yet." />
+            </Panel>}
+            {feed.items.length > 0 && <ul className="cs-list cs-stack">{feed.items.map((post, index) =>
+              <li id={`${prefix}-post-${post.id}`} key={post.id} tabIndex={-1}>
+                <PostCard post={post} isMinor={isMinor} onUpdate={(update) =>
+                  feed.setItems((previous) => previous.map((item) => item.id === post.id ? update(item) : item))}
+                onDeleted={() => {
+                  feed.setItems((previous) => previous.filter(({ id }) => id !== post.id));
+                  setStatus("Post deleted.");
+                  const next = feed.items[index + 1] ?? feed.items[index - 1];
+                  requestAnimationFrame(() => {
+                    const target = next && document.getElementById(`${prefix}-post-${next.id}`);
+                    (target || feedTitle.current)?.focus();
+                  });
+                }} />
+              </li>)}</ul>}
+            <Pager pages={feed} loading="Loading posts…" error="We couldn't load posts." />
+          </div>
+        </section>
+        <section role="tabpanel" id={`${prefix}-panel-sessions`} aria-labelledby={`${prefix}-tab-sessions`}
+          hidden={tab !== "sessions"} tabIndex={0}>
+          {sessionId !== null && <div className="cs-stack">
+            <StepTitle>Private session</StepTitle>
+            <div><Button variant="secondary" onPress={() => {
+              if (sessionUnavailable) sessions.setItems((previous) => previous.filter(({ id }) => id !== sessionId));
+              setSessionId(null);
               requestAnimationFrame(() => {
-                const target = next && document.getElementById(`${prefix}-post-${next.id}`);
-                (target || feedTitle.current)?.focus();
+                if (sessionOpener.current?.isConnected) sessionOpener.current.focus();
+                else document.getElementById(`${prefix}-tab-sessions`)?.focus();
               });
-            }} />
-          </li>)}</ul>}
-        <Pager pages={feed} loading="Loading posts…" error="We couldn't load posts." />
+            }}>Back to sessions</Button></div>
+            {sessionDetail.data && <SessionCard session={sessionDetail.data} />}
+            <Feedback loading={sessionDetail.loading ? "Loading session…" : undefined}
+              error={sessionUnavailable
+                ? "This session is unavailable." : sessionDetail.error ? "We couldn't load this session." : undefined} />
+            {!!sessionDetail.error && !sessionUnavailable &&
+              <div><Button variant="secondary" onPress={sessionDetail.retry}>Try again</Button></div>}
+          </div>}
+          <div hidden={sessionId !== null}><div className="cs-stack">
+            {!sessions.loading && !sessions.failed && sessions.items.length === 0 && <Panel>
+              <EmptyState title="No sessions yet." actionLabel="Log a session" onAction={() => open("session")} />
+            </Panel>}
+            {sessions.items.length > 0 && <ul className="cs-list cs-stack">{sessions.items.map((session) =>
+              <li id={`${prefix}-session-${session.id}`} key={session.id} tabIndex={-1}><SessionCard session={session} onOpen={() => {
+                sessionOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                setSessionId(session.id);
+              }} /></li>)}</ul>}
+            <Pager pages={sessions} loading="Loading sessions…" error="We couldn't load your sessions." />
+          </div></div>
+        </section>
       </div>
-    </section>
-    <section role="tabpanel" id={`${prefix}-panel-sessions`} aria-labelledby={`${prefix}-tab-sessions`}
-      hidden={tab !== "sessions"} tabIndex={0}>
-      {sessionId !== null && <div className="cs-stack">
-        <StepTitle>Private session</StepTitle>
-        <div><Button variant="secondary" onPress={() => {
-          if (sessionUnavailable) sessions.setItems((previous) => previous.filter(({ id }) => id !== sessionId));
-          setSessionId(null);
-          requestAnimationFrame(() => {
-            if (sessionOpener.current?.isConnected) sessionOpener.current.focus();
-            else document.getElementById(`${prefix}-tab-sessions`)?.focus();
-          });
-        }}>Back to sessions</Button></div>
-        {sessionDetail.data && <SessionCard session={sessionDetail.data} />}
-        <Feedback loading={sessionDetail.loading ? "Loading session…" : undefined}
-          error={sessionUnavailable
-            ? "This session is unavailable." : sessionDetail.error ? "We couldn't load this session." : undefined} />
-        {!!sessionDetail.error && !sessionUnavailable &&
-          <div><Button variant="secondary" onPress={sessionDetail.retry}>Try again</Button></div>}
-      </div>}
-      <div hidden={sessionId !== null}><div className="cs-stack">
-        {!sessions.loading && !sessions.failed && sessions.items.length === 0 && <Panel>
-          <EmptyState title="No sessions yet." actionLabel="Log a session" onAction={() => open("session")} />
-        </Panel>}
-        {sessions.items.length > 0 && <ul className="cs-list cs-stack">{sessions.items.map((session) =>
-          <li id={`${prefix}-session-${session.id}`} key={session.id} tabIndex={-1}><SessionCard session={session} onOpen={() => {
-            sessionOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-            setSessionId(session.id);
-          }} /></li>)}</ul>}
-        <Pager pages={sessions} loading="Loading sessions…" error="We couldn't load your sessions." />
-      </div></div>
-    </section>
-  </>;
+    </div>
+  </div>;
 }

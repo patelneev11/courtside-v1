@@ -139,6 +139,7 @@ it.each(["private", "community"] as const)("creates a trimmed %s post at the top
   change("Post text", "   ");
   submit("Publish post");
   expect(screen.getByText("Enter text for your post.")).toBeTruthy();
+  expect(document.activeElement).toBe(field("Post text"));
   expect(save).not.toHaveBeenCalled();
   change("Post text", " New rally ");
   change("Visibility", visibility);
@@ -159,7 +160,7 @@ it("never renders community opt-in or a comment form for minors and posts privat
   mount({ "/feed": () => page([post]), "/feed/posts/post-1/comments": () => page([comment]), "POST /feed": save }, true);
   expect(await screen.findByText("Your activity is private.")).toBeTruthy();
   await screen.findByText(post.text);
-  expect(button("2 kudos").hasAttribute("disabled")).toBe(true);
+  expect(button("2 kudos — not given").getAttribute("aria-disabled")).toBe("true");
   submit("1 comments");
   expect(await screen.findByText(comment.text)).toBeTruthy();
   expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
@@ -179,8 +180,9 @@ it("retains post text, reuses the retry key, and handles rate limits and communi
   submit("New post");
   change("Post text", "A rally");
   change("Visibility", "community");
-  submit("Publish post");
+  await userEvent.click(button("Publish post"));
   expect(await screen.findByText("Too many requests. Try again in 30 seconds.")).toBeTruthy();
+  expect(document.activeElement).toBe(button("Try again"));
   submit("Try again");
   expect(await screen.findByText("Community posting is unavailable for this account. You can still save private posts.")).toBeTruthy();
   expect(field("Post text").value).toBe("A rally");
@@ -196,7 +198,7 @@ it("gives and removes kudos, leaves counts unchanged on restriction, and loads a
   const give = vi.fn().mockReturnValueOnce(fail("MINOR_SOCIAL_RESTRICTED", 403)).mockImplementation(noContent);
   const remove = vi.fn(noContent);
   const older = { ...comment, id: "comment-2", text: "Nice point" };
-  const save = vi.fn(() => ({ ...comment, id: "comment-3", text: "Thanks" }));
+  const save = vi.fn().mockReturnValueOnce(fail()).mockReturnValue({ ...comment, id: "comment-3", text: "Thanks" });
   mount({
     "/feed": () => page([{ ...post, commentCount: 2 }]),
     "PUT /feed/posts/post-1/kudos": give, "DELETE /feed/posts/post-1/kudos": remove,
@@ -208,14 +210,16 @@ it("gives and removes kudos, leaves counts unchanged on restriction, and loads a
     "POST /feed/posts/post-1/comments": save,
   });
   await screen.findByText(post.text);
-  expect(button("2 kudos").getAttribute("aria-pressed")).toBe("false");
-  submit("2 kudos");
+  const toggle = button("2 kudos — not given");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  await userEvent.click(toggle);
   expect(await screen.findByText("Giving kudos is unavailable for this account.")).toBeTruthy();
-  submit("2 kudos");
+  expect(document.activeElement).toBe(toggle);
+  submit("2 kudos — not given");
   expect((await screen.findByRole("button", { name: "7 kudos — given" })).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByText("Kudos given.")).toBeTruthy();
+  expect(screen.getByText("Kudos given.", { selector: '[role="status"]' })).toBeTruthy();
   submit("7 kudos — given");
-  expect((await screen.findByRole("button", { name: "6 kudos" })).getAttribute("aria-pressed")).toBe("false");
+  expect((await screen.findByRole("button", { name: "6 kudos — not given" })).getAttribute("aria-pressed")).toBe("false");
   expect(screen.getByText("Kudos removed.")).toBeTruthy();
   expect(give).toHaveBeenCalledTimes(2);
   expect(remove).toHaveBeenCalledOnce();
@@ -229,11 +233,18 @@ it("gives and removes kudos, leaves counts unchanged on restriction, and loads a
   expect(firstAddedComment?.getAttribute("tabindex")).toBe("-1");
   expect(document.activeElement).toBe(firstAddedComment);
   expect(field("Comment").getAttribute("maxlength")).toBe("1000");
-  change("Comment", " Thanks ");
   submit("Post comment");
+  expect(document.activeElement).toBe(field("Comment"));
+  change("Comment", " Thanks ");
+  await userEvent.click(button("Post comment"));
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(document.activeElement).toBe(retry);
+  expect(field("Comment").value).toBe(" Thanks ");
+  fireEvent.click(retry);
   expect(await screen.findByText("Thanks")).toBeTruthy();
   expect(button("3 comments").getAttribute("aria-expanded")).toBe("true");
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ body: JSON.stringify({ text: "Thanks" }) }));
+  expect(writeKey(save.mock.calls[0][0])).toBe(writeKey(save.mock.calls[1][0]));
 });
 
 it("confirms deletion of owned posts, preserves the card on error, and removes it on retry", async () => {
@@ -304,7 +315,7 @@ it("rejects a nonexistent spring-forward start time instead of saving a shifted 
     fireEvent.click(screen.getAllByRole("button", { name: "Log a session" })[0]);
     change("Date", "2026-03-08");
     change("Start time", "02:30");
-    change("Court time in minutes", "45");
+    change("End time", "03:45");
     submit("Save session");
     expect(screen.getByText("Enter a valid start time.")).toBeTruthy();
     expect(field("Start time").getAttribute("aria-invalid")).toBe("true");
@@ -315,7 +326,7 @@ it("rejects a nonexistent spring-forward start time instead of saving a shifted 
   }
 });
 
-it("validates session duration and consent-gated metrics, retains fields on failure, and prepends a successful retry", async () => {
+it("validates session times and consent-gated metrics, retains fields on failure, and prepends a successful retry", async () => {
   let resolveSave!: (value: unknown) => void;
   const save = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))
     .mockImplementation((init?: RequestInit) => ({ id: "saved", createdAt, ...JSON.parse(String(init?.body)) }));
@@ -328,32 +339,38 @@ it("validates session duration and consent-gated metrics, retains fields on fail
   expect(field("Date").value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   change("Date", "2026-12-27");
   change("Start time", "13:25");
-  change("Court time in minutes", "0");
+  change("End time", "13:25");
   submit("Save session");
-  expect(screen.getByText("Enter court time in minutes.").id).toBeTruthy();
-  expect(field("Court time in minutes").getAttribute("aria-invalid")).toBe("true");
-  expect(field("Court time in minutes").getAttribute("aria-describedby")).toContain(screen.getByText("Enter court time in minutes.").id);
+  expect(screen.getByText("End time must be after start time.").id).toBeTruthy();
+  expect(field("End time").getAttribute("aria-invalid")).toBe("true");
+  expect(field("End time").getAttribute("aria-describedby")).toContain(screen.getByText("End time must be after start time.").id);
+  expect(document.activeElement).toBe(field("End time"));
   expect(field("Date").value).toBe("2026-12-27");
   expect(field("Start time").value).toBe("13:25");
-  expect(field("Court time in minutes").value).toBe("0");
+  expect(field("End time").value).toBe("13:25");
   expect(screen.queryByLabelText("Distance (meters)")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: /Include optional health metrics/ }));
-  change("Court time in minutes", "35");
+  change("End time", "14:00");
   change("Distance (meters)", "-5");
   change("Calories burned", "0");
   submit("Save session");
   expect(field("Distance (meters)").getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(field("Distance (meters)"));
   expect(save).not.toHaveBeenCalled();
   change("Distance (meters)", "500");
-  submit("Save session");
+  const saveButton = button("Save session");
+  await userEvent.click(saveButton);
   expect(screen.getByText("Saving session", { selector: '[role="status"]' })).toBeTruthy();
-  expect((screen.getByRole("button", { name: /Save session/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(saveButton.getAttribute("aria-disabled")).toBe("true");
+  expect(saveButton.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(saveButton);
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   await act(async () => resolveSave(fail()));
   expect(await screen.findByText("We couldn't save your session.")).toBeTruthy();
+  expect(document.activeElement).toBe(button("Try again"));
   expect(field("Distance (meters)").value).toBe("500");
   expect(field("Calories burned").value).toBe("0");
-  expect(field("Court time in minutes").value).toBe("35");
+  expect(field("End time").value).toBe("14:00");
   submit("Try again");
   expect(await screen.findByText("Session saved.")).toBeTruthy();
   const input = JSON.parse(save.mock.calls[1][0].body);
@@ -361,13 +378,16 @@ it("validates session duration and consent-gated metrics, retains fields on fail
   expect(writeKey(save.mock.calls[1][0])).toBe(writeKey(save.mock.calls[0][0]));
   expect(within(screen.getByRole("tabpanel")).getAllByRole("listitem")[0].textContent).toContain("Distance: 500 meters");
   submit("Log a session");
-  expect(field("Court time in minutes").value).toBe("");
+  expect(field("End time").value).toBe("");
   expect(screen.queryByLabelText("Distance (meters)")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox"));
   change("Distance (meters)", "700");
   fireEvent.click(screen.getByRole("checkbox"));
-  change("Court time in minutes", "30");
+  change("Date", "2026-12-27");
+  change("End date (optional)", "2026-12-28");
+  change("End time", "00:30");
   submit("Save session");
   await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
   expect(JSON.parse(save.mock.calls[2][0].body)).toMatchObject({ distanceMeters: null, caloriesBurned: null });
+  expect(JSON.parse(save.mock.calls[2][0].body).endsAt).toBe(new Date("2026-12-28T00:30").toISOString());
 });

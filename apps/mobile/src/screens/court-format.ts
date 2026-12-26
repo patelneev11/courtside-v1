@@ -2,8 +2,10 @@ import type { Club, CourtSlot } from "../api/bookings";
 
 export type CourtSelection = { club: Club; slot: CourtSlot };
 
-export const money = (cents: number, currency: string) =>
-  new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
+export function money(minorUnits: number, currency: string) {
+  const fractionDigits = new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(minorUnits / 10 ** fractionDigits);
+}
 
 export const courtTime = (date: string, timezone: string) =>
   new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: timezone }).format(new Date(date));

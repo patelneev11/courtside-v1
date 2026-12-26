@@ -95,7 +95,7 @@ function ProfileCard({ account, role, token, initialProfile, onSaved }: {
   );
 }
 
-function Membership({ token, role, plansRequest }: { token: string; role?: SignUpRole; plansRequest: number }) {
+function Membership({ token, coachOnly, plansRequest }: { token: string; coachOnly: boolean; plansRequest: number }) {
   const [details, setDetails] = useState<Entitlements>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -109,8 +109,9 @@ function Membership({ token, role, plansRequest }: { token: string; role?: SignU
     );
     return () => { active = false; };
   }, [token, attempt]);
-  const membership = role === "coach" ? details?.coachMembership : details?.playerMembership;
-  const current = [...playerPlans, ...coachPlans].find(([tier]) => tier === membership?.tier)?.[1];
+  const membership = coachOnly ? details?.coachMembership : details?.playerMembership;
+  const availablePlans = coachOnly ? coachPlans : playerPlans;
+  const current = availablePlans.find(([tier]) => tier === membership?.tier)?.[1];
 
   return (
     <Card>
@@ -129,10 +130,10 @@ function Membership({ token, role, plansRequest }: { token: string; role?: SignU
             {plans || plansRequest > closedRequest ? (
               <>
                 <Text variant="subheading">Plans</Text>
-                {playerPlans.map(([tier, name]) => (
+                {availablePlans.map(([tier, name]) => (
                   <Card key={tier}>
                     <Text variant="subheading">{name}</Text>
-                    {tier === details.playerMembership?.tier && <Badge>Current plan</Badge>}
+                    {tier === membership?.tier && <Badge>Current plan</Badge>}
                   </Card>
                 ))}
                 <Button variant="ghost" onPress={() => { setPlans(false); setClosedRequest(plansRequest); }}>Back to billing</Button>
@@ -170,7 +171,7 @@ export function ProfileScreen({ account, role, token, profile, onSaved, onSigned
       <RouteHeading>Profile</RouteHeading>
       {role && <ProfileCard account={account} role={role} token={token} initialProfile={profile} onSaved={onSaved} />}
       <TennisBag accountId={account.id} />
-      <Membership token={token} role={role} plansRequest={plansRequest} />
+      <Membership token={token} coachOnly={account.roles.includes("coach") && !account.roles.includes("player")} plansRequest={plansRequest} />
       <Card>
         <View style={{ gap: spacing.md }}>
           <Text variant="heading">Account</Text>

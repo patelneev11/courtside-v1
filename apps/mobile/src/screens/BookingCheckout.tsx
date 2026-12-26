@@ -10,6 +10,7 @@ import { RouteHeading } from "./RouteHeading";
 import { SandboxPayment } from "./SandboxPayment";
 
 export const bookingKey = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+export const playerBookingNotice = "Court booking requires a player account.";
 
 export function LockedBooking({ onSeePlans }: { onSeePlans: () => void }) {
   return (
@@ -46,8 +47,8 @@ function reserveError(error: unknown) {
   return "We couldn't reserve this time. Try again.";
 }
 
-export function BookingCheckout({ token, tier, selection, initial, onChange, onStatus, onSeePlans }: {
-  token: string; tier?: string; selection?: CourtSelection; initial?: Booking;
+export function BookingCheckout({ token, canBookCourts, tier, selection, initial, onChange, onStatus, onSeePlans }: {
+  token: string; canBookCourts: boolean; tier?: string; selection?: CourtSelection; initial?: Booking;
   onChange: () => void; onStatus: (booking: Booking) => void; onSeePlans: () => void;
 }) {
   const key = useRef<string>(null);
@@ -59,7 +60,7 @@ export function BookingCheckout({ token, tier, selection, initial, onChange, onS
   const priceChanged = price && selection && (price.currency !== selection.slot.currency || price.subtotalCents !== selection.slot.priceCents);
 
   async function reserve() {
-    if (!selection || loading) return;
+    if (!canBookCourts || !selection || loading) return;
     key.current ??= bookingKey();
     setLoading(true);
     setError(undefined);
@@ -76,6 +77,15 @@ export function BookingCheckout({ token, tier, selection, initial, onChange, onS
     } finally {
       setLoading(false);
     }
+  }
+
+  if (!canBookCourts && (selection || initial?.item.kind === "court")) {
+    return (
+      <View style={{ gap: spacing.md }}>
+        <Alert variant="info">{playerBookingNotice}</Alert>
+        <Button variant="ghost" onPress={onChange}>Back to courts</Button>
+      </View>
+    );
   }
 
   return (

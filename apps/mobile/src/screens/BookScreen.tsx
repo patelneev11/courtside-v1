@@ -3,7 +3,7 @@ import { Linking, Pressable, View } from "react-native";
 import { Alert, Button, Card, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
 import type { Booking } from "../api/bookings";
-import { BookingCheckout, CourtSummary } from "./BookingCheckout";
+import { BookingCheckout, CourtSummary, playerBookingNotice } from "./BookingCheckout";
 import { BookingStatus } from "./BookingStatus";
 import { CourtDiscovery } from "./CourtDiscovery";
 import { money, type CourtSelection } from "./court-format";
@@ -15,7 +15,7 @@ const tabs = ["Courts", "Coaches", "Classes"] as const;
 const tiers = { qualis: "Qualis", masters: "Masters", grand_slam: "Grand Slam" };
 type Route = "discovery" | "detail" | "checkout" | "status" | "bookings";
 
-function CourtDetail({ selection, onBack, onContinue }: { selection: CourtSelection; onBack: () => void; onContinue: () => void }) {
+function CourtDetail({ selection, onBack, onContinue }: { selection: CourtSelection; onBack: () => void; onContinue?: () => void }) {
   const [error, setError] = useState(false);
   function directions() {
     const place = `${selection.club.name}, ${selection.club.city}, ${selection.club.state}`;
@@ -32,15 +32,15 @@ function CourtDetail({ selection, onBack, onContinue }: { selection: CourtSelect
       <Card>
         <View style={{ gap: spacing.sm }}>
           <Text variant="subheading">{money(selection.slot.priceCents, selection.slot.currency)}</Text>
-          <Button size="lg" onPress={onContinue}>Continue to payment</Button>
+          {onContinue ? <Button size="lg" onPress={onContinue}>Continue to payment</Button> : <Alert variant="info">{playerBookingNotice}</Alert>}
         </View>
       </Card>
     </View>
   );
 }
 
-export function BookScreen({ token, profile, onSeePlans }: {
-  token: string; profile?: OwnerProfile | null; onSeePlans: () => void;
+export function BookScreen({ token, canBookCourts, profile, onSeePlans }: {
+  token: string; canBookCourts: boolean; profile?: OwnerProfile | null; onSeePlans: () => void;
 }) {
   const theme = useTheme();
   const [route, setRoute] = useState<Route>("discovery");
@@ -89,8 +89,9 @@ export function BookScreen({ token, profile, onSeePlans }: {
         {tab === "Coaches" && <Card><Text variant="subheading">Coaches</Text><Text>Coach discovery isn't available in this mobile release.</Text></Card>}
         {tab === "Classes" && <Card><Text variant="subheading">Classes</Text><Text>Class discovery isn't available in this mobile release.</Text></Card>}
       </View>
-      {route === "detail" && selection && <CourtDetail selection={selection} onBack={() => setRoute("discovery")} onContinue={() => setRoute("checkout")} />}
-      {route === "checkout" && <BookingCheckout token={token} tier={tier} selection={selection} initial={booking}
+      {route === "detail" && selection && <CourtDetail selection={selection} onBack={() => setRoute("discovery")}
+        onContinue={canBookCourts ? () => setRoute("checkout") : undefined} />}
+      {route === "checkout" && <BookingCheckout token={token} canBookCourts={canBookCourts} tier={tier} selection={selection} initial={booking}
         onChange={backToCourts} onStatus={selectBooking} onSeePlans={onSeePlans} />}
       {route === "status" && booking && <BookingStatus token={token} initial={booking} selection={selection} onDone={backToCourts}
         onBookings={() => setRoute("bookings")} onResume={(current) => { setBooking(current); setRoute("checkout"); }} />}

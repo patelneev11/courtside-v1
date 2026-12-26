@@ -71,6 +71,7 @@ export function ProfileForm({ account, role, token, profile, setup = false, onSa
   const [saving, setSaving] = useState(false);
   const [discard, setDiscard] = useState(false);
   const playerRole = role === "player";
+  const seedSkillBand = playerRole && (setup || profile === null);
   const dirty = Object.keys(form).some((key) => form[key as keyof typeof form] !== initial[key as keyof typeof initial]);
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
@@ -90,8 +91,8 @@ export function ProfileForm({ account, role, token, profile, setup = false, onSa
       if (form.utr && (!/^\d+(\.\d{1,2})?$/.test(form.utr.trim()) || +form.utr < 1 || +form.utr > 16.5)) {
         next.utr = "Enter a UTR from 1.0 to 16.5.";
       }
-      if (form.ntrp && (!/^\d+(\.\d)?$/.test(form.ntrp.trim()) || +form.ntrp < 2 || +form.ntrp > 7)) {
-        next.ntrp = "Enter an NTRP from 2.0 to 7.0.";
+      if (form.ntrp && (!/^\d+(\.\d)?$/.test(form.ntrp.trim()) || +form.ntrp < 1 || +form.ntrp > 7)) {
+        next.ntrp = "Enter an NTRP from 1.0 to 7.0.";
       }
     } else if (form.rate && (!/^\d+(\.\d{1,2})?$/.test(form.rate.trim()) || Math.round(+form.rate * 100) > 2147483647)) {
       next.rate = "Enter a valid hourly rate.";
@@ -107,10 +108,11 @@ export function ProfileForm({ account, role, token, profile, setup = false, onSa
         ...identity, homeZip: optional(form.zip), homeRadiusMiles: optional(form.radius) ? +form.radius : null,
         selfReportedUtr: optional(form.utr) ? +form.utr : null, selfReportedNtrp: optional(form.ntrp) ? +form.ntrp : null,
         dominantHand: form.hand, backhandStyle: form.backhand, preferredSurface: form.surface,
-        ...(setup && form.band ? { provisionalSkillBand: form.band } : {}),
+        ...(seedSkillBand && form.band ? { provisionalSkillBand: form.band } : {}),
       }) : await upsertCoachProfile(token, {
         ...identity, bio: optional(form.bio), hourlyRateCents: optional(form.rate) ? Math.round(+form.rate * 100) : null,
-        certifications: form.certifications.split(",").map((value) => value.trim()).filter(Boolean),
+        certifications: coach && form.certifications === initial.certifications ? coach.certifications
+          : form.certifications.split(",").map((value) => value.trim()).filter(Boolean),
         playingBackground: optional(form.background), isPublic: !account.isMinor && (coach?.isPublic ?? false),
       });
       onSaved(saved);
@@ -143,7 +145,7 @@ export function ProfileForm({ account, role, token, profile, setup = false, onSa
           <Choices label="Preferred surface" choices={surfaces} value={form.surface} onChange={(value) => set("surface", value)} disabled={saving || discard} />
           {field("utr", "Self-reported UTR", "decimal")}
           {field("ntrp", "Self-reported NTRP", "decimal")}
-          {setup && <>
+          {seedSkillBand && <>
             <Choices label="Your skill band" choices={bands} value={form.band} onChange={(value) => set("band", value)} disabled={saving || discard} />
             <Text variant="caption">A starting point only. Your Courtside rating stays provisional until five rated matches.</Text>
           </>}

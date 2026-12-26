@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useColorScheme, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold } from "@expo-google-fonts/inter";
@@ -23,6 +23,11 @@ export default function App() {
   const [screen, setScreen] = useState<"welcome" | "choose-role" | "sign-up" | "sign-in" | "setup">("welcome");
   const [signupRole, setSignupRole] = useState<SignUpRole>();
   const [session, setSession] = useState<BearerLogin>();
+  const currentSession = useRef<BearerLogin | undefined>(undefined);
+  const updateSession = useCallback((next?: BearerLogin) => {
+    currentSession.current = next;
+    setSession(next);
+  }, []);
   const [checkingSession, setCheckingSession] = useState(true);
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionCheck, setSessionCheck] = useState(0);
@@ -53,7 +58,7 @@ export default function App() {
         const accessToken = await readAccessToken();
         if (!active || !accessToken) return;
         const session = await getSession(accessToken);
-        if (active) setSession({ transport: "bearer", accessToken, session });
+        if (active) updateSession({ transport: "bearer", accessToken, session });
       } catch (error) {
         if (!active) return;
         if (error instanceof ApiError && error.code === "UNAUTHENTICATED") {
@@ -67,7 +72,7 @@ export default function App() {
     }
     void restoreSession();
     return () => { active = false; };
-  }, [sessionCheck]);
+  }, [sessionCheck, updateSession]);
 
   useEffect(() => {
     if (!accessToken || !setupRole) return;
@@ -92,9 +97,15 @@ export default function App() {
     setProfileCheckFailed(false);
     setSkippedSetup(false);
     setJustSetUp(false);
-    setSession(undefined);
+    updateSession();
     setRegistration(undefined);
     setScreen("welcome");
+  }
+
+  function saveProfile(profile: OwnerProfile, fromSetup = false) {
+    if (!session || currentSession.current !== session || session.session.account.id !== profile.userId) return;
+    setOwnerProfile(profile);
+    if (fromSetup) setJustSetUp(true);
   }
 
   if (!fontsLoaded && !fontError) return null;
@@ -115,9 +126,10 @@ export default function App() {
           <StatusBar style={mode === "dark" ? "light" : "dark"} />
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
             <AppShell header={header} justSetUp={justSetUp}
-              book={(onSeePlans) => <BookScreen token={session.accessToken} profile={ownerProfile} onSeePlans={onSeePlans} />}
+              book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
+                profile={ownerProfile} onSeePlans={onSeePlans} />}
               profile={(plansRequest) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
-                profile={ownerProfile} onSaved={setOwnerProfile} onSignedOut={leaveAccount} plansRequest={plansRequest} />}
+                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} plansRequest={plansRequest} />}
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>
@@ -135,7 +147,7 @@ export default function App() {
                     onSignIn={() => setScreen("sign-in")}
                     onSignedOut={leaveAccount}
                     onSkip={() => setSkippedSetup(true)}
-                    onSaved={(profile) => { setOwnerProfile(profile); setJustSetUp(true); }}
+                    onSaved={(profile) => saveProfile(profile, true)}
                   />
                 ) : screen === "sign-up" && signupAgeBlocked ? (
                   <SignupAgeNotice onSignIn={() => setScreen("sign-in")} />
@@ -159,7 +171,7 @@ export default function App() {
                     onAuthenticated={async (login) => {
                       await storeAccessToken(login.accessToken);
                       setRegistration(undefined);
-                      setSession(login);
+                      updateSession(login);
                     }}
                     onSwitch={() => { setRegistration(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
                   />

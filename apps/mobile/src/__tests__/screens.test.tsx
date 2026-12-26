@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
@@ -493,15 +493,15 @@ describe("authenticated mobile shell and profile", () => {
     fillProfile("Display name, required", playerProfile.displayName!);
     fillProfile("Home ZIP", "1");
     fillProfile("Self-reported UTR", "17");
-    fillProfile("Self-reported NTRP", "1");
+    fillProfile("Self-reported NTRP", "0.9");
     fireEvent.click(save);
     expect(screen.getByText("Enter a 5-digit ZIP code.")).toBeTruthy();
     expect(screen.getByText("Enter a UTR from 1.0 to 16.5.")).toBeTruthy();
-    expect(screen.getByText("Enter an NTRP from 2.0 to 7.0.")).toBeTruthy();
+    expect(screen.getByText("Enter an NTRP from 1.0 to 7.0.")).toBeTruthy();
     fillProfile("Home ZIP", "02139");
     fillProfile("Home city", "Cambridge");
     fillProfile("Self-reported UTR", "5.25");
-    fillProfile("Self-reported NTRP", "3.5");
+    fillProfile("Self-reported NTRP", "1.0");
     fireEvent.click(role(/^Right$/));
     fireEvent.click(role(/^3\.5$/));
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
@@ -515,7 +515,7 @@ describe("authenticated mobile shell and profile", () => {
     expect(last?.[1]?.method).toBe("PUT");
     const payload = JSON.parse(String(last?.[1]?.body));
     expect(payload).toMatchObject({ homeZip: "02139", homeCity: "Cambridge", homeRadiusMiles: 15, selfReportedUtr: 5.25,
-      selfReportedNtrp: 3.5, dominantHand: "right", provisionalSkillBand: "3.5" });
+      selfReportedNtrp: 1, dominantHand: "right", provisionalSkillBand: "3.5" });
     expect(payload).not.toHaveProperty("isPublic");
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
     fireEvent.click(tab("Profile"));
@@ -560,6 +560,71 @@ describe("authenticated mobile shell and profile", () => {
     expect(screen.getAllByText("Not set").length).toBeGreaterThan(1);
     expect(await screen.findByText("No saved cards.")).toBeTruthy();
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PUT")).toBe(false);
+    fireEvent.click(button("Edit player card"));
+    expect(screen.getByText("Your skill band")).toBeTruthy();
+    fireEvent.click(role(/^4\.0$/));
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile, { status: 201 }));
+    fireEvent.click(button("Save"));
+    expect(await screen.findByText("Profile saved.")).toBeTruthy();
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toHaveProperty("provisionalSkillBand", "4.0");
+  });
+
+  it("preserves coach certification names containing commas during an unrelated edit", async () => {
+    const certifications = ["USTA, Level 2", "PTR"];
+    restoreAccount({ roles: ["coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json({ ...coachProfile, certifications }));
+    render(<App />);
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    fireEvent.click(button("Edit coach card"));
+    fillProfile("Bio", "Updated coach bio");
+    fetchMock.mockResolvedValueOnce(Response.json({ ...coachProfile, certifications, bio: "Updated coach bio" }));
+    fireEvent.click(button("Save"));
+    expect(await screen.findByText("Profile saved.")).toBeTruthy();
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ bio: "Updated coach bio", certifications });
+  });
+
+  it("shows coach-only plans and marks the coach entitlement as current", async () => {
+    restoreAccount({ roles: ["coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(coachProfile));
+    render(<App />);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...entitlements, coachMembership: {
+      tier: "tour_pro_coach", billing: { provider: null, trialEndsAt: null },
+    } }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    expect(await screen.findByText("Tour Pro Coach")).toBeTruthy();
+    fireEvent.click(button("See plans"));
+    expect(screen.getByRole("heading", { name: "Starter Coach" })).toBeTruthy();
+    const coachPlan = screen.getByRole("heading", { name: "Tour Pro Coach" }).parentElement!;
+    expect(within(coachPlan).getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Masters" })).toBeNull();
+  });
+
+  it("does not let a late save from the signed-out account bypass the next account's setup", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    fireEvent.click(button("Edit player card"));
+    fillProfile("Display name, required", "Previous account edit");
+    const oldSave = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(oldSave.promise);
+    fireEvent.click(button("Save"));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    fireEvent.click(button("Sign out"));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    const nextAccount = { ...account, id: "efd8c4f3-abf9-42f4-9e8f-fb3d76cb42aa", email: "new-player@example.com", roles: ["player"] };
+    fill("Email", nextAccount.email);
+    fill("Password", password);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...login, accessToken: "new-session", session: { ...session, account: nextAccount } }))
+      .mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    fireEvent.click(button("Sign in"));
+    expect(await screen.findByRole("button", { name: "Continue to app" })).toBeTruthy();
+    await act(async () => { oldSave.resolve(Response.json({ ...playerProfile, displayName: "Previous account edit" })); });
+    expect(button("Continue to app")).toBeTruthy();
+    expect(screen.queryByText("Previous account edit")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Book" })).toBeNull();
   });
 
   it("retries a failed profile lookup and can continue without blocking other sections", async () => {

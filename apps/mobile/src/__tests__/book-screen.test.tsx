@@ -3,7 +3,7 @@ import { Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Booking, Club, CourtSlot } from "../api/bookings";
 import { BookScreen } from "../screens/BookScreen";
-import { dateWindow } from "../screens/court-format";
+import { dateWindow, money } from "../screens/court-format";
 import { stripeFailure } from "../screens/stripe-result";
 import { apiError } from "./auth-fixtures";
 
@@ -42,7 +42,7 @@ function search() {
 
 async function enterCheckout(onSeePlans = vi.fn()) {
   fetchMock.mockResolvedValueOnce(page([club])).mockResolvedValueOnce(page([slot]));
-  render(<BookScreen token="test-session" onSeePlans={onSeePlans} />);
+  render(<BookScreen token="test-session" canBookCourts onSeePlans={onSeePlans} />);
   search();
   fireEvent.click(await screen.findByRole("button", { name: /Court 1, Riverside/ }));
   expect(screen.getByRole("heading", { name: "Court details" })).toBeTruthy();
@@ -60,6 +60,35 @@ afterEach(() => {
 });
 
 describe("Book", () => {
+  it("formats booking prices in each currency's minor units", () => {
+    const asCurrency = (amount: number, currency: string) => new Intl.NumberFormat(undefined, { style: "currency", currency }).format(amount);
+    expect(money(1234, "JPY")).toBe(asCurrency(1234, "JPY"));
+    expect(money(0, "JPY")).toBe(asCurrency(0, "JPY"));
+    expect(money(1234, "USD")).toBe(asCurrency(12.34, "USD"));
+    expect(money(1234, "KWD")).toBe(asCurrency(1.234, "KWD"));
+  });
+
+  it("lets coaches view court details but does not offer checkout", async () => {
+    fetchMock.mockResolvedValueOnce(page([club])).mockResolvedValueOnce(page([slot]));
+    render(<BookScreen token="test-session" canBookCourts={false} onSeePlans={vi.fn()} />);
+    search();
+    fireEvent.click(await screen.findByRole("button", { name: /Court 1, Riverside/ }));
+    expect(screen.getByText("Court booking requires a player account.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue to payment" })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks resuming a pending court payment without a player role", async () => {
+    fetchMock.mockResolvedValueOnce(page([pending])).mockResolvedValueOnce(Response.json(pending));
+    render(<BookScreen token="test-session" canBookCourts={false} onSeePlans={vi.fn()} />);
+    click("My bookings");
+    fireEvent.click(await screen.findByRole("button", { name: `View booking ${pending.id}` }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume payment" }));
+    expect(screen.getByText("Court booking requires a player account.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Pay / })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("gives safe payment guidance for declined cards, authentication failures, and unmapped errors", () => {
     expect(stripeFailure("card_declined")).toBe("Your card was declined. Try another card.");
     expect(stripeFailure("expired_card")).toBe("Your card expired. Try another card.");
@@ -79,7 +108,7 @@ describe("Book", () => {
     const openURL = vi.spyOn(Linking, "openURL").mockResolvedValue(undefined);
     const clubs = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(clubs.promise).mockResolvedValueOnce(page([slot]));
-    render(<BookScreen token="test-session" onSeePlans={vi.fn()} />);
+    render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     expect(screen.getByText("Enter a city or ZIP to find courts.")).toBeTruthy();
     search();
     expect(screen.getByText("Loading courts…")).toBeTruthy();
@@ -94,7 +123,7 @@ describe("Book", () => {
 
   it("retries club discovery and returns an empty state", async () => {
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503)).mockResolvedValueOnce(page([]));
-    render(<BookScreen token="test-session" onSeePlans={vi.fn()} />);
+    render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     search();
     expect(await screen.findByText("We couldn't load courts. Try again.")).toBeTruthy();
     click("Retry courts");
@@ -105,7 +134,7 @@ describe("Book", () => {
   it("keeps discovery usable when one club's live availability fails", async () => {
     fetchMock.mockResolvedValueOnce(page([club, external])).mockResolvedValueOnce(apiError("BOOKING_PROVIDER_UNAVAILABLE", 503))
       .mockResolvedValueOnce(page([slot]));
-    render(<BookScreen token="test-session" onSeePlans={vi.fn()} />);
+    render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     search();
     expect(await screen.findByText("Live times unavailable for Riverside.")).toBeTruthy();
     expect(button("Book on Hilltop site")).toBeTruthy();
@@ -158,7 +187,7 @@ describe("Book", () => {
     fetchMock.mockResolvedValueOnce(page([booking])).mockResolvedValueOnce(Response.json(booking))
       .mockResolvedValueOnce(apiError("CANCELLATION_NOT_ALLOWED", 409))
       .mockResolvedValueOnce(Response.json({ ...booking, status: "cancelled", paymentState: "refunded" }));
-    render(<BookScreen token="test-session" onSeePlans={vi.fn()} />);
+    render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     click("My bookings");
     fireEvent.click(await screen.findByRole("button", { name: "View booking booking-1" }));
     fireEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));

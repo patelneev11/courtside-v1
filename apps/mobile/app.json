@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Courtside",
+    "slug": "courtside",
+    "userInterfaceStyle": "automatic",
+    "ios": { "bundleIdentifier": "com.courtside.app" },
+    "android": { "package": "com.courtside.app" },
+    "plugins": ["expo-dev-client"]
+  }
+}

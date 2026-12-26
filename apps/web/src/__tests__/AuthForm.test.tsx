@@ -1,0 +1,309 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { renderToString } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthForm } from "@/components/AuthForm";
+import { SignedInHome } from "@/components/SignedInHome";
+import { Providers } from "@/app/providers";
+
+const router = vi.hoisted(() => ({ replace: vi.fn() }));
+const route = vi.hoisted(() => ({ pathname: "/sign-in" }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => route.pathname }));
+
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const csrf = () => json({ csrfToken: "token" });
+const loggedIn = () => json({ transport: "cookie", session: {} });
+const failure = (code: string, status: number) => json({ error: { code, message: "", details: {}, requestId: "r" } }, status);
+
+function mockFetch(...responses: Array<Response | Promise<Response> | Error>) {
+  const mock = vi.fn<typeof fetch>();
+  for (const response of responses) {
+    if (response instanceof Error) mock.mockRejectedValueOnce(response);
+    else mock.mockImplementationOnce(async () => response);
+  }
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement;
+const button = () => screen.getByRole("button") as HTMLButtonElement;
+// The form-level region is first; field errors come after it.
+const errorRegion = () => screen.getAllByRole("alert")[0];
+const alert = () => waitFor(() => {
+  expect(errorRegion().textContent).not.toBe("");
+  return errorRegion().textContent;
+});
+
+async function fill(mode: "sign-up" | "sign-in", values: { email?: string; password?: string; role?: string } = {}) {
+  const user = userEvent.setup();
+  const { email = "player@example.test", password = "correct horse battery", role = "player" } = values;
+  if (mode === "sign-up") {
+    await user.type(input(/^name/i), "Sam Player");
+    await user.type(input(/date of birth/i), "2000-01-31");
+    await user.click(screen.getByRole("radio", { name: new RegExp(role) }));
+  }
+  await user.type(input(/^email/i), email);
+  await user.type(input(/^password/i), password);
+  return user;
+}
+
+async function submit(mode: "sign-up" | "sign-in", values?: Parameters<typeof fill>[1]) {
+  const user = await fill(mode, values);
+  await user.click(button());
+  return user;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  router.replace.mockClear();
+});
+
+describe.each([
+  ["sign-up", "Creating account", "Sign in", "/sign-in"],
+  ["sign-in", "Signing in", "Create account", "/sign-up"],
+] as const)("%s", (mode, busy, linkLabel, href) => {
+  it("starts empty with a persistent status region", () => {
+    render(<AuthForm mode={mode} />);
+    expect(input(/^email/i).value).toBe("");
+    expect(input(/^password/i).value).toBe("");
+    expect(errorRegion().textContent).toBe("");
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.getByRole("link", { name: linkLabel }).getAttribute("href")).toBe(href);
+  });
+
+  it("server-renders the form, disabled until hydration", () => {
+    const html = renderToString(<AuthForm mode={mode} />);
+    expect(html).toContain("<h1");
+    expect(html).toMatch(/<button[^>]*disabled/);
+  });
+
+  it("shows the busy label and announces it", async () => {
+    mockFetch(new Promise<Response>(() => {}));
+    render(<AuthForm mode={mode} />);
+    const region = screen.getByRole("status");
+    await submit(mode);
+    expect(button().textContent).toBe(`${busy}…`);
+    expect(button().disabled).toBe(true);
+    expect(input(/^email/i).disabled).toBe(true);
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe(busy);
+  });
+
+  it("shows offline copy, keeps the input and offers a retry", async () => {
+    mockFetch(new TypeError("Failed to fetch"));
+    render(<AuthForm mode={mode} />);
+    await submit(mode);
+    expect(await alert()).toBe("You’re offline. Check your connection and try again.");
+    expect(input(/^email/i).value).toBe("player@example.test");
+    expect(button().textContent).toBe("Try again");
+    expect(button().disabled).toBe(false);
+  });
+
+  it("writes errors into an alert region that is already mounted", async () => {
+    mockFetch(new TypeError("Failed to fetch"));
+    render(<AuthForm mode={mode} />);
+    const region = errorRegion();
+    await submit(mode);
+    expect(await alert()).toBe("You’re offline. Check your connection and try again.");
+    expect(errorRegion()).toBe(region);
+  });
+
+  it.each(["{Enter}", "click"])("returns focus after going offline (%s)", async (how) => {
+    let reject!: (error: Error) => void;
+    mockFetch(new Promise<Response>((_, fail) => (reject = fail)));
+    render(<AuthForm mode={mode} />);
+    const user = await fill(mode);
+    const control = how === "click" ? button() : input(/^password/i);
+    if (how === "click") await user.click(control);
+    else await user.keyboard(how);
+    // jsdom keeps focus on a disabled control; browsers move it to the body.
+    document.body.tabIndex = -1;
+    document.body.focus();
+    reject(new TypeError("Failed to fetch"));
+    await alert();
+    expect(document.activeElement).toBe(control);
+    document.body.removeAttribute("tabindex");
+  });
+
+  it("re-validates an invalid email as it is edited", async () => {
+    const fetchMock = mockFetch();
+    render(<AuthForm mode={mode} />);
+    const user = await submit(mode, { email: "name@example" });
+    expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
+    expect(document.activeElement).toBe(input(/^email/i));
+    await user.type(input(/^email/i), ".com");
+    expect(screen.queryByText("Enter an email address, like name@example.com.")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("sign-in", () => {
+  it("validates empty fields", async () => {
+    render(<AuthForm mode="sign-in" />);
+    await userEvent.click(button());
+    expect(screen.getByText("Enter your email.")).toBeTruthy();
+    expect(screen.getByText("Enter your password.")).toBeTruthy();
+    expect(document.activeElement).toBe(input(/^email/i));
+  });
+
+  it("rejects a password over 128 characters without sending it", async () => {
+    const fetchMock = mockFetch();
+    render(<AuthForm mode="sign-in" />);
+    await userEvent.type(input(/^email/i), "player@example.test");
+    fireEvent.change(input(/^password/i), { target: { value: "a".repeat(129) } });
+    await userEvent.click(button());
+    expect(screen.getByText("Use no more than 128 characters.")).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("drops the rejected-password marks on edit but keeps a later field error", async () => {
+    mockFetch(csrf(), failure("INVALID_CREDENTIALS", 401));
+    render(<AuthForm mode="sign-in" />);
+    const user = await submit("sign-in");
+    await alert();
+    await user.type(input(/^password/i), "x");
+    expect(input(/^password/i).hasAttribute("aria-invalid")).toBe(false);
+    expect(input(/^password/i).hasAttribute("aria-describedby")).toBe(false);
+    await user.clear(input(/^password/i));
+    await user.click(button());
+    expect(input(/^password/i).getAttribute("aria-invalid")).toBe("true");
+    const description = input(/^password/i).getAttribute("aria-describedby")!;
+    expect(document.getElementById(description)?.textContent).toBe("Enter your password.");
+  });
+
+  it("sets autocomplete hints", () => {
+    render(<AuthForm mode="sign-in" />);
+    expect(input(/^email/i).getAttribute("autocomplete")).toBe("username");
+    expect(input(/^password/i).getAttribute("autocomplete")).toBe("current-password");
+  });
+
+  it("routes to the signed-in screen on success", async () => {
+    mockFetch(csrf(), loggedIn());
+    render(<AuthForm mode="sign-in" />);
+    await submit("sign-in");
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+  });
+
+  it("clears and focuses the password on bad credentials", async () => {
+    mockFetch(csrf(), failure("INVALID_CREDENTIALS", 401));
+    render(<AuthForm mode="sign-in" />);
+    await submit("sign-in");
+    expect(await alert()).toBe("Email or password is incorrect.");
+    expect(input(/^email/i).value).toBe("player@example.test");
+    expect(input(/^password/i).value).toBe("");
+    expect(document.activeElement).toBe(input(/^password/i));
+    expect(input(/^password/i).getAttribute("aria-invalid")).toBe("true");
+    const description = input(/^password/i).getAttribute("aria-describedby")!;
+    expect(document.getElementById(description)?.textContent).toBe("Email or password is incorrect.");
+    expect(screen.queryByText("Enter your password.")).toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [failure("CSRF_INVALID", 403), "Something went wrong. Try again."],
+    [new Response("Too Many Requests", { status: 429 }), "Too many attempts. Wait a few minutes and try again."],
+    [new Response("Internal Server Error", { status: 500 }), "Something went wrong. Try again."],
+  ])("shows an error for a failed login %#", async (response, message) => {
+    mockFetch(csrf(), response);
+    render(<AuthForm mode="sign-in" />);
+    await submit("sign-in");
+    expect(await alert()).toBe(message);
+  });
+});
+
+describe("sign-up", () => {
+  it("validates every field and describes the password rule", async () => {
+    render(<AuthForm mode="sign-up" />);
+    expect(screen.getByText("Use 12 to 128 characters.")).toBeTruthy();
+    expect(input(/^password/i).getAttribute("autocomplete")).toBe("new-password");
+    expect(input(/date of birth/i).getAttribute("autocomplete")).toBe("bday");
+    await userEvent.click(button());
+    for (const message of ["Enter your name.", "Use at least 12 characters.", "Enter your date of birth.", "Choose player or coach."]) {
+      expect(screen.getByText(message)).toBeTruthy();
+    }
+    expect(document.activeElement).toBe(input(/^name/i));
+  });
+
+  it.each([12, 65, 128])("sends a password with %i Unicode code points unchanged", async (length) => {
+    const password = "🎾".repeat(length);
+    const fetchMock = mockFetch(json({}, 201), csrf(), loggedIn());
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up", { password });
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toMatchObject({ password });
+  });
+
+  it.each([
+    [11, "Use at least 12 characters."],
+    [129, "Use no more than 128 characters."],
+  ])("rejects a password with %i Unicode code points without sending it", async (length, message) => {
+    const fetchMock = mockFetch();
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up", { password: "🎾".repeat(length) });
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["player", "coach"])("signs up a %s, logs in and routes", async (role) => {
+    const fetchMock = mockFetch(json({}, 201), csrf(), loggedIn());
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up", { role });
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toMatchObject({ role, dateOfBirth: "2000-01-31" });
+  });
+
+  it("moves focus to the heading when only the account was created", async () => {
+    mockFetch(json({}, 201), new TypeError("Failed to fetch"));
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up");
+    await waitFor(() => expect(screen.getAllByRole("status")[0].textContent).toBe("Your account was created. Sign in to continue."));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+    expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+  });
+
+  it.each([
+    ["EMAIL_IN_USE", 409, "We couldn't create an account with that email. Try signing in or use another email."],
+    ["AGE_INELIGIBLE", 403, "You must be at least 13 to create an account."],
+    ["ROLE_INELIGIBLE", 403, "You must be 18 or older to sign up as a coach."],
+    ["VALIDATION_ERROR", 400, "Check your details and try again."],
+    ["RATE_LIMITED", 429, "Too many attempts. Wait a few minutes and try again."],
+  ])("explains %s", async (code, status, message) => {
+    mockFetch(failure(code, status));
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up");
+    expect(await alert()).toBe(message);
+  });
+});
+
+describe("signed-in screen", () => {
+  it("confirms the session", async () => {
+    mockFetch(json({ account: {} }));
+    render(<SignedInHome />);
+    expect(await screen.findByText("You’re signed in.")).toBeTruthy();
+  });
+
+  it("sends visitors without a session to sign in", async () => {
+    mockFetch(failure("UNAUTHENTICATED", 401));
+    render(<SignedInHome />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/sign-in"));
+  });
+
+  it("offers a retry when the session check fails", async () => {
+    mockFetch(new TypeError("Failed to fetch"), json({ account: {} }));
+    render(<SignedInHome />);
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("You’re signed in.")).toBeTruthy();
+  });
+});
+
+describe("route changes", () => {
+  it("focuses the new heading, but not on first load", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const { rerender } = render(<Providers><h1>Sign in</h1></Providers>);
+    expect(document.activeElement).toBe(document.body);
+    route.pathname = "/sign-up";
+    rerender(<Providers><h1>Create your account</h1></Providers>);
+    expect(document.activeElement).toBe(screen.getByRole("heading"));
+  });
+});

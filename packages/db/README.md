@@ -9,6 +9,8 @@ court leaderboards) and AI Coach (consent, connected apps, clips, jobs, analyses
 Migration 0004 allows manual session health metrics, separates AI Coach health consent from
 activity health consent, adds AI Coach retry and spend accounting, supports abandoned
 idempotency reservation recovery, and adds coarse service location reads and enrollment retries.
+Migration 0005 stores profile, partner matching and rating history Elo as double precision,
+matching the Elo computation without rounding to two decimal places on write.
 Run these commands from `packages/db` against a disposable sandbox database only.
 The connection applying the migration needs permission to create roles and schema objects
 and to install the trusted `btree_gist` extension if it is absent;
@@ -19,9 +21,11 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.up.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0003_pilot_city_compete_social_ai_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.down.sql
@@ -31,10 +35,14 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.s
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.
 Set `DATABASE_URL` to test a **fresh, disposable local database** using `psql` instead.
 The test applies 0001–0003, loads the northwest Chicago suburbs fixtures twice, asserts
-RLS before and after applying 0004, checks that rolling back 0004 and 0003 restores their preceding
-schemas, rolls back the rest in reverse order and reapplies all four. The external database is
+RLS before and after applying 0004 and checks Elo precision and permissions after applying 0005.
+It checks that rolling back 0005, 0004 and 0003 restores their preceding schemas, rolls back the
+rest in reverse order and reapplies all five. The external database is
 left with unseeded `app` tables.
 Rolling back every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
+
+Rolling back 0005 rounds Elo ratings to two decimal places. Non-finite values other than NaN
+and values that round outside the `numeric(7,2)` range must be handled before rollback.
 
 Before rolling back 0004, handle any `manual` metrics, `ai_coach_health_data` grants, and multiple
 enrollments for a player in one division: the restored constraints reject them rather than

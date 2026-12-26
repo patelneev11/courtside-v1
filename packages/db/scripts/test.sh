@@ -71,6 +71,59 @@ run_sql < "$db_dir/migrations/0004_phase4_5_store_fixes.up.sql"
 after_0004=$(store_schema_snapshot)
 echo 'Testing 0004 row-level security'
 run_sql < "$db_dir/tests/rls_0004.sql"
+elo_schema_snapshot() {
+  run_sql -At -c "
+    SELECT attrelid::regclass, attname, format_type(atttypid, atttypmod), attnotnull, pg_get_expr(adbin, adrelid)
+    FROM pg_attribute LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum
+    WHERE (attrelid, attname) IN (
+      ('app.player_profiles'::regclass, 'courtside_rating'),
+      ('app.partner_preferences'::regclass, 'courtside_rating'),
+      ('app.rating_history'::regclass, 'rating_before'),
+      ('app.rating_history'::regclass, 'rating_after')
+    ) ORDER BY attrelid::regclass::text, attname;"
+}
+elo_index_snapshot() {
+  run_sql -At -c "
+    SELECT pg_get_indexdef(indexrelid), indisvalid
+    FROM pg_index WHERE indrelid IN ('app.player_profiles'::regclass,
+      'app.partner_preferences'::regclass, 'app.rating_history'::regclass) ORDER BY 1;"
+}
+before_0005=$(elo_schema_snapshot)
+before_0005_indexes=$(elo_index_snapshot)
+echo 'Applying 0005_widen_elo_columns.up.sql'
+run_sql < "$db_dir/migrations/0005_widen_elo_columns.up.sql"
+after_0005=$(elo_schema_snapshot)
+if [[ $(printf '%s\n' "$after_0005" | wc -l) -ne 4 ||
+      $(printf '%s\n' "$after_0005" | cut -d '|' -f3-4 | sort -u) != 'double precision|t' ]] ||
+    ! diff <(echo "$before_0005_indexes") <(elo_index_snapshot); then
+  echo 'FAIL: 0005 did not preserve NOT NULL and indexes while widening all four Elo columns' >&2
+  exit 1
+fi
+echo 'Testing 0005 Elo precision and row-level security'
+run_sql < "$db_dir/tests/rls_0005.sql"
+run_sql -c "
+  UPDATE app.player_profiles SET courtside_rating = 1516.123456789
+    WHERE user_id = '00000000-0000-4000-8000-000000000001';
+  UPDATE app.rating_history SET rating_before = 1500.876543219, rating_after = 1516.123456789
+    WHERE player_id = '00000000-0000-4000-8000-000000000001';"
+echo 'Rolling back 0005_widen_elo_columns'
+run_sql < "$db_dir/migrations/0005_widen_elo_columns.down.sql"
+if ! diff <(echo "$before_0005") <(elo_schema_snapshot) ||
+    ! diff <(echo "$before_0005_indexes") <(elo_index_snapshot) ||
+    ! diff <(echo "$after_0004") <(store_schema_snapshot); then
+  echo 'FAIL: 0005 rollback did not restore the 0004 schema' >&2
+  exit 1
+fi
+rounded_elo=$(run_sql -At -c "
+  SELECT p.courtside_rating, pp.courtside_rating, h.rating_before, h.rating_after
+  FROM app.player_profiles p JOIN app.partner_preferences pp ON pp.player_id = p.user_id
+  JOIN app.rating_history h ON h.player_id = p.user_id
+  WHERE p.user_id = '00000000-0000-4000-8000-000000000001';")
+if [[ $rounded_elo != '1516.12|1516.12|1500.88|1516.12' ]]; then
+  echo 'FAIL: 0005 rollback did not round all four Elo values to two decimal places' >&2
+  exit 1
+fi
+echo 'PASS: 0005 rollback restores Elo types, defaults, indexes and RLS and rounds existing ratings'
 echo 'Rolling back 0004_phase4_5_store_fixes'
 run_sql < "$db_dir/migrations/0004_phase4_5_store_fixes.down.sql"
 if ! diff <(echo "$before_0004") <(store_schema_snapshot); then
@@ -99,6 +152,13 @@ echo 'Reapplying 0004_phase4_5_store_fixes.up.sql'
 run_sql < "$db_dir/migrations/0004_phase4_5_store_fixes.up.sql"
 if ! diff <(echo "$after_0004") <(store_schema_snapshot); then
   echo 'FAIL: 0004 reapply did not restore the 0004 schema' >&2
+  exit 1
+fi
+echo 'Reapplying 0005_widen_elo_columns.up.sql'
+run_sql < "$db_dir/migrations/0005_widen_elo_columns.up.sql"
+if ! diff <(echo "$after_0005") <(elo_schema_snapshot) ||
+    ! diff <(echo "$before_0005_indexes") <(elo_index_snapshot); then
+  echo 'FAIL: 0005 reapply did not restore the widened Elo schema' >&2
   exit 1
 fi
 echo 'PASS: migration, seed, RLS, rollback and reapply'

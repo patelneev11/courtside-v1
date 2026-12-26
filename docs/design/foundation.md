@@ -9,7 +9,7 @@ Request fields, limits and error codes follow the API contract in [PR #11](https
 ```text
 Welcome → Choose role → Sign up → Check your email → Sign in
                                 → (under 13) Can't create an account
-Sign in → (role, setup unfinished) that setup step
+Sign in → (role, setup unfinished) same-device draft step if available, otherwise step 1
         → Book (player) or Coach home (coach)
 ```
 
@@ -87,7 +87,7 @@ Three numeric text fields in one group labelled **Date of birth**, in the device
 - Never put the value in storage, saved drafts, URLs, logs, error reports or analytics. It is never shown again.
 - Errors, one message for the group: "Enter your date of birth." "Enter a real date, including a 4-digit year." "Your date of birth can't be in the future."
 
-Accessibility: web uses `fieldset` and `legend` with visible "Month", "Day" and "Year" labels; on native each field is named "Date of birth, month" (and so on). Use a numeric keypad (`inputMode="numeric"`, not a spinner). Do not auto-advance between fields. The helper and group error are read with each field; only the wrong field is marked invalid, and focus moves to the first one. Each field is at least 44 px high and wide, and the group wraps at 320 px.
+Accessibility: web uses `fieldset` and `legend` with visible "Month", "Day" and "Year" labels; on native use "Month, date of birth", "Day, date of birth" and "Year, date of birth". Use a numeric keypad (`inputMode="numeric"`, not a spinner). Do not auto-advance between fields. The helper and group error are read with each field; only the wrong field is marked invalid, and focus moves to the first one. Each field is at least 44 px high and wide, and the group wraps at 320 px.
 
 ### States
 
@@ -101,11 +101,11 @@ Accessibility: web uses `fieldset` and `legend` with visible "Month", "Day" and 
 
 | API response | Behavior and copy |
 | --- | --- |
-| `400 VALIDATION_ERROR` | Put the message on the named field; otherwise "Check your details and try again." |
+| `400 VALIDATION_ERROR` | Map recognized field identifiers and validation details from `error.details` to the local field copy above. For unrecognized or non-field errors, show "Check your details and try again." Never render `error.message` or raw detail text. |
 | `403 AGE_INELIGIBLE` | Clear the form and replace it with Can't create an account. |
 | `403 ROLE_INELIGIBLE` | `Alert error`: "Coach accounts are for people 18 or older. You can sign up as a player." `Button secondary` "Sign up as a player" switches the role and keeps the other entries; the person still presses "Create account". |
 | `409 EMAIL_IN_USE` | On the email field: "We couldn't create an account with that email. Try signing in or use another email." |
-| `429 RATE_LIMITED` | "Too many attempts. Wait a few minutes and try again." |
+| `429 RATE_LIMITED` | With `Retry-After`, show "Too many attempts. Try again in {wait}." Disable the rate-limited action for the server's wait in seconds and announce when retry is available. No automatic retry. If the header is unavailable, show "Too many attempts. Try again later." without inventing a wait. |
 | Anything else | "Something went wrong. Try again." |
 
 ### Can't create an account
@@ -172,7 +172,7 @@ The API contract has no reset endpoint yet (open decision 2).
 
 ## 7. Player setup
 
-Three steps (the player card). Header: `caption` "Step {n} of 3", title, "Back" (ghost). Primary "Continue" / "Finish". "Skip for now" (ghost) on steps 2 and 3. Each step saves when continued, so returning resumes there.
+Three steps (the player card). Header: `caption` "Step {n} of 3", title, "Back" (ghost). Primary "Continue" / "Finish". "Skip for now" (ghost) on steps 2 and 3. Continue, Back and Skip update only an account-scoped, same-device draft and step; there are no intermediate profile writes. The draft contains only setup answers and progress, never sign-up credentials or date of birth. Resume this draft after sign-in if available and the profile is still missing; without it, start at step 1. Cross-device resume needs a draft/progress API.
 
 | Step | Title | Fields (profile column) |
 | --- | --- | --- |
@@ -180,13 +180,15 @@ Three steps (the player card). Header: `caption` "Step {n} of 3", title, "Back" 
 | 2 | How you play | Dominant hand: Right, Left, Ambidextrous. Backhand: One-handed, Two-handed. Preferred surface: Hard, Clay, Grass, Indoor, Any. |
 | 3 | Your level | "Self-reported UTR (optional)" (`self_reported_utr`); "Self-reported NTRP (optional)" (`self_reported_ntrp`); "Your skill band": 3.0, 3.5, 4.0, 4.5 (ADR 0007). Helper: "A starting point only. Your Courtside rating stays provisional until five rated matches." |
 
-No location permission is required; typing a city or ZIP is enough. The client never writes rating or tier fields; the band is sent to the API.
+No location permission is required. Home ZIP and radius are player-card values, not inputs to the current discovery APIs.
+
+On Finish (or Skip on the final step), send one initial `PUT /profiles/player/me` with the complete writable profile assembled from the draft. Send skipped nullable fields as unset (`null`) and the chosen or default radius. Send `provisionalSkillBand` only if the player confirmed a band on initial setup; if skipped, omit it so the server seeds the default 1500. Never send server-owned rating, confidence or tier values. Clear the draft after successful setup. If the write outcome is unknown, read the profile before retrying initial setup; an existing profile must not be reseeded.
 
 | State | Behavior |
 | --- | --- |
 | Empty | Only display name and radius prefilled. Steps 2 and 3 can be skipped. |
 | Loading | Resuming: "Loading your profile…". Saving: "Saving". |
-| Error | "Enter a display name." "Enter a radius from 1 to 100 miles." "Enter a 5-digit ZIP code." Out-of-range rating: the API's accepted range. Save failure: "We couldn't save your profile. Try again." |
+| Error | "Enter a display name." "Enter a radius from 1 to 100 miles." "Enter a 5-digit ZIP code." "Enter a UTR from 1 to 16.5." "Enter an NTRP from 1 to 7." Save failure: "We couldn't save your profile. Try again." Keep the draft. |
 | Success | `Alert success` "You're set up." on the Book screen. |
 | Locked by tier | N/A. Qualis includes the whole player card. |
 
@@ -194,7 +196,7 @@ Accessibility: "Step 2 of 3, How you play" is announced on step change; each cho
 
 ## 8. Coach setup
 
-One step; the rest of the coach profile belongs to the Phase 5 coach app. Title **Set up your coach profile**. Only adults reach this step. Fields: Display name (required), City (required), State (required). No ZIP (not writable for coaches in the core schema), rates, certifications or payout setup here. New profiles stay private (`is_public = false`). Primary "Finish".
+One step; the rest of the coach profile belongs to the Phase 5 coach app. Title **Set up your coach profile**. Only adults reach this step. Fields: Display name (required), City (required), State (required). No ZIP (not writable for coaches in the core schema), rates, certifications or payout setup here. Primary "Finish" sends one complete initial `PUT /profiles/coach/me`, with unset/default values for uncollected fields and `isPublic: false`. Do not run initial setup over an existing profile.
 
 | State | Behavior |
 | --- | --- |
@@ -222,7 +224,8 @@ Title **You're set up, {display name}**. Body: "Your profile is private. Coachin
 - [ ] Under 13 is refused with nothing created; ages 13–17 can sign up as a player and not as a coach (boundary dates tested against the API).
 - [ ] Passwords of 11 and 129 characters are refused; 12 and 128 are accepted, including pasted ones.
 - [ ] The birth date appears in no storage, log or analytics event.
-- [ ] Sign-in resumes unfinished onboarding at the right step.
+- [ ] Sign-in resumes the same-device draft at the right step; without a draft, unfinished setup starts at step 1. No profile write before Finish or final Skip.
+- [ ] Finish preserves all earlier answers in the replacement payload; Skip seeds the default rating once, a confirmed band seeds once, and later profile edits preserve other values without reseeding.
 - [ ] Every state above renders in light and dark mode (screenshots on the UI PR).
 - [ ] Each flow is completed with keyboard only, VoiceOver and TalkBack.
 - [ ] No target under 44 px; no sideways scroll at 320 px; password managers can fill and save.

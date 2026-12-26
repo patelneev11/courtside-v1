@@ -84,4 +84,4 @@ The API must enforce these rules for each viewer, including direct links and sta
 
 ## Open decisions
 
-See [open decisions 11–12](README.md#open-decisions) for privacy policy and the ranking contract.
+See [open decisions 10–11](README.md#open-decisions) for privacy policy and the ranking contract.

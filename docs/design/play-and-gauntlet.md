@@ -6,7 +6,7 @@ Phase 3, player app on web and mobile: flex leagues, match scheduling, verified 
 
 Add **Play** to player navigation using the same selected state and layout as [Book and Profile](book-and-profile.md#navigation). In Play, use **Leagues** and **Gauntlet** tabs below the player's next action. Back keeps the previous tab and filters. Use one column on phones; on wide web, keep the schedule or bracket in the main column and the next action in the side panel.
 
-Only show the entitlements and actions the API returns. A tier lock uses the shared "See plans" pattern; a full league, closed entry window or unavailable opponent is not a tier lock. Apply the [minor privacy defaults](feed-and-ratings.md#privacy-for-ages-1317) to names, participants, fixtures and scores. An interactive fixture that would expose a minor's participation stays unavailable until a safety policy is approved.
+Only show the entitlements and actions the API returns. Use the shared tier-lock pattern, with "See plans" only when a catalog exists. A full league, closed entry window or unavailable opponent is not a tier lock. Apply the [minor privacy defaults](feed-and-ratings.md#privacy-for-ages-1317) to names, participants, fixtures and scores. An interactive fixture that would expose a minor's participation stays unavailable until a safety policy is approved.
 
 ## 1. Play
 
@@ -89,4 +89,4 @@ Title **Gauntlet**. **Challenges** shows eligible challenges and incoming invita
 
 ## Open decisions
 
-See [open decisions 10–11](README.md#open-decisions) for competition rules, score review and minor eligibility.
+See [open decisions 9–10](README.md#open-decisions) for competition rules, score review and minor eligibility.

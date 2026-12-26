@@ -97,4 +97,4 @@ Use labelled amounts and row headers; all money and dates use Inter. Use Stripe 
 
 ## Open decisions
 
-See [open decisions 13–15](README.md#open-decisions) for analysis limits, class rules and payout operations. Existing decisions 4 and 6 govern refund policy and native upgrades.
+See [open decisions 12–14](README.md#open-decisions) for analysis limits, class rules and payout operations. Existing decisions 4 and 6 govern refund policy and native upgrades.

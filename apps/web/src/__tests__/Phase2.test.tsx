@@ -419,7 +419,8 @@ it("hides cancellation when the club does not support it", async () => {
 
 it("locks ambiguous cancellation, including after the dialog is closed", async () => {
   const cancel = vi.fn(() => fail("BOOKING_PROVIDER_UNAVAILABLE", 503));
-  backend({ "/bookings/booking": () => booking, "/clubs": () => page(club), "POST /bookings/booking/cancel": cancel });
+  const read = vi.fn().mockReturnValueOnce(booking).mockReturnValue({ ...booking, status: "cancellation_pending" });
+  backend({ "/bookings/booking": read, "/clubs": () => page(club), "POST /bookings/booking/cancel": cancel });
   render(<Bookings initialId={booking.id} />);
   await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
   const dialog = within(screen.getByRole("dialog"));
@@ -431,6 +432,34 @@ it("locks ambiguous cancellation, including after the dialog is closed", async (
   await userEvent.click(dialog.getByRole("button", { name: "Close dialog" }));
   expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull();
   expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("allows the same cancellation attempt to be retried after a status read confirms the booking is active", async () => {
+  const cancelled = { ...booking, status: "cancelled" };
+  const cancel = vi.fn().mockImplementationOnce(() => { throw new TypeError("Request lost"); }).mockReturnValueOnce(cancelled);
+  const read = vi.fn().mockReturnValueOnce(booking).mockReturnValueOnce(fail("UNKNOWN", 500)).mockReturnValue(booking);
+  const fetch = backend({ "/bookings/booking": read, "/clubs": () => page(club), "POST /bookings/booking/cancel": cancel });
+  const view = render(<Bookings initialId={booking.id} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel booking" }));
+  await userEvent.click(await dialog.findByRole("button", { name: "Check cancellation status" }));
+  await dialog.findByText("We couldn’t check your booking status. Try again.");
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Cancel booking" }).disabled).toBe(true);
+  view.unmount();
+  render(<Bookings initialId={booking.id} />);
+  await screen.findByRole("heading", { name: "Confirmed" });
+  expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull();
+  await userEvent.click(await screen.findByRole("button", { name: "Check cancellation status" }));
+  await screen.findByText("This booking is still active. You can try cancelling it again.");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel booking" }));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
+  await screen.findByRole("heading", { name: "Cancelled" });
+  const keys = fetch.mock.calls.filter(([, init]) => init?.method === "POST")
+    .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
 });
 
 it.each(["create", "cancel"])("shows Retry-After for a rate-limited booking %s without leaving an ambiguity lock", async (operation) => {

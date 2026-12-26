@@ -11,6 +11,8 @@ import { BookingStatus, bookingNames, bookingStatuses } from "./BookingJourney";
 import { collect, Confirm, day, Feedback, Panel, ResourceNotice, time, useResource } from "./Phase2";
 
 const active = (booking: Booking) => new Date(booking.endsAt).getTime() > Date.now() && !["cancelled", "failed"].includes(booking.status);
+const canCancel = (booking: Booking, supported?: boolean) =>
+  supported === true && active(booking) && (booking.status === "confirmed" || booking.status === "pending");
 
 function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const accountId = useAccount()?.id ?? "";
@@ -28,22 +30,34 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
     return clubs.some((club) => club.id === clubId && club.bookingMode === "integrated" && club.capabilities.supportsCancel);
   }, clubId);
   const lockKey = `courtside:cancellation:${id}`;
+  const attemptKey = `${lockKey}:attempt`;
   const locked = useWriteLock(lockKey);
   const [checking, setChecking] = useState(false);
 
   async function cancel() {
-    if (busy || !capability.data || isWriteLocked(lockKey)) return;
-    try { setWriteLock(lockKey, true); }
+    if (busy || !booking || !canCancel(booking, capability.data) || isWriteLocked(lockKey)) return;
+    let key: string;
+    try {
+      key = sessionStorage.getItem(attemptKey) ?? crypto.randomUUID();
+      sessionStorage.setItem(attemptKey, key);
+      setWriteLock(lockKey, true);
+    }
     catch { setError("Couldn’t start cancellation. No request was submitted."); return; }
     setBusy(true);
     setError("");
+    setMessage("");
     try {
-      const response = await api.cancelBooking(id, crypto.randomUUID());
+      const response = await api.cancelBooking(id, key);
+      if (response.status === "cancelled") {
+        sessionStorage.removeItem(attemptKey);
+        setWriteLock(lockKey, false);
+      }
       setUpdated(response);
       setOpen(false);
       setMessage(response.status === "cancelled" ? "Booking cancelled." : "Cancellation is being confirmed.");
     } catch (failure) {
       if (isAmbiguous(failure)) return;
+      sessionStorage.removeItem(attemptKey);
       setWriteLock(lockKey, false);
       if (failure instanceof AuthError && failure.code === "CANCELLATION_NOT_ALLOWED") {
         setError("The booking provider doesn’t allow this cancellation.");
@@ -62,8 +76,13 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
       const next = await api.booking(id);
       setUpdated(next);
       if (next.status === "cancelled" || next.status === "failed") {
+        sessionStorage.removeItem(attemptKey);
+        setWriteLock(lockKey, false);
         setOpen(false);
         setMessage(next.status === "cancelled" ? "Booking cancelled." : "");
+      } else if (canCancel(next, capability.data)) {
+        setWriteLock(lockKey, false);
+        setMessage("This booking is still active. You can try cancelling it again.");
       }
     } catch {
       setError("We couldn’t check your booking status. Try again.");
@@ -82,16 +101,16 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
         <Text>If this is the class you tried to join by code, confirm it here to clear that attempt.</Text>
         <div className="cs-cta"><Button variant="secondary" onPress={() => reconcileAttempts(accountId, [booking], booking.id)}>This is the class I tried to join</Button></div>
       </Panel>}
-      {capability.data && active(booking) && ["confirmed", "pending"].includes(booking.status) && (!locked || open) && <div className="cs-cta"><Button variant="secondary" disabled={locked} onPress={() => { setError(""); setOpen(true); }}>Cancel booking</Button></div>}
+      {canCancel(booking, capability.data) && (!locked || open) && <div className="cs-cta"><Button variant="secondary" disabled={locked} onPress={() => { setError(""); setOpen(true); }}>Cancel booking</Button></div>}
       {!open && locked && ["confirmed", "pending", "cancellation_pending"].includes(booking.status) && <>
         <Feedback status="Cancellation is being confirmed." error={error} />
         <div className="cs-cta"><Button variant="secondary" loading={checking} onPress={checkCancellation}>Check cancellation status</Button></div>
       </>}
     </>}
-    <Feedback status={booking?.status === "cancellation_pending" && locked ? undefined : message} />
+    {!open && <Feedback status={locked ? undefined : message} />}
     {open && <Confirm title="Cancel this booking?" confirm="Cancel booking" busy={busy} locked={locked} onConfirm={cancel} onClose={() => setOpen(false)}>
       <Text>Cancellation and any refund depend on the provider’s policy.</Text>
-      <Feedback status={locked && !busy ? "Cancellation is being confirmed." : undefined} error={error} />
+      <Feedback status={locked ? (busy ? undefined : "Cancellation is being confirmed.") : message} error={error} />
       {locked && !busy && <div className="cs-row cs-cta">
         <Button variant="secondary" loading={checking} onPress={checkCancellation}>Check cancellation status</Button>
         <Button variant="ghost" disabled={checking} onPress={() => setOpen(false)}>Close dialog</Button>

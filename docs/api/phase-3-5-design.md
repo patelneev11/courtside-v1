@@ -19,6 +19,9 @@ line-calling features do not change the architecture's v1 boundaries.
 - Apply privacy filters before ranking, counting and pagination. Bind cursors
   to the actor and filters. Private reads and capability URLs use no-store;
   do not log signed URLs, class join codes, payment secrets or clip contents.
+- Rate-limit abuse-prone writes before side effects and return the shared
+  `429 RATE_LIMITED` response with `Retry-After`. Enforce text and collection
+  bounds at the API boundary; match formats may require fewer than five sets.
 
 ## Competition and activity
 

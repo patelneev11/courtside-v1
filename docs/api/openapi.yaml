@@ -690,6 +690,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'CONNECT_ONBOARDING_REQUIRED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
           description: 'BOOKING_PROVIDER_UNAVAILABLE'
@@ -1073,6 +1075,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'LEAGUE_ENROLLMENT_CONFLICT, LEAGUE_ENROLLMENT_UNAVAILABLE, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
           description: 'BOOKING_PROVIDER_UNAVAILABLE'
@@ -1210,6 +1214,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'MATCH_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /matches/{matchId}/schedule/accept:
     post:
       operationId: acceptMatchSchedule
@@ -1252,6 +1258,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'MATCH_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /matches/{matchId}/score-reports:
     post:
       operationId: reportMatchScore
@@ -1294,6 +1302,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'MATCH_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /gauntlet/runs:
     get:
       operationId: listGauntletRuns
@@ -1358,6 +1368,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'GAUNTLET_RUN_ACTIVE, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /gauntlet/runs/{gauntletRunId}:
     get:
       operationId: getGauntletRun
@@ -1425,6 +1437,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'GAUNTLET_RUN_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /sessions:
     get:
       operationId: listActivitySessions
@@ -1596,6 +1610,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /feed/posts/{postId}:
     get:
       operationId: getFeedPost
@@ -1658,6 +1674,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /feed/posts/{postId}/kudos:
     put:
       operationId: giveFeedKudos
@@ -1690,6 +1708,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
     delete:
       operationId: removeFeedKudos
       tags: [Feed]
@@ -1721,6 +1741,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /feed/posts/{postId}/comments:
     get:
       operationId: listFeedComments
@@ -1795,6 +1817,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /profiles/player/me/rating-history:
     get:
       operationId: listMyRatingHistory
@@ -2396,6 +2420,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
           description: 'BOOKING_PROVIDER_UNAVAILABLE'
@@ -2927,7 +2953,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         coachUserId: { type: string, format: uuid }
-        name: { type: string }
+        name: { type: string, maxLength: 120 }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         timezone: { $ref: '#/components/schemas/Timezone' }
@@ -3225,7 +3251,7 @@ components:
       additionalProperties: false
       required: [sets]
       properties:
-        sets: { type: array, minItems: 1, items: { $ref: '#/components/schemas/MatchSetScore' }, description: Ordered completed sets in player A and player B order. The API checks the configured match format and winner. }
+        sets: { type: array, minItems: 1, maxItems: 5, items: { $ref: '#/components/schemas/MatchSetScore' }, description: Ordered completed sets in player A and player B order. The API checks the configured match format and winner. }
     MatchSetScore:
       type: object
       additionalProperties: false
@@ -3239,7 +3265,7 @@ components:
       properties:
         reportedByUserId: { type: string, format: uuid }
         reportedAt: { type: string, format: date-time }
-        sets: { type: array, items: { $ref: '#/components/schemas/MatchSetScore' } }
+        sets: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/MatchSetScore' } }
     MatchResult:
       type: object
       required: [winnerUserId, resolution, resolvedAt, sets]
@@ -3247,7 +3273,7 @@ components:
         winnerUserId: { type: string, format: uuid }
         resolution: { type: string, enum: [dual_confirmation, authorized_review, forfeit] }
         resolvedAt: { type: string, format: date-time }
-        sets: { type: array, items: { $ref: '#/components/schemas/MatchSetScore' }, description: Verified sets for a played result or an empty array for a forfeit. }
+        sets: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/MatchSetScore' }, description: Verified sets for a played result or an empty array for a forfeit. }
     GauntletRun:
       type: object
       required: [id, status, currentMatchId, completedMatches, createdAt, updatedAt]
@@ -3294,7 +3320,7 @@ components:
       additionalProperties: false
       required: [text]
       properties:
-        text: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 2000 }
         visibility: { type: string, enum: [private, community], default: private }
     FeedPost:
       type: object
@@ -3302,7 +3328,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         authorDisplayName: { type: string, minLength: 1 }
-        text: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 2000 }
         visibility: { type: string, enum: [private, community], default: private }
         kudosCount: { type: integer, minimum: 0 }
         viewerHasKudos: { type: boolean }
@@ -3320,14 +3346,14 @@ components:
       additionalProperties: false
       required: [text]
       properties:
-        text: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 1000 }
     FeedComment:
       type: object
       required: [id, authorDisplayName, text, createdAt]
       properties:
         id: { type: string, format: uuid }
         authorDisplayName: { type: string, minLength: 1 }
-        text: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 1000 }
         createdAt: { type: string, format: date-time }
     FeedCommentPage:
       type: object
@@ -3359,7 +3385,7 @@ components:
       required: [rank, displayName, courtsideRating]
       properties:
         rank: { type: integer, minimum: 1 }
-        displayName: { type: string, minLength: 1 }
+        displayName: { type: string, minLength: 1, maxLength: 120 }
         courtsideRating: { type: number, description: Unrounded Courtside Singles Elo. Round only for display. }
     LeaderboardPage:
       type: object
@@ -3490,7 +3516,7 @@ components:
       additionalProperties: false
       required: [name, startsAt, endsAt, timezone, currency, priceCents, capacity, venue]
       properties:
-        name: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1, maxLength: 120 }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time, description: Strictly later than startsAt. }
         timezone: { $ref: '#/components/schemas/Timezone' }

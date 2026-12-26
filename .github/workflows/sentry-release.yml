@@ -10,8 +10,9 @@ on:
         type: string
         default: ""
       projects:
+        description: Comma-separated Sentry project slugs for the deployed components
         type: string
-        default: courtside-web,courtside-api,courtside-mobile
+        required: true
       skip_commits:
         type: boolean
         default: false
@@ -31,7 +32,7 @@ on:
         default: ""
       projects:
         type: string
-        default: courtside-web,courtside-api,courtside-mobile
+        required: true
       skip_commits:
         type: boolean
         default: false

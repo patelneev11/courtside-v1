@@ -140,12 +140,12 @@ test('live Sentry artifact download and selected map checks gate every ECS rollo
   }
 });
 
-test('CI runs both release suites without making the lockfile audit a blocking check', () => {
+test('CI runs both release suites and gates on the lockfile audit', () => {
   const workflow = read('../../.github/workflows/ci.yml');
   const readiness = section(workflow, 2, 'release-readiness');
   assert.match(readiness, /run: node infra\/scripts\/test-infra\.mjs/);
   assert.match(readiness, /run: node infra\/scripts\/test-staging-release\.mjs/);
-  assert.doesNotMatch(workflow, /reconcile-lockfile\.mjs --check/);
+  assert.match(readiness, /run: node infra\/release\/reconcile-lockfile\.mjs --check/);
 });
 
 test('Sentry is callable and manually dispatchable, staging-only, and defaults to dry-run', () => {
@@ -156,7 +156,10 @@ test('Sentry is callable and manually dispatchable, staging-only, and defaults t
   for (const trigger of ['workflow_dispatch', 'workflow_call']) {
     const inputs = section(section(triggers, 2, trigger), 4, 'inputs');
     assert.match(inputs, /dry_run:\n +type: boolean\n +default: true/);
-    assert.match(inputs, /default: courtside-web,courtside-api,courtside-mobile/);
+    const projects = section(inputs, 6, 'projects');
+    assert.match(projects, /type: string/);
+    assert.match(projects, /required: true/);
+    assert.doesNotMatch(projects, /default:/);
   }
   assert.equal(section(workflow, 0, 'permissions').trim(), 'actions: read\n  contents: read');
   assert.match(workflow, /environment: staging/);
@@ -224,8 +227,8 @@ test('Sentry skip-commits retains every other release operation', () => {
 
 test('Sentry validates configured projects and versions and only permits staging', () => {
   const sentry = JSON.parse(read('../sentry/config.json'));
-  assert.deepEqual(validateReleaseConfig({ version }).projects, sentry.projects.map(({ slug }) => slug));
-  assert.throws(() => validateReleaseConfig({ version, projects: '' }), /Unknown Sentry project/);
+  const projects = sentry.projects.map(({ slug }) => slug);
+  assert.deepEqual(validateReleaseConfig({ version, projects: projects.join(',') }).projects, projects);
   const unknown = releaseFlags(['--version', version, '--projects', 'unknown', '--dry-run']);
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /Unknown Sentry project/);
@@ -243,8 +246,21 @@ test('Sentry validates configured projects and versions and only permits staging
   }
 });
 
+test('Sentry rejects omitted or blank project selections before planning or making a release', () => {
+  for (const projects of [undefined, '', '  ']) {
+    assert.throws(() => validateReleaseConfig({ version, projects }), /--projects is required/);
+    for (const mode of [[], ['--dry-run']]) {
+      const selection = projects === undefined ? [] : ['--projects', projects];
+      const cli = releaseFlags(['--version', version, ...selection, ...mode]);
+      assert.equal(cli.status, 1);
+      assert.match(cli.stderr, /--projects is required/);
+      assert.equal(cli.stdout, '');
+    }
+  }
+});
+
 test('Sentry live is credential-gated and fails before mutations without selected sourcemaps', () => {
-  const missing = releaseFlags(['--version', version]);
+  const missing = releaseFlags(['--version', version, '--projects', config.projects]);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /requires: SENTRY_AUTH_TOKEN, SENTRY_ORG/);
   const env = { SENTRY_AUTH_TOKEN: 'stub-token', SENTRY_ORG: 'stub-org' };

@@ -11,13 +11,12 @@ const directoriesByPlatform = {
   'react-native': 'apps/mobile/dist',
 };
 const sourcemapDirectories = new Map(sentry.projects.map(({ slug, platform }) => [slug, directoriesByPlatform[platform]]));
-const defaultProjects = [...sourcemapDirectories.keys()].join(',');
 const containsSourcemaps = (path) => globSync('**/*.map', { cwd: path, withFileTypes: true })
   .some((entry) => entry.isFile());
 const sourcemapPath = (config, project) => join(config.sourcemapsRoot ?? '.', sourcemapDirectories.get(project));
 
 export function validateReleaseConfig({
-  environment = 'staging', version, projects = defaultProjects,
+  environment = 'staging', version, projects,
 }) {
   if (environment !== 'staging') {
     throw new Error('Only staging is supported.');
@@ -25,9 +24,12 @@ export function validateReleaseConfig({
   if (typeof version !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.+@-]{0,199}$/.test(version)) {
     throw new Error('A valid --version (such as a Git SHA) is required.');
   }
+  if (typeof projects !== 'string' || !projects.trim()) {
+    throw new Error('--projects is required. Specify a comma-separated list of Sentry project slugs.');
+  }
   const selected = [...new Set(projects.split(',').map((project) => project.trim()))];
   if (selected.some((project) => !sourcemapDirectories.has(project))) {
-    throw new Error(`Unknown Sentry project. Choose from: ${defaultProjects}.`);
+    throw new Error(`Unknown Sentry project. Choose from: ${[...sourcemapDirectories.keys()].join(',')}.`);
   }
   if (selected.some((project) => !sourcemapDirectories.get(project))) {
     throw new Error('Selected Sentry project has no configured sourcemap directory.');

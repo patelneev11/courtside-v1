@@ -1,0 +1,11 @@
+{
+  // Reads @courtside/ui from source so type checks do not need its dist. next build keeps using dist.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["./src/*"],
+      "@courtside/ui/tokens": ["../../packages/ui/src/tokens/index.ts"],
+      "@courtside/ui/web": ["../../packages/ui/src/web/index.tsx"]
+    }
+  }
+}

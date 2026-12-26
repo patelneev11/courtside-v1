@@ -1,0 +1,7 @@
+{
+  "name": "@courtside/db",
+  "private": true,
+  "scripts": {
+    "test": "bash scripts/test.sh"
+  }
+}

@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Booking, BookingPricing, CourtSlot, CreateBookingInput, PlayerTier } from "./client/generated.js";
-import type { BookingClass, BookingResponse, BookRecord, BookStore, ConfiguredClub } from "./db/book-store.js";
-import type { AccountRecord, AuthStore } from "./db/types.js";
 import type {
   ClubAdapter, ClubAvailabilityWindow, ClubBooked, ClubCancelled, ClubHeld, ClubReconciliationResult, ClubWriteOutcome,
   StripeAdapter, StripePaymentIntent, StripeWebhookEvent,
-} from "./integrations/types.js";
+} from "@courtside/integrations";
+import type { Booking, BookingPricing, CourtSlot, CreateBookingInput, PlayerTier } from "./client/generated.js";
+import type { BookingClass, BookingResponse, BookRecord, BookStore, ConfiguredClub } from "./db/book-store.js";
+import type { AccountRecord, AuthStore } from "./db/types.js";
 import { ApiError } from "./schemas/auth.js";
 
 type ClubOperation = NonNullable<BookRecord["pendingClub"]>["operation"];
@@ -61,7 +61,8 @@ export class BookingService {
     if (club.club.bookingMode === "external_link") throw new ApiError("EXTERNAL_BOOKING_REQUIRED");
     const result = await readAvailability(club.adapter, { startAt: startsAt, endAt: endsAt });
     if (result.status === "deep_link") throw new ApiError("EXTERNAL_BOOKING_REQUIRED");
-    const slots = result.slots.filter((slot) => Date.parse(slot.startAt) >= Date.parse(startsAt)
+    const now = Date.now();
+    const slots = result.slots.filter((slot) => Date.parse(slot.endAt) > now && Date.parse(slot.startAt) >= Date.parse(startsAt)
       && Date.parse(slot.startAt) < Date.parse(endsAt) && !this.store.isCourtReserved(clubId, slot.slotRef));
     this.store.rememberSlots(clubId, slots);
     return slots.map(({ slotRef, startAt, endAt, clubTimeZone, quote }) => ({
@@ -125,7 +126,7 @@ export class BookingService {
       const result = await readAvailability(club.adapter, { startAt: quote.startAt, endAt: quote.endAt });
       if (this.store.isCourtReserved(item.clubId, item.slotRef)) throw new ApiError("BOOKING_CONFLICT");
       const slot = result.status === "available" && result.slots.find((slot) => slot.slotRef === item.slotRef);
-      if (!slot) throw new ApiError("BOOKING_UNAVAILABLE");
+      if (!slot || !(Date.parse(slot.endAt) > Date.now())) throw new ApiError("BOOKING_UNAVAILABLE");
       resource = {
         startsAt: slot.startAt, endsAt: slot.endAt, timezone: slot.clubTimeZone,
         currency: slot.quote.currency, priceCents: slot.quote.amountMinor,
@@ -228,6 +229,11 @@ export class BookingService {
     const { booking } = record;
     const { item } = booking;
     if (adapter?.capabilities.holds && item.kind === "court") {
+      if (Date.parse(booking.endsAt) <= Date.now()) {
+        booking.paymentState = "not_required";
+        await this.fail(record, "provider_rejected", adapter);
+        return;
+      }
       const held = await this.clubWrite(record, adapter, "hold", item.slotRef);
       if (held.status === "ambiguous") return;
       if (held.status !== "held") {
@@ -263,7 +269,9 @@ export class BookingService {
     }
 
     if (adapter && item.kind === "court") {
-      const booked = await this.clubWrite(record, adapter, "book", record.holdRef ?? item.slotRef);
+      const booked: ClubReconciliationResult = Date.parse(booking.endsAt) > Date.now()
+        ? await this.clubWrite(record, adapter, "book", record.holdRef ?? item.slotRef)
+        : { status: "unavailable" };
       if (booked.status === "ambiguous") return;
       if (booked.status !== "booked") {
         if (!payment) booking.paymentState = "not_required";
@@ -404,7 +412,7 @@ export class BookingService {
     });
   }
 
-  async receive(rawBody: Uint8Array, signature: string, secret: string) {
+  async receive(rawBody: Uint8Array, signature: string, secret: string, expectedAccount?: string) {
     let result: Awaited<ReturnType<StripeAdapter["verifyAndParseWebhookEvent"]>>;
     try {
       result = await withinTimeout(() => this.stripe.verifyAndParseWebhookEvent(rawBody, signature, secret));
@@ -415,36 +423,34 @@ export class BookingService {
         default: throw new ApiError("WEBHOOK_UNAVAILABLE");
       }
     }
-    if (result.status === "accepted" && result.event.livemode !== false) throw new ApiError("VALIDATION_ERROR");
-    const eventId = result.status === "accepted" ? result.event.id : result.eventId;
-    if (!this.store.startEvent(eventId)) return;
-    if (result.status === "ignored") {
-      this.store.finishEvent(eventId);
-      return;
-    }
+    if (result.status === "ignored") return;
     const { event } = result;
+    const account = "account" in event ? event.account : undefined;
+    if (event.livemode !== false || account !== expectedAccount) throw new ApiError("VALIDATION_ERROR");
+    const identity = { id: event.id, livemode: event.livemode, account: expectedAccount };
+    if (!this.store.startEvent(identity)) return;
     const object = event.data.object;
     const paymentId = event.type === "charge.refunded" ? object.payment_intent : object.id;
     const record = typeof paymentId === "string" ? this.store.getByPayment(paymentId) : undefined;
     if (!record) {
       if (typeof paymentId === "string" && this.store.hasUnlinkedPaymentInFlight()) {
-        this.store.retryEvent(eventId);
+        this.store.retryEvent(identity);
         throw new ApiError("WEBHOOK_UNAVAILABLE");
       }
-      this.store.finishEvent(eventId);
+      this.store.finishEvent(identity);
       return;
     }
     const bookingId = record.booking.id;
     if (!this.store.lockBooking(bookingId)) {
-      this.store.retryEvent(eventId);
+      this.store.retryEvent(identity);
       throw new ApiError("WEBHOOK_UNAVAILABLE");
     }
     try {
       await this.reconcilePayment(record, event);
       record.booking.updatedAt = new Date().toISOString();
-      this.store.finishEvent(eventId, record);
+      this.store.finishEvent(identity, record);
     } catch (error) {
-      this.store.retryEvent(eventId);
+      this.store.retryEvent(identity);
       throw error;
     } finally {
       this.store.unlockBooking(bookingId);
@@ -483,7 +489,7 @@ export class BookingService {
     } else if (type === "payment_intent.payment_failed" && booking.status === "pending" && booking.paymentState !== "succeeded") {
       const error = object.last_payment_error;
       const reason = failedPaymentReason(error && typeof error === "object" && "code" in error ? error.code : undefined);
-      if (object.status === "requires_payment_method" && booking.paymentAction && record.resourceConfirmed) {
+      if (object.status === "requires_payment_method" && reason !== "card_expired" && booking.paymentAction && record.resourceConfirmed) {
         Object.assign(booking, { paymentState: "requires_action", failureReason: reason ?? "payment_declined", retryable: true });
         return;
       }

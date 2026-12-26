@@ -1,6 +1,5 @@
+import type { ClubAdapter, ClubSlot } from "@courtside/integrations";
 import type { Booking, ClassSession, Club } from "../client/generated.js";
-import { httpsBookingUrl } from "../integrations/sandbox.js";
-import type { ClubAdapter, ClubSlot } from "../integrations/types.js";
 import { ApiError } from "../schemas/auth.js";
 
 type ErrorCode = ApiError["code"];
@@ -9,6 +8,7 @@ export type ClubSeed = Pick<Club, "id" | "name" | "city" | "state" | "timezone">
   adapter: ClubAdapter;
   externalBookingUrl?: string;
   courtNames?: Readonly<Record<string, string>>;
+  courtIds?: Readonly<Record<string, string>>;
   prioritySlotRefs?: readonly string[];
 };
 export type BookingClass = ClassSession & {
@@ -22,6 +22,7 @@ export type ConfiguredClub = {
   club: Club;
   adapter: ClubAdapter;
   courtNames: Readonly<Record<string, string>>;
+  courtIds: Readonly<Record<string, string>>;
   prioritySlotRefs: readonly string[];
 };
 export type BookRecord = {
@@ -38,6 +39,15 @@ export type BookingResponse = { status: 200 | 201; body: Booking };
 export type OutboxEntry = { bookingId: string; channel: "push" | "email" };
 type Replay = { response: BookingResponse } | { error: ErrorCode };
 type RequestEntry = { fingerprint: string; replay?: Replay };
+export type StripeEventIdentity = { livemode: boolean; account?: string; id: string };
+
+function eventKey({ livemode, account, id }: StripeEventIdentity) {
+  return JSON.stringify([livemode, account ?? null, id]);
+}
+
+function overlaps(a: { startsAt: string; endsAt: string }, b: { startsAt: string; endsAt: string }) {
+  return Date.parse(a.startsAt) < Date.parse(b.endsAt) && Date.parse(b.startsAt) < Date.parse(a.endsAt);
+}
 
 export interface BookStore {
   listClubs(): ConfiguredClub[];
@@ -59,9 +69,9 @@ export interface BookStore {
   forgetRequest(scope: string): void;
   lockBooking(id: string): boolean;
   unlockBooking(id: string): void;
-  startEvent(id: string): boolean;
-  finishEvent(id: string, record?: BookRecord): void;
-  retryEvent(id: string): void;
+  startEvent(event: StripeEventIdentity): boolean;
+  finishEvent(event: StripeEventIdentity, record?: BookRecord): void;
+  retryEvent(event: StripeEventIdentity): void;
 }
 
 export class MemoryBookStore implements BookStore {
@@ -77,18 +87,19 @@ export class MemoryBookStore implements BookStore {
   constructor({ clubs = [], classes = [] }: { clubs?: ClubSeed[]; classes?: BookingClass[] } = {}) {
     for (const seed of clubs) {
       if (!seed.approved) continue;
-      const { id, name, city, state, timezone, adapter, courtNames = {}, prioritySlotRefs = [] } = seed;
+      const { id, name, city, state, timezone, adapter, courtNames = {}, courtIds = {}, prioritySlotRefs = [] } = seed;
       if (adapter.clubId !== id) throw new Error("Club adapter does not match inventory");
       const { holds, cancellations, webhooks, bookable } = adapter.capabilities;
-      const externalBookingUrl = seed.externalBookingUrl ? httpsBookingUrl(seed.externalBookingUrl) : null;
+      const externalBookingUrl = seed.externalBookingUrl ? URL.parse(seed.externalBookingUrl) : null;
+      if (seed.externalBookingUrl && externalBookingUrl?.protocol !== "https:") throw new Error("HTTPS booking URL required");
       if (!bookable && !externalBookingUrl) throw new Error("External club requires a booking URL");
       this.clubs.set(id, {
         club: {
           id, name, city, state, timezone, bookingMode: bookable ? "integrated" : "external_link",
           capabilities: { supportsHold: holds, supportsCancel: cancellations, supportsWebhooks: webhooks },
-          externalBookingUrl,
+          externalBookingUrl: externalBookingUrl?.href ?? null,
         },
-        adapter, courtNames, prioritySlotRefs,
+        adapter, courtNames, courtIds, prioritySlotRefs,
       });
     }
     for (const item of classes) this.classes.set(item.id, structuredClone(item));
@@ -133,17 +144,26 @@ export class MemoryBookStore implements BookStore {
   }
 
   reserve(record: BookRecord, capacity?: number) {
-    const { item, startsAt, endsAt } = record.booking;
+    const { item } = record.booking;
+    const coach = (entry: Booking["item"]) => entry.kind === "lesson" ? entry.coachUserId
+      : entry.kind === "class" ? this.classes.get(entry.classId)?.coachUserId : undefined;
+    const coachId = coach(item);
     let enrollmentCount = 0;
     for (const existing of this.bookings.values()) {
       if (!existing.inventoryBlocked) continue;
       const reserved = existing.booking.item;
-      if (item.kind === "court" && reserved.kind === "court"
-        && item.clubId === reserved.clubId && item.slotRef === reserved.slotRef) throw new ApiError("BOOKING_CONFLICT");
-      if (item.kind === "lesson" && reserved.kind === "lesson" && item.coachUserId === reserved.coachUserId
-        && Date.parse(startsAt) < Date.parse(existing.booking.endsAt)
-        && Date.parse(existing.booking.startsAt) < Date.parse(endsAt)) throw new ApiError("BOOKING_CONFLICT");
-      if (item.kind !== "class" || reserved.kind !== "class" || item.classId !== reserved.classId) continue;
+      if (item.kind === "court" && reserved.kind === "court" && item.clubId === reserved.clubId) {
+        const ids = this.clubs.get(item.clubId)?.courtIds;
+        if (item.slotRef === reserved.slotRef || (ids && Object.hasOwn(ids, item.slotRef)
+          && Object.hasOwn(ids, reserved.slotRef) && ids[item.slotRef] === ids[reserved.slotRef]
+          && overlaps(record.booking, existing.booking))) throw new ApiError("BOOKING_CONFLICT");
+      }
+      if (item.kind !== "class" || reserved.kind !== "class" || item.classId !== reserved.classId) {
+        if (coachId && coachId === coach(reserved) && overlaps(record.booking, existing.booking)) {
+          throw new ApiError("BOOKING_CONFLICT");
+        }
+        continue;
+      }
       if (existing.ownerId === record.ownerId) {
         if (existing.booking.status === "failed") throw new ApiError("BOOKING_CONFLICT");
         return { record: structuredClone(existing), created: false };
@@ -194,7 +214,8 @@ export class MemoryBookStore implements BookStore {
 
   unlockBooking(id: string) { this.busyBookings.delete(id); }
 
-  startEvent(id: string) {
+  startEvent(event: StripeEventIdentity) {
+    const id = eventKey(event);
     const state = this.events.get(id);
     if (state === "accepted") return false;
     if (state === "processing") throw new ApiError("WEBHOOK_UNAVAILABLE");
@@ -202,10 +223,10 @@ export class MemoryBookStore implements BookStore {
     return true;
   }
 
-  finishEvent(id: string, record?: BookRecord) {
+  finishEvent(event: StripeEventIdentity, record?: BookRecord) {
     if (record) this.save(record);
-    this.events.set(id, "accepted");
+    this.events.set(eventKey(event), "accepted");
   }
 
-  retryEvent(id: string) { this.events.delete(id); }
+  retryEvent(event: StripeEventIdentity) { this.events.delete(eventKey(event)); }
 }

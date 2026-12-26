@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
+import type { StripeAdapter } from "@courtside/integrations";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./auth/password.js";
 import { createAuthRateLimiter, type AuthRateLimitOptions } from "./auth/rate-limit.js";
 import {
@@ -11,7 +12,6 @@ import { BookingService } from "./booking.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import type { BookStore } from "./db/book-store.js";
 import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
-import type { StripeAdapter } from "./integrations/types.js";
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
 import { bookingInput, entityId, idempotencyKey, joinClassInput } from "./schemas/book.js";
@@ -26,7 +26,10 @@ type ApiOptions = {
   authSecret: string;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
-  booking?: { store: BookStore; stripe: StripeAdapter; webhookSecret: string; joinRateLimit?: AuthRateLimitOptions };
+  booking?: {
+    store: BookStore; stripe: StripeAdapter; webhookSecret: string; webhookAccount?: string;
+    joinRateLimit?: AuthRateLimitOptions;
+  };
 };
 
 function json(response: ServerResponse, status: number, body: unknown) {
@@ -254,7 +257,7 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
           if (!booking.webhookSecret) throw new ApiError("WEBHOOK_UNAVAILABLE");
           const signature = request.headers["stripe-signature"];
           if (typeof signature !== "string" || !signature) throw new ApiError("INVALID_WEBHOOK_SIGNATURE");
-          await bookingService.receive(await readBody(request, 256 * 1024), signature, booking.webhookSecret);
+          await bookingService.receive(await readBody(request, 256 * 1024), signature, booking.webhookSecret, booking.webhookAccount);
           response.writeHead(204).end();
           return;
         }

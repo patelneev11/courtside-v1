@@ -1,6 +1,7 @@
 # Courtside standalone API
 
-Run on Node.js 24. Install dependencies with the repository workspace tooling.
+Run on Node.js 24. Install dependencies from the workspace root and run
+`npm run build -w @courtside/integrations` there before running the API checks.
 In `services/api`:
 
 ```sh
@@ -15,16 +16,15 @@ npm start
 The in-memory tests use a loopback HTTP server and need no database. To also run
 the PostgreSQL tests, apply PR #4's core migration to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
-credentials. Set `TEST_SERVICE_DATABASE_URL` to a third login to verify rating
-seeding against the restricted service role. Runtime configuration:
+credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
+`courtside_service`. Runtime configuration:
 
 - `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
   Neither login should own the schema or inherit `courtside_service`.
-- `SERVICE_DATABASE_URL` (optional): a separate login inheriting only
-  `courtside_service`. When omitted, new player profiles retain the database
-  default rating. With PR #4's grants, a configured service login seeds the
-  rating immediately after the profile insert commits, in a separate write.
+- `SERVICE_DATABASE_URL`: a separate login inheriting only
+  `courtside_service`. With PR #4's grants, it seeds the rating immediately
+  after the profile insert commits, in a separate write.
   If the seed write fails, the default-rated profile still exists.
 - `AUTH_URL`: public API origin (HTTPS outside local development).
 - `AUTH_SECRET`: high-entropy secret for signing login CSRF cookies. Use the
@@ -38,9 +38,11 @@ The generated client takes a base URL ending in `/api/v1` and has no server impo
 Start a local booking sandbox with `BOOKING_SANDBOX=true`, `AUTH_URL`,
 `AUTH_SECRET` and a fixture `STRIPE_WEBHOOK_SECRET`. The process listens only on
 loopback, uses fake club and Stripe adapters, and does not connect to Postgres
-or contact providers. It starts with one court slot for the following day;
-sign up a sandbox player, then use the club availability endpoint for its slot
-reference. Restarting clears all sandbox state.
+or contact providers. It starts with an external-link club and two paid slots
+for the following day. Paid bookings stay pending until a signed test payment
+webhook resolves them. In sandbox, set `STRIPE_WEBHOOK_ACCOUNT` to bind handled
+events to that account; omitting it accepts only platform events. Restarting
+clears all sandbox state.
 
 Booking routes are disabled in Postgres mode until the follow-up migration can
 persist bookings, idempotency keys, Stripe events and the confirmation outbox

@@ -1,12 +1,13 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
+import { createDeepLinkClubAdapter, createFakeClubAdapter, createStripeTestStub, type StripeAdapter } from "@courtside/integrations";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApiServer } from "../../src/app.js";
 import { sessionCookieName } from "../../src/auth/session.js";
+import { BookingService } from "../../src/booking.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
 import { MemoryBookStore } from "../../src/db/book-store.js";
-import { createSandboxClub, createSandboxStripe } from "../../src/integrations/sandbox.js";
 import { coachProfileInput, playerProfileInput } from "../../src/schemas/profile.js";
 
 const origin = "https://api.example.test";
@@ -17,6 +18,7 @@ const classId = randomUUID();
 const hiddenId = randomUUID();
 const startsAt = "2031-01-01T10:00:00Z";
 const endsAt = "2031-01-01T11:00:00Z";
+const nextEndsAt = "2031-01-01T12:00:00Z";
 const window = `?startsAt=${startsAt}&endsAt=${endsAt}`;
 const court = { kind: "court", clubId, slotRef: "c1" } as const;
 const classInput = { kind: "class", classId } as const;
@@ -24,33 +26,38 @@ let server: Server;
 let base: string;
 let auth: MemoryAuthStore;
 let bookings: MemoryBookStore;
-let club: ReturnType<typeof createSandboxClub>;
-let stripe: ReturnType<typeof createSandboxStripe>;
+let club: ReturnType<typeof createFakeClubAdapter>;
+let stripe: StripeAdapter;
 let coachId: string;
 
 beforeEach(async () => {
   auth = new MemoryAuthStore();
   coachId = (await fixture({ role: "coach" })).id;
   const clubInfo = { name: "Pilot Club", city: "Austin", state: "TX", timezone: "America/Chicago" };
-  club = createSandboxClub(clubId, [0, 1, 2, 3].map((index) => ({
-    slotRef: `c${index + 1}`, startAt: startsAt, endAt: endsAt, clubTimeZone: clubInfo.timezone,
+  club = createFakeClubAdapter({ clubId, slots: [0, 1, 2, 3, 4].map((index) => ({
+    slotRef: `c${index + 1}`, startAt: index === 4 ? "2031-01-01T09:30:00Z" : startsAt,
+    endAt: endsAt, clubTimeZone: clubInfo.timezone,
     quote: { currency: "USD", amountMinor: 5000 },
-  })));
-  stripe = createSandboxStripe();
+  })) });
+  stripe = createStripeTestStub("sk_test_courtside_fixture");
+  const authorize = stripe.createBookingPaymentIntent;
+  stripe.createBookingPaymentIntent = (input, key) => authorize({ ...input, paymentMethodId: "pm_fixture" }, key);
   const classInfo = {
     coachUserId: coachId, name: "Clinic", startsAt, endsAt, timezone: clubInfo.timezone, currency: "USD",
     priceCents: 2000, capacity: 1, allowsMinors: false,
   };
   bookings = new MemoryBookStore({
     clubs: [
-      { ...clubInfo, id: clubId, approved: true, adapter: club, courtNames: { c1: "Court 1" }, prioritySlotRefs: ["c4"] },
+      { ...clubInfo, id: clubId, approved: true, adapter: club,
+        courtNames: { c1: "Court 1", c5: "Court 1" }, courtIds: { c1: "court-1", c5: "court-1" },
+        prioritySlotRefs: ["c4"] },
       { ...clubInfo, id: externalId, approved: true, externalBookingUrl: "https://club.example.test/book",
-        adapter: createSandboxClub(externalId, [], "https://club.example.test/book") },
+        adapter: createDeepLinkClubAdapter({ clubId: externalId, deepLinkUrl: "https://club.example.test/book" }) },
       { ...clubInfo, name: "Unapproved", id: randomUUID(), approved: false, adapter: club },
     ],
     classes: [
       { ...classInfo, id: classId, discoverable: true, code: "PUBLIC", allowsMinors: true },
-      { ...classInfo, id: hiddenId, discoverable: false, code: "INVITE" },
+      { ...classInfo, id: hiddenId, discoverable: false, code: "INVITE", startsAt: endsAt, endsAt: nextEndsAt },
     ],
   });
   server = createApiServer({
@@ -153,17 +160,27 @@ it("hides expired court slots and rejects booking a previously advertised slot w
   }
 });
 
-it("rejects new holds and bookings after a court slot ends, including conversion of an existing hold", async () => {
+it("does not convert an existing hold or capture payment if the slot expires during authorization", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
-    vi.setSystemTime(Date.parse(startsAt) - 1_000);
-    const hold = await club.hold("c1", "hold-before-expiry");
-    if (hold.status !== "held") throw new Error("Expected live slot to be held");
-
-    vi.setSystemTime(endsAt);
-    expect.soft(await club.hold("c2", "hold-after-expiry")).toEqual({ status: "unavailable" });
-    expect.soft(await club.book("c3", "book-after-expiry")).toEqual({ status: "unavailable" });
-    expect(await club.book(hold.holdRef, "convert-after-expiry")).toEqual({ status: "unavailable" });
+    vi.setSystemTime(Date.parse(endsAt) - 1_000);
+    const player = await fixture();
+    await availability(player);
+    const hold = vi.spyOn(club, "hold");
+    const book = vi.spyOn(club, "book");
+    const capture = vi.spyOn(stripe, "capturePaymentIntent");
+    const authorize = stripe.createBookingPaymentIntent;
+    vi.spyOn(stripe, "createBookingPaymentIntent").mockImplementation(async (...args) => {
+      const intent = await authorize(...args);
+      vi.setSystemTime(endsAt);
+      return intent;
+    });
+    expect(await (await create(player)).json()).toMatchObject({
+      status: "failed", paymentState: "canceled", failureReason: "provider_rejected",
+    });
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(book).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }
@@ -269,6 +286,49 @@ it("requires screened adults and an eligible published coach for lessons and blo
   ] });
   expect(await (await create(adult, lesson)).json()).toMatchObject({ status: "confirmed", item: lesson });
   await error(await create(adult, lesson), 409, "BOOKING_CONFLICT");
+});
+
+it("rejects overlapping court reservations under different provider slot references", async () => {
+  const player = await fixture();
+  const other = await fixture();
+  await request(`/clubs/${clubId}/availability?startsAt=2031-01-01T09:30:00Z&endsAt=${endsAt}`, player);
+  expect((await create(player)).status).toBe(201);
+  await error(await create(other, { ...court, slotRef: "c5" }), 409, "BOOKING_CONFLICT");
+  expect((await create(other, { ...court, slotRef: "c2" })).status).toBe(201);
+});
+
+it.each(["lesson", "class"])("rejects a coach schedule overlap when a %s was booked first", async (first) => {
+  const player = await fixture();
+  const other = await fixture();
+  await auth.putCoachProfile(coachId, coachProfileInput.parse({ isPublic: true }));
+  const opening = { slotRef: "lesson-1", startsAt, endsAt: "2031-01-01T10:30:00Z" };
+  auth.setCoachAvailability(coachId, { timezone: "UTC", items: [
+    { ...opening, durationMinutes: 30, priceCents: 4000, currency: "USD", bookable: true },
+  ] });
+  const lesson = { kind: "lesson", coachUserId: coachId, ...opening };
+  const [initial, overlapping] = first === "lesson" ? [lesson, classInput] : [classInput, lesson];
+  expect((await create(player, initial)).status).toBe(201);
+  await error(await create(other, overlapping), 409, "BOOKING_CONFLICT");
+});
+
+it("binds verified webhook events to the configured Stripe account and deduplicates within that account", async () => {
+  const event = { id: "evt_shared", type: "payment_intent.succeeded", livemode: false as const, data: { object: {} } };
+  const verify = vi.spyOn(stripe, "verifyAndParseWebhookEvent").mockResolvedValue({
+    status: "accepted", event,
+  });
+  const finish = vi.spyOn(bookings, "finishEvent");
+  const service = new BookingService(bookings, auth, stripe);
+  const receive = (account?: string) => service.receive(Buffer.alloc(0), "verified", webhookSecret, account);
+  await receive();
+  await receive();
+  expect(finish).toHaveBeenCalledTimes(1);
+  const connectedEvent = { ...event, account: "acct_one" };
+  verify.mockResolvedValue({ status: "accepted", event: connectedEvent });
+  await expect(receive("acct_other")).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  await expect(receive()).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  await receive("acct_one");
+  await receive("acct_one");
+  expect(finish).toHaveBeenCalledTimes(2);
 });
 
 it("protects invite-only classes, shares capacity across class entry points, and rate-limits code guesses", async () => {

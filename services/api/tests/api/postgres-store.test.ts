@@ -9,11 +9,21 @@ import { EmailAlreadyExists } from "../../src/db/types.js";
 
 const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL } = process.env;
 
-describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuthStore with the PR #4 schema", () => {
+it("rejects starting a Postgres store without the service pool", async () => {
+  const auth = new Pool();
+  const app = new Pool();
+  try {
+    expect(() => Reflect.construct(PostgresAuthStore, [auth, app])).toThrow("SERVICE_DATABASE_URL");
+  } finally {
+    await Promise.all([auth.end(), app.end()]);
+  }
+});
+
+describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVICE_DATABASE_URL)("PostgresAuthStore with the PR #4 schema", () => {
   const auth = new Pool({ connectionString: TEST_AUTH_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL, connectionTimeoutMillis: 2000 });
-  const service = TEST_SERVICE_DATABASE_URL && new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2000 });
-  const store = new PostgresAuthStore(auth, app, service || undefined);
+  const service = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2000 });
+  const store = new PostgresAuthStore(auth, app, service);
   const suffix = randomUUID();
   const email = `player-${suffix}@example.test`;
   const otherEmail = `Other-${suffix}@Example.test`;
@@ -24,7 +34,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
     try {
       await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [[email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail]]);
     } finally {
-      await Promise.all([auth.end(), app.end(), service && service.end()]);
+      await Promise.all([auth.end(), app.end(), service.end()]);
     }
   });
 
@@ -153,7 +163,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
         provisionalSkillBand: "4.5", homeZip: "12345", selfReportedUtr: 11.11, selfReportedNtrp: 4.1,
       });
       expect(created.status).toBe(201);
-      const rating = service ? 1600 : 1500;
+      const rating = 1600;
       expect(await created.json()).toMatchObject({
         userId: player.id, courtsideRating: rating, homeZip: "12345", selfReportedUtr: 11.11, selfReportedNtrp: 4.1,
       });
@@ -167,9 +177,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
         await viewer.query("ROLLBACK");
         viewer.release();
       }
-      if (service) {
-        await service.query("UPDATE app.player_profiles SET subscription_tier = 'masters' WHERE user_id = $1", [player.id]);
-      }
+      await service.query("UPDATE app.player_profiles SET subscription_tier = 'masters' WHERE user_id = $1", [player.id]);
       expect((await request(playerPath, player.authorization, "PUT", {})).status).toBe(200);
       expect(await (await request(playerPath, player.authorization)).json()).toMatchObject({ courtsideRating: rating, homeZip: null });
       const coachPath = "/profiles/coach/me";

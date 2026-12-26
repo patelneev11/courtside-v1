@@ -34,7 +34,9 @@ function serializeProfile<T extends { createdAt: Date; updatedAt: Date }>(row: T
 export class PostgresAuthStore implements AuthStore {
   readonly requiresAgeScreening = false;
 
-  constructor(private readonly authPool: Pool, private readonly appPool: Pool, private readonly servicePool?: Pool) {}
+  constructor(private readonly authPool: Pool, private readonly appPool: Pool, private readonly servicePool: Pool) {
+    if (!servicePool) throw new Error("A PostgreSQL service pool (SERVICE_DATABASE_URL) is required.");
+  }
 
   private async transaction<T>(run: (client: PoolClient) => Promise<T>, pool = this.authPool): Promise<T> {
     const client = await pool.connect();
@@ -51,7 +53,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async healthCheck() {
-    await Promise.all([this.authPool.query("SELECT 1"), this.appPool.query("SELECT 1"), this.servicePool?.query("SELECT 1")]);
+    await Promise.all([this.authPool.query("SELECT 1"), this.appPool.query("SELECT 1"), this.servicePool.query("SELECT 1")]);
   }
 
   async register(input: Registration) {
@@ -203,7 +205,7 @@ export class PostgresAuthStore implements AuthStore {
       );
       return { profile: serializeProfile(updated), created: false };
     });
-    if (result?.created && this.servicePool) {
+    if (result?.created) {
       const { rowCount } = await this.servicePool.query(
         "UPDATE app.player_profiles SET courtside_rating = $2 WHERE user_id = $1", [userId, initialRating(input.provisionalSkillBand)],
       );

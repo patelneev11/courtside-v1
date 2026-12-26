@@ -53,6 +53,8 @@ DROP FUNCTION app_private.require_on_insert();
 DROP FUNCTION app_private.one_pairing_per_week();
 DROP FUNCTION app.purge_clip(uuid);
 DROP FUNCTION app.purge_ai_coach_job(uuid);
+DROP FUNCTION app.delete_clip(uuid);
+DROP FUNCTION app.delete_ai_coach_job(uuid);
 DROP FUNCTION app_private.is_clip_usable(uuid);
 DROP FUNCTION app_private.is_job_feedback_visible(uuid);
 DROP FUNCTION app_private.enforce_adult_consent();

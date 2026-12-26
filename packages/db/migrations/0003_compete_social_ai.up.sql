@@ -641,6 +641,7 @@ CREATE INDEX clips_expiry_idx ON app.clips (expires_at) WHERE status <> 'deleted
 CREATE INDEX clips_purge_idx ON app.clips (deleted_at) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
 CREATE INDEX ai_coach_jobs_purge_idx ON app.ai_coach_jobs (deleted_at)
   WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
+CREATE UNIQUE INDEX ai_coach_jobs_clip_once_idx ON app.ai_coach_jobs (clip_id) WHERE kind = 'clip_analysis';
 CREATE INDEX ai_coach_jobs_user_time_idx ON app.ai_coach_jobs (user_id, admitted_at DESC);
 CREATE INDEX ai_coach_jobs_outbox_idx ON app.ai_coach_jobs (admitted_at) WHERE published_at IS NULL;
 CREATE INDEX ai_coach_jobs_open_idx ON app.ai_coach_jobs (status, deadline_at)
@@ -803,11 +804,39 @@ END;
 $$;
 
 CREATE FUNCTION app_private.stamp_proposal_resolution() RETURNS trigger
-LANGUAGE plpgsql SET search_path = ''
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 BEGIN
+  IF NEW.status = 'accepted' THEN
+    UPDATE app.matches SET status = 'scheduled', scheduled_starts_at = NEW.starts_at,
+      scheduled_ends_at = NEW.ends_at, court_booking_id = NEW.booking_id
+    WHERE id = NEW.match_id AND status IN ('unscheduled', 'scheduled');
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Match cannot be scheduled in its current state' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
   NEW.resolved_at := now();
   RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION app.delete_clip(wanted uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  UPDATE app.clips SET status = 'deleted'
+    WHERE id = wanted AND user_id = app.current_user_id() AND status <> 'deleted';
+  RETURN FOUND;
+END;
+$$;
+
+CREATE FUNCTION app.delete_ai_coach_job(wanted uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  UPDATE app.ai_coach_jobs SET deleted_at = now()
+    WHERE id = wanted AND user_id = app.current_user_id() AND deleted_at IS NULL;
+  RETURN FOUND;
 END;
 $$;
 
@@ -956,6 +985,8 @@ END;
 $$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app_private FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.delete_clip(uuid), app.delete_ai_coach_job(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delete_clip(uuid), app.delete_ai_coach_job(uuid) TO courtside_app;
 REVOKE ALL ON FUNCTION app.purge_ai_coach_job(uuid), app.purge_clip(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.purge_ai_coach_job(uuid), app.purge_clip(uuid) TO courtside_service;
 GRANT EXECUTE ON FUNCTION app_private.is_match_participant(uuid) TO courtside_app;
@@ -1026,12 +1057,15 @@ CREATE TRIGGER ai_coach_jobs_deletion BEFORE UPDATE OF deleted_at ON app.ai_coac
 CREATE TRIGGER match_schedule_proposals_replace BEFORE INSERT ON app.match_schedule_proposals
   FOR EACH ROW EXECUTE FUNCTION app_private.replace_schedule_proposal();
 CREATE TRIGGER match_schedule_proposals_resolve BEFORE UPDATE OF status ON app.match_schedule_proposals
-  FOR EACH ROW EXECUTE FUNCTION app_private.stamp_proposal_resolution();
+  FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
+  EXECUTE FUNCTION app_private.stamp_proposal_resolution();
 
 -- Owner-only policies for the SECURITY DEFINER functions above (RLS is forced).
 CREATE POLICY enrollments_owner ON app.enrollments FOR SELECT TO CURRENT_USER USING (true);
 CREATE POLICY weekly_pairings_owner ON app.weekly_pairings FOR SELECT TO CURRENT_USER USING (true);
 CREATE POLICY matches_owner ON app.matches FOR SELECT TO CURRENT_USER USING (true);
+CREATE POLICY matches_schedule_owner ON app.matches FOR UPDATE TO CURRENT_USER
+  USING (true) WITH CHECK (true);
 CREATE POLICY match_schedule_proposals_owner ON app.match_schedule_proposals FOR ALL TO CURRENT_USER
   USING (true) WITH CHECK (true);
 CREATE POLICY clips_owner ON app.clips FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
@@ -1095,12 +1129,12 @@ GRANT SELECT (id, author_id, kind, body, visibility, club_id, session_log_id, ma
   updated_at) ON app.feed_posts TO courtside_app;
 GRANT SELECT (id, post_id, author_id, body, created_at, updated_at) ON app.feed_comments TO courtside_app;
 GRANT SELECT (id, user_id, content_type, size_bytes, duration_ms, status, expires_at, created_at,
-  updated_at, deleted_at, purged_at), UPDATE (status) ON app.clips TO courtside_app;
+  updated_at) ON app.clips TO courtside_app;
 GRANT SELECT (id, user_id, kind, clip_id, status, admitted_at, deadline_at, finished_at, failure_code,
-  created_at, updated_at, deleted_at, purged_at), UPDATE (deleted_at) ON app.ai_coach_jobs TO courtside_app;
+  created_at, updated_at) ON app.ai_coach_jobs TO courtside_app;
 
 GRANT INSERT (division_id, player_id, partner_id), UPDATE (status) ON app.enrollments TO courtside_app;
-GRANT INSERT (match_id, reported_by, sets, winner_id), UPDATE (status, responded_by, responded_at)
+GRANT INSERT (match_id, reported_by, sets, winner_id)
   ON app.match_score_confirmations TO courtside_app;
 GRANT INSERT (author_id, kind, city, state, level_min, level_max, starts_at, ends_at, note),
   UPDATE (kind, city, state, level_min, level_max, starts_at, ends_at, note, status)
@@ -1205,19 +1239,6 @@ CREATE POLICY match_scores_report ON app.match_score_confirmations FOR INSERT TO
         AND match_score_confirmations.winner_id IN (m.player_a_id, m.player_b_id)
     )
   );
-CREATE POLICY match_scores_respond ON app.match_score_confirmations FOR UPDATE TO courtside_app
-  USING (
-    status = 'pending' AND confirm_by > now() AND EXISTS (
-      SELECT FROM app.matches m WHERE m.id = match_score_confirmations.match_id AND (
-        (match_score_confirmations.reported_by IN (m.player_a_id, m.partner_a_id)
-          AND app.current_user_id() IN (m.player_b_id, m.partner_b_id))
-        OR (match_score_confirmations.reported_by IN (m.player_b_id, m.partner_b_id)
-          AND app.current_user_id() IN (m.player_a_id, m.partner_a_id))
-      )
-    )
-  )
-  WITH CHECK (status IN ('confirmed', 'disputed') AND responded_by = app.current_user_id());
-
 CREATE POLICY standings_read_division ON app.standings FOR SELECT TO courtside_app
   USING (NOT app_private.is_blocked(player_id) AND EXISTS (
     SELECT FROM app.enrollments e WHERE e.division_id = standings.division_id AND e.status = 'confirmed'
@@ -1506,16 +1527,11 @@ CREATE POLICY connected_apps_delete_own ON app.connected_apps FOR DELETE TO cour
   USING (user_id = app.current_user_id());
 
 CREATE POLICY clips_read_own ON app.clips FOR SELECT TO courtside_app
-  USING (user_id = app.current_user_id());
--- Deletion is a status change so job cost and quota records survive.
-CREATE POLICY clips_delete_own ON app.clips FOR UPDATE TO courtside_app
-  USING (user_id = app.current_user_id() AND status <> 'deleted')
-  WITH CHECK (user_id = app.current_user_id() AND status = 'deleted');
+  USING (user_id = app.current_user_id() AND status <> 'deleted');
 CREATE POLICY ai_coach_jobs_read_own ON app.ai_coach_jobs FOR SELECT TO courtside_app
-  USING (user_id = app.current_user_id());
-CREATE POLICY ai_coach_jobs_delete_own ON app.ai_coach_jobs FOR UPDATE TO courtside_app
-  USING (user_id = app.current_user_id() AND deleted_at IS NULL)
-  WITH CHECK (user_id = app.current_user_id() AND deleted_at IS NOT NULL);
+  USING (user_id = app.current_user_id() AND deleted_at IS NULL AND (kind <> 'clip_analysis' OR EXISTS (
+    SELECT FROM app.clips c WHERE c.id = ai_coach_jobs.clip_id
+  )));
 CREATE POLICY clip_analyses_read_own ON app.clip_analyses FOR SELECT TO courtside_app
   USING (user_id = app.current_user_id() AND app_private.has_consent(user_id, 'video_analysis')
     AND app_private.is_clip_usable(clip_id) AND app_private.is_job_feedback_visible(job_id));

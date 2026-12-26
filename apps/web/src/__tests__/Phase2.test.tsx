@@ -714,7 +714,7 @@ it("announces a fee-only change to the quoted total and waits for an authoritati
   await userEvent.click(screen.getByRole("button", { name: "Check status" }));
   await screen.findByText("Your card was declined. Try another card.");
   expect(screen.getByText("The price changed to $30.50. Review and pay again.")).toBeTruthy();
-  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Pay $30.50" })).disabled).toBe(false);
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Pay $30.50" }).disabled).toBe(false));
   expect(confirmPayment).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(2);
 });

@@ -9,12 +9,12 @@ export function createFakeClubAdapter(
     capabilities?: Partial<ClubCapabilities>;
   },
 ): ClubAdapter {
+  const bookable = configured?.bookable ?? true;
   const capabilities = Object.freeze({
-    bookable: true,
-    holds: true,
-    cancellations: true,
-    webhooks: false,
-    ...configured,
+    bookable,
+    holds: bookable && (configured?.holds ?? true),
+    cancellations: bookable && (configured?.cancellations ?? true),
+    webhooks: configured?.webhooks ?? false,
   });
   const inventory = new Map(slots.map((slot) => [slot.slotRef, structuredClone(slot)]));
   const holds = new Map<string, string>();

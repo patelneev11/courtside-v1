@@ -55,6 +55,17 @@ describe("club adapters", () => {
     await expect(readOnly.book(slot.slotRef, "book")).resolves.toEqual({ status: "unsupported" });
   });
 
+  it.each([
+    { bookable: false },
+    { bookable: false, holds: true, cancellations: true },
+  ])("disables booking capabilities for a read-only adapter (%j)", async (capabilities) => {
+    const club = createFakeClubAdapter({ clubId: "read_only", slots: [slot], capabilities });
+    expect(club.capabilities).toMatchObject({ bookable: false, holds: false, cancellations: false });
+    await expect(club.hold(slot.slotRef, "hold")).resolves.toEqual({ status: "unsupported" });
+    await expect(club.book(slot.slotRef, "book")).resolves.toEqual({ status: "unsupported" });
+    await expect(club.cancel("booking_fixture", "cancel")).resolves.toEqual({ status: "unsupported" });
+  });
+
   it("links to the club's booking page without collecting payment or confirming a booking", async () => {
     const deepLinkUrl = "https://club.test/book";
     const club = createDeepLinkClubAdapter({ clubId: "club_fixture", deepLinkUrl });

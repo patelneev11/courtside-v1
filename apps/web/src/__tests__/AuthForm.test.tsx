@@ -213,6 +213,24 @@ describe("sign-in", () => {
 });
 
 describe("sign-up", () => {
+  it.each([[11, false], [12, true], [128, true], [129, false]])(
+    "validates a password of %d emoji by code point",
+    async (length, valid) => {
+      const fetchMock = mockFetch(new Response(null, { status: 201 }), csrf(), loggedIn());
+      render(<AuthForm mode="sign-up" />);
+      const user = await fill("sign-up");
+      fireEvent.change(input(/^password/i), { target: { value: "🎾".repeat(length) } });
+      await user.click(button());
+      if (valid) {
+        await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+        expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/auth/signup")).toHaveLength(1);
+      } else {
+        expect(screen.getByText(length < 12 ? "Use at least 12 characters." : "Use no more than 128 characters.")).toBeTruthy();
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("validates every field and describes the password rule", async () => {
     render(<AuthForm mode="sign-up" />);
     expect(screen.getByText("Use 12 to 128 characters.")).toBeTruthy();

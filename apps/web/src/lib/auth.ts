@@ -2,7 +2,7 @@
 const API = "/api/v1";
 
 export class AuthError extends Error {
-  constructor(public code: string) {
+  constructor(public code: string, public status?: number, public retryAfter?: string, public details?: unknown) {
     super(code);
   }
 }
@@ -10,11 +10,12 @@ export class AuthError extends Error {
 export type Role = "player" | "coach";
 export type SignUpInput = { name: string; email: string; password: string; role: Role; dateOfBirth: string };
 
-async function request(path: string, init?: RequestInit) {
+export async function request(path: string, init?: RequestInit) {
   const response = await fetch(`${API}${path}`, init);
   if (response.ok) return response;
   const payload = await response.json().catch(() => null);
-  throw new AuthError(payload?.error?.code ?? (response.status === 429 ? "RATE_LIMITED" : "UNKNOWN"));
+  throw new AuthError(response.status === 429 ? "RATE_LIMITED" : payload?.error?.code ?? "UNKNOWN",
+    response.status, response.headers.get("Retry-After") ?? undefined, payload?.error?.details);
 }
 
 function post(path: string, body: object, headers?: Record<string, string>) {
@@ -30,8 +31,12 @@ export async function signUp(input: SignUpInput) {
 }
 
 export async function signIn(email: string, password: string) {
+  await post("/auth/login", { email, password, transport: "cookie" }, await loginCsrfHeaders());
+}
+
+async function loginCsrfHeaders(): Promise<Record<string, string>> {
   const { csrfToken } = await (await request("/auth/csrf")).json();
-  await post("/auth/login", { email, password, transport: "cookie" }, { "X-CSRF-Token": csrfToken });
+  return { "X-CSRF-Token": csrfToken };
 }
 
 export async function hasSession() {

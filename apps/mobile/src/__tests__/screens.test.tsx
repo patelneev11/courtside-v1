@@ -321,7 +321,7 @@ describe("mobile authentication", () => {
     fetchMock.mockResolvedValueOnce(apiError("AGE_INELIGIBLE", 403));
     fireEvent.click(button("Create account"));
     expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 13 to create a Courtside account.");
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign-up unavailable" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign-up unavailable" })));
     expect(screen.queryByLabelText("Month, required")).toBeNull();
     expect(screen.queryByLabelText("Password, required")).toBeNull();
     expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();

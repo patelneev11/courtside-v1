@@ -23,7 +23,7 @@ export function Classes() {
 
   async function findClass(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const normalized = code.trim().toUpperCase();
+    const normalized = code.trim();
     if (!normalized || busy) return;
     if (attempt.current?.code !== normalized) attempt.current = { code: normalized, key: crypto.randomUUID() };
     setBusy(true);
@@ -57,8 +57,8 @@ export function Classes() {
       <Text variant="heading">Find a class</Text>
       <form className="cs-stack" onSubmit={findClass}>
         <label className="cs-field">Class code
-          <input value={code} required autoCapitalize="characters" autoCorrect="off" spellCheck={false} disabled={busy}
-            onChange={(event) => { setCode(event.target.value.toUpperCase()); setLocked(false); }} />
+          <input value={code} required autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy}
+            onChange={(event) => { setCode(event.target.value); setLocked(false); }} />
         </label>
         <Text>Finding a class by code starts a booking. If payment is needed, you’ll review the total before paying.</Text>
         <div><Button type="submit" loading={busy} disabled={!code.trim() || locked}>{busy ? "Finding class" : "Find class"}</Button></div>

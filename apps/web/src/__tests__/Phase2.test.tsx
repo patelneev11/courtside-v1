@@ -156,17 +156,21 @@ it("filters published coach cards by hourly rate", async () => {
   expect(screen.getByText("No coaches nearby yet. Try another city.")).toBeTruthy();
 });
 
-it("normalizes class codes and keeps the same attempt key when a request is retried", async () => {
+it("trims pasted class codes without changing their case and keeps the key on retry", async () => {
   const fetch = backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": () => fail("CLASS_CODE_NOT_FOUND", 404) });
   render(<Classes />);
   expect(await screen.findByText("You haven’t joined a class. Enter the code from your coach.")).toBeTruthy();
-  await userEvent.type(screen.getByLabelText("Class code"), " ace  ");
+  const user = userEvent.setup();
+  const field = screen.getByLabelText("Class code");
+  expect(field.getAttribute("autocapitalize")).toBe("none");
+  await user.click(field);
+  await user.paste(" aCe  ");
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
   expect(await screen.findByText("That code didn’t match a class. Check it and try again.")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
   const calls = fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"));
   expect(calls).toHaveLength(2);
-  expect(calls[0][1]?.body).toBe(JSON.stringify({ code: "ACE" }));
+  expect(calls[0][1]?.body).toBe(JSON.stringify({ code: "aCe" }));
   expect(calls[1][1]?.headers).toEqual(calls[0][1]?.headers);
 });
 

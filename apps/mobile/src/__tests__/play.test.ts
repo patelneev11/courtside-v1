@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { acceptSchedule, cancelRun, getEnrollment, getMatch, getPlay, getRun, joinLeague, listDivisions, listLeagues,
   listMatches, listRuns, listStandings, proposeSchedule, reportScore, startRun } from "../api/play";
 import { getVisibility, listLeaderboard, listRatingHistory, setVisibility } from "../api/ratings";
-import { blockPlayer, listBlocks, removeBlock, reportPlayer } from "../api/safety";
+import { createSafetyBlock, createSafetyReport, deleteSafetyBlock, listSafetyBlocks } from "../api/safety";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -35,10 +35,10 @@ it("uses the contract routes, methods, pagination, payloads and bearer idempoten
     [listLeaderboard("token", { clubId: "c", courtName: "Court 1" }), "/leaderboards?clubId=c&courtName=Court%201", "GET"],
     [getVisibility("token"), "/leaderboards/me/visibility", "GET"],
     [setVisibility("token", false, "key"), "/leaderboards/me/visibility", "PUT", { visible: false }],
-    [listBlocks("token"), "/safety/blocks", "GET"],
-    [blockPlayer("token", target, "key"), "/safety/blocks", "POST", target],
-    [removeBlock("token", "b", "key"), "/safety/blocks/b", "DELETE"],
-    [reportPlayer("token", report, "key"), "/safety/reports", "POST", report],
+    [listSafetyBlocks("token"), "/safety/blocks", "GET"],
+    [createSafetyBlock("token", target, "key"), "/safety/blocks", "POST", target],
+    [deleteSafetyBlock("token", "b", "key"), "/safety/blocks/b", "DELETE"],
+    [createSafetyReport("token", report, "key"), "/safety/reports", "POST", report],
   ] as const;
   await Promise.all(cases.map(([promise]) => promise));
   for (const [index, [, route, method, body]] of cases.entries()) {

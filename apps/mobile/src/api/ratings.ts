@@ -1,4 +1,4 @@
-import { withQuery, type Page, type PageQuery } from "./bookings";
+import { withQuery, type Page, type PageQuery } from "./pagination";
 import { apiRequest } from "./client";
 import type { PlayerProfile } from "./profiles";
 

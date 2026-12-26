@@ -16,11 +16,12 @@ function RunSummary({ run }: { run: GauntletRun }) {
   return <><Text variant="subheading">{status[run.status]}</Text><Text>Completed matches: {run.completedMatches}</Text></>;
 }
 
-function RunDetail({ token, runId, onBack, onMatch, onBlocked, onRestricted }: {
+function RunDetail({ token, runId, onBack, onMatch, onBlocked, onRestricted, safetyRevision }: {
   token: string; runId: string; onBack: () => void; onMatch: (id: string) => void; onBlocked: () => void; onRestricted: () => void;
+  safetyRevision?: number;
 }) {
   const read = useCallback(() => getRun(token, runId), [token, runId]);
-  const current = usePlayRead(read);
+  const current = usePlayRead(read, safetyRevision);
   const write = usePlayWrite();
   const [error, setError] = useState<string>();
   const [hidden, setHidden] = useState(false);
@@ -86,8 +87,8 @@ function RunDetail({ token, runId, onBack, onMatch, onBlocked, onRestricted }: {
   </PlayColumn>;
 }
 
-export function GauntletScreen({ token, eligible, checkingEligibility, runId, revision, onBack, onRun, onBackFromRun, onMatch, onRestricted, onBlocked }: {
-  token: string; eligible: boolean; checkingEligibility: boolean; runId?: string; revision: number;
+export function GauntletScreen({ token, eligible, checkingEligibility, runId, revision, externalSafetyRevision, onBack, onRun, onBackFromRun, onMatch, onRestricted, onBlocked }: {
+  token: string; eligible: boolean; checkingEligibility: boolean; runId?: string; revision: number; externalSafetyRevision?: number;
   onBack: () => void; onRun: (id: string) => void; onBackFromRun: () => void; onMatch: (id: string) => void;
   onRestricted: () => void; onBlocked: () => void;
 }) {
@@ -114,7 +115,7 @@ export function GauntletScreen({ token, eligible, checkingEligibility, runId, re
   }
 
   if (runId && eligible) return <RunDetail key={runId} token={token} runId={runId}
-    onBack={onBackFromRun} onMatch={onMatch} onBlocked={onBlocked} onRestricted={onRestricted} />;
+    safetyRevision={externalSafetyRevision} onBack={onBackFromRun} onMatch={onMatch} onBlocked={onBlocked} onRestricted={onRestricted} />;
   return <PlayColumn>
     <RouteHeading>Gauntlet</RouteHeading>
     <Button variant="ghost" onPress={onBack}>Back to Play</Button>

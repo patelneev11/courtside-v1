@@ -199,34 +199,34 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async putPlayerProfile(userId: string, input: PlayerProfileFields) {
-    const result = await this.asUser(userId, async (client) => {
-      const values = [userId, input.displayName, input.selfReportedUtr, input.selfReportedNtrp, input.dominantHand,
-        input.backhandStyle, input.preferredSurface, input.homeCity, input.homeState, input.homeZip, input.homeRadiusMiles];
-      const { rows: [inserted] } = await client.query<ProfileRow<PlayerProfile>>(
-        `INSERT INTO app.player_profiles (user_id, display_name, self_reported_utr, self_reported_ntrp,
-           dominant_hand, backhand_style, preferred_surface, home_city, home_state, home_zip, home_radius_miles)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         ON CONFLICT (user_id) DO NOTHING RETURNING ${playerColumns}`, values,
-      );
-      if (inserted) return { profile: serializeProfile(inserted), created: true };
-      if (input.provisionalSkillBand !== undefined) return null;
+    const values = [userId, input.displayName, input.selfReportedUtr, input.selfReportedNtrp, input.dominantHand,
+      input.backhandStyle, input.preferredSurface, input.homeCity, input.homeState, input.homeZip, input.homeRadiusMiles];
+    const update = () => this.asUser(userId, async (client) => {
       const { rows: [updated] } = await client.query<ProfileRow<PlayerProfile>>(
         `UPDATE app.player_profiles SET display_name = $2, self_reported_utr = $3, self_reported_ntrp = $4,
            dominant_hand = $5, backhand_style = $6, preferred_surface = $7, home_city = $8, home_state = $9,
            home_zip = $10, home_radius_miles = $11 WHERE user_id = $1 RETURNING ${playerColumns}`, values,
       );
-      return { profile: serializeProfile(updated), created: false };
+      return updated ? { profile: serializeProfile(updated), created: false } : null;
     });
-    if (result?.created) {
-      const { rowCount } = await this.servicePool.query(
-        "UPDATE app.player_profiles SET courtside_rating = $2 WHERE user_id = $1", [userId, initialRating(input.provisionalSkillBand)],
-      );
-      if (rowCount !== 1) throw new Error("Unable to seed player profile");
-      const seeded = await this.getPlayerProfile(userId);
-      if (!seeded) throw new Error("Unable to read seeded player profile");
-      return { profile: { ...result.profile, courtsideRating: seeded.courtsideRating, updatedAt: seeded.updatedAt }, created: true };
+    if (input.provisionalSkillBand === undefined) {
+      const existing = await update();
+      if (existing) return existing;
+    } else if (await this.getPlayerProfile(userId)) {
+      return null;
     }
-    return result;
+    const { rowCount } = await this.servicePool.query(
+      `INSERT INTO app.player_profiles (user_id, display_name, self_reported_utr, self_reported_ntrp,
+         dominant_hand, backhand_style, preferred_surface, home_city, home_state, home_zip, home_radius_miles, courtside_rating)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (user_id) DO NOTHING`, [...values, initialRating(input.provisionalSkillBand)],
+    );
+    if (rowCount === 1) {
+      const profile = await this.getPlayerProfile(userId);
+      if (!profile) throw new Error("Unable to read initialized player profile");
+      return { profile, created: true };
+    }
+    return input.provisionalSkillBand === undefined ? update() : null;
   }
 
   async getCoachProfile(userId: string) {
@@ -303,6 +303,13 @@ export class PostgresAuthStore implements AuthStore {
 
   async listCoachAvailability(userId: string, coachUserId: string, { startsAt, endsAt, limit, offset }: OpeningSearch) {
     if (!await this.getCoach(userId, coachUserId)) return null;
+    const { rows: reserved } = await this.servicePool.query<{ id: string }>(
+      `SELECT o.id FROM app.coach_openings o
+       WHERE o.coach_id = $1 AND o.status = 'open' AND o.starts_at >= $2 AND o.starts_at < $3 AND o.starts_at > now()
+       AND EXISTS (SELECT 1 FROM app.coach_lessons l WHERE l.coach_id = o.coach_id
+         AND l.status IN ('requested', 'confirmed') AND l.starts_at < o.ends_at AND l.ends_at > o.starts_at)`,
+      [coachUserId, startsAt, endsAt],
+    );
     return this.asUser(userId, async (client) => {
       const { rows } = await client.query<{
         id: string; starts_at: Date; ends_at: Date; rate_cents: number; currency: string; timezone: string;
@@ -310,8 +317,9 @@ export class PostgresAuthStore implements AuthStore {
         `SELECT o.id, o.starts_at, o.ends_at, o.rate_cents, o.currency, coalesce(c.timezone, 'UTC') AS timezone
          FROM app.coach_openings o LEFT JOIN app.clubs c ON c.id = o.club_id
          WHERE o.coach_id = $1 AND o.status = 'open' AND o.starts_at >= $2 AND o.starts_at < $3 AND o.starts_at > now()
+           AND o.id <> ALL($6::uuid[])
          ORDER BY o.starts_at, o.id LIMIT $4 OFFSET $5`,
-        [coachUserId, startsAt, endsAt, limit + 1, offset],
+        [coachUserId, startsAt, endsAt, limit + 1, offset, reserved.map(({ id }) => id)],
       );
       return { timezone: rows[0]?.timezone ?? "UTC", items: rows.map((row) => ({
         slotRef: row.id, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString(),

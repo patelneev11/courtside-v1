@@ -43,7 +43,7 @@ export type Replay = { response: BookingResponse } | { error: ErrorCode };
 type RequestEntry = { fingerprint: string; replay?: Replay };
 export type StripeEventIdentity = { livemode: boolean; account?: string; id: string; type: string };
 
-function eventKey({ livemode, account, id }: StripeEventIdentity) {
+export function eventKey({ livemode, account, id }: StripeEventIdentity) {
   return JSON.stringify([livemode, account ?? null, id]);
 }
 

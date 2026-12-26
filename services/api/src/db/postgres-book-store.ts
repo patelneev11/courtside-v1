@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createDeepLinkClubAdapter, type ClubSlot } from "@courtside/integrations";
+import { createDeepLinkClubAdapter, type ClubAdapter, type ClubSlot } from "@courtside/integrations";
 import type { Pool, PoolClient } from "pg";
 import type { Booking } from "../client/generated.js";
-import { createBookingClubFixture } from "../integrations/booking-fixture.js";
+import { createBookingClubFixture, delayedFixturePaymentAction } from "../integrations/booking-fixture.js";
 import { ApiError } from "../schemas/auth.js";
-import type { BookingClass, BookRecord, BookStore, ConfiguredClub, Replay, StripeEventIdentity } from "./book-store.js";
+import { eventKey, type BookingClass, type BookRecord, type BookStore, type ConfiguredClub, type Replay, type StripeEventIdentity } from "./book-store.js";
 
 type ClubRow = Pick<ConfiguredClub["club"], "id" | "name" | "city" | "state" | "timezone"> & {
   external_booking_url: string | null;
@@ -75,7 +75,7 @@ function bookingRecord(row: BookingRow): BookRecord {
   switch (row.status) {
     case "enrolled": case "attended": case "completed": case "confirmed": status = "confirmed"; break;
     case "cancellation_pending": status = row.failure_reason ? "failed" : "cancellation_pending"; break;
-    case "cancelled": status = row.item.kind !== "court" && row.failure_reason ? "failed" : "cancelled"; break;
+    case "cancelled": status = row.item.kind !== "court" && row.retryable && row.failure_reason ? "failed" : "cancelled"; break;
     case "failed": status = "failed"; break;
     default: status = row.failure_reason && row.payment_state !== "requires_action" ? "failed" : "pending";
   }
@@ -93,7 +93,7 @@ function bookingRecord(row: BookingRow): BookRecord {
       status, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString(), timezone: row.timezone,
       pricing: { currency: row.currency.toUpperCase(), subtotalCents: row.subtotal, feeCents: row.fee, totalCents: row.total },
       paymentState: row.payment_state === "pending" ? "processing" : row.payment_state ?? "not_required",
-      failureReason: row.failure_reason, retryable: row.retryable ?? false, paymentAction: null,
+      failureReason: status === "cancelled" ? null : row.failure_reason, retryable: row.retryable ?? false, paymentAction: null,
       createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
     },
   };
@@ -116,7 +116,8 @@ async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<
 
 export class PostgresBookStore implements BookStore {
   private readonly context = new AsyncLocalStorage<PoolClient>();
-  private readonly adapters = new Map<string, ConfiguredClub>();
+  private readonly bookingAdapters = new Map<string, ClubAdapter>();
+  private readonly clubFixtures = new Map<string, { inventory: string; adapter: ClubAdapter }>();
 
   constructor(private readonly appPool: Pool, private readonly servicePool: Pool, private readonly sandbox = false) {}
 
@@ -151,26 +152,48 @@ export class PostgresBookStore implements BookStore {
     )).rows;
     const courtNames = Object.fromEntries(slots.map((entry) => [entry.id, entry.court_name]));
     const courtIds = Object.fromEntries(slots.map((entry) => [entry.id, entry.court_id]));
-    let adapter = this.adapters.get(row.id)?.adapter;
-    if (!adapter || !adapter.capabilities.bookable || externalBookingUrl) {
-      adapter = externalBookingUrl ? createDeepLinkClubAdapter({ clubId: row.id, deepLinkUrl: externalBookingUrl })
-        : createBookingClubFixture({
-          clubId: row.id, slots: slots.map((entry) => slot(entry, row.timezone)),
-          availabilityFault: this.sandbox ? undefined : "outage",
-          capabilities: this.sandbox ? undefined : { holds: false, cancellations: false },
-        });
-    }
+    const { rows: [config] } = this.sandbox && !externalBookingUrl ? await this.service.query<{
+      adapter_config: Record<string, unknown>;
+    }>("SELECT adapter_config FROM app.clubs WHERE id = $1", [row.id]) : { rows: [] };
+    const options = config?.adapter_config ?? {};
+    const flag = (name: string) => typeof options[name] === "boolean" ? options[name] : undefined;
+    const availabilityFault = options.availabilityFault;
+    const inventory = JSON.stringify([externalBookingUrl, row.timezone, slots, options]);
+    const cached = this.clubFixtures.get(row.id);
+    const fixture = cached?.inventory === inventory ? cached.adapter
+      : externalBookingUrl ? createDeepLinkClubAdapter({ clubId: row.id, deepLinkUrl: externalBookingUrl })
+      : createBookingClubFixture({
+        clubId: row.id, slots: slots.map((entry) => slot(entry, row.timezone)),
+        availabilityFault: !this.sandbox ? "outage"
+          : availabilityFault === "outage" || availabilityFault === "timeout" ? availabilityFault : undefined,
+        capabilities: this.sandbox ? { holds: flag("holds"), cancellations: flag("cancellations"), webhooks: flag("webhooks") }
+          : { holds: false, cancellations: false },
+      });
+    if (fixture !== cached?.adapter) this.clubFixtures.set(row.id, { inventory, adapter: fixture });
+    const forBooking = (requestId: string, create = false) => {
+      const key = `${row.id}:${requestId.split(":", 1)[0]}`;
+      const existing = this.bookingAdapters.get(key);
+      if (existing) return existing;
+      if (create) this.bookingAdapters.set(key, fixture);
+      return fixture;
+    };
+    const adapter: ClubAdapter = externalBookingUrl || !this.sandbox ? fixture : {
+      ...fixture,
+      hold: (ref, requestId) => forBooking(requestId, true).hold(ref, requestId),
+      book: (ref, requestId) => forBooking(requestId, true).book(ref, requestId),
+      cancel: (ref, requestId) => forBooking(requestId).cancel(ref, requestId),
+      reconcileOperation: (ref) => ("requestId" in ref ? forBooking(ref.requestId) : fixture).reconcileOperation(ref),
+    };
     const { id, name, city, state, timezone } = row;
     const { holds, cancellations, webhooks, bookable } = adapter.capabilities;
-    const result: ConfiguredClub = {
+    return {
       club: {
         id, name, city, state, timezone, externalBookingUrl, bookingMode: bookable ? "integrated" : "external_link",
         capabilities: { supportsHold: holds, supportsCancel: cancellations, supportsWebhooks: webhooks },
       },
-      adapter, courtNames, courtIds, prioritySlotRefs: [],
+      adapter, courtNames, courtIds, prioritySlotRefs: Array.isArray(options.prioritySlotRefs)
+        ? options.prioritySlotRefs.filter((ref) => typeof ref === "string") : [],
     };
-    this.adapters.set(row.id, result);
-    return result;
   }
 
   async listClubs(userId: string) {
@@ -379,7 +402,7 @@ export class PostgresBookStore implements BookStore {
        ON CONFLICT (id) DO UPDATE SET status = $9, failure_reason = $10, retryable = $11, stripe_payment_intent_id = $12`,
       [id, ownerId, item.kind === "court" ? id : null, item.kind === "lesson" ? id : null,
         item.kind === "class" ? item.classId : null, pricing.totalCents, pricing.feeCents, pricing.currency.toLowerCase(),
-        paymentState, failureReason, retryable, record.paymentId ?? null],
+        paymentState, status === "cancelled" ? null : failureReason, retryable, record.paymentId ?? null],
     );
     if (paymentState === "refunded" && pricing.totalCents) await this.service.query(
       `INSERT INTO app.refunds (id, payment_id, payer_id, amount_cents, currency, status, stripe_refund_id)
@@ -409,7 +432,14 @@ export class PostgresBookStore implements BookStore {
     if (!row) return undefined;
     if (row.request_fingerprint !== fingerprint) throw new ApiError("IDEMPOTENCY_CONFLICT");
     if (!row.response_body) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
-    return row.response_body;
+    const replay = row.response_body;
+    if (this.sandbox && "response" in replay && replay.response.status === 201 && replay.response.body.paymentState === "requires_action") {
+      const booking = await this.getOwned(userId, replay.response.body.id);
+      if (booking?.paymentId) {
+        replay.response.body.paymentAction = delayedFixturePaymentAction(booking.paymentId);
+      }
+    }
+    return replay;
   }
 
   async finishRequest(scope: string, fingerprint: string, replay: Replay) {
@@ -433,9 +463,10 @@ export class PostgresBookStore implements BookStore {
   unlockBooking() {}
 
   async startEvent(event: StripeEventIdentity) {
-    if (!await this.tryLock(`stripe-event:${event.id}`)) throw new ApiError("WEBHOOK_UNAVAILABLE");
+    const key = eventKey(event);
+    if (!await this.tryLock(`stripe-event:${key}`)) throw new ApiError("WEBHOOK_UNAVAILABLE");
     const { rows } = await this.service.query(
-      "SELECT 1 FROM app.payment_events WHERE stripe_event_id = $1 AND processed_at IS NOT NULL", [event.id],
+      "SELECT 1 FROM app.payment_events WHERE stripe_event_id = $1 AND processed_at IS NOT NULL", [key],
     );
     return !rows.length;
   }
@@ -446,7 +477,7 @@ export class PostgresBookStore implements BookStore {
       `INSERT INTO app.payment_events (stripe_event_id, event_type, payment_id, processed_at)
        VALUES ($1, $2, $3, clock_timestamp()) ON CONFLICT (stripe_event_id) DO UPDATE
        SET payment_id = excluded.payment_id, processed_at = excluded.processed_at`,
-      [event.id, event.type, record?.booking.id ?? null],
+      [eventKey(event), event.type, record?.booking.id ?? null],
     );
   }
 

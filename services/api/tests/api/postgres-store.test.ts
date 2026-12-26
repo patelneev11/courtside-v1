@@ -6,6 +6,7 @@ import { createApiServer } from "../../src/app.js";
 import { createCourtsideAuthAdapter } from "../../src/db/adapter.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import { EmailAlreadyExists } from "../../src/db/types.js";
+import { playerProfileInput } from "../../src/schemas/profile.js";
 
 const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL } = process.env;
 
@@ -132,6 +133,23 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     await expect(store.register({ email: rejectedEmail, role, name: null, isMinor: false, passwordHash: "fixture" }))
       .rejects.toMatchObject({ code: "42501" });
     expect(await store.getUserByEmail(rejectedEmail)).toBeNull();
+  });
+
+  it("leaves no profile behind if the initial rating write is denied", async () => {
+    const user = await store.register({
+      email: `atomic@${suffix}.example.test`, name: null, role: "player", isMinor: false, passwordHash: "fixture",
+    });
+    const input = playerProfileInput.parse({ provisionalSkillBand: "4.5" });
+    try {
+      const denied = new PostgresAuthStore(auth, app, app);
+      await expect(denied.putPlayerProfile(user.id, input)).rejects.toMatchObject({ code: "42501" });
+      expect(await store.getPlayerProfile(user.id)).toBeNull();
+      expect(await store.putPlayerProfile(user.id, input)).toMatchObject({ created: true, profile: { courtsideRating: 1600 } });
+      expect(await store.putPlayerProfile(user.id, playerProfileInput.parse({ displayName: "Updated" })))
+        .toMatchObject({ created: false, profile: { displayName: "Updated", courtsideRating: 1600 } });
+    } finally {
+      await auth.query("DELETE FROM app.users WHERE id = $1", [user.id]);
+    }
   });
 
   it("uses request-role RLS for owned profiles and public coach discovery, and service-only rating writes", async () => {

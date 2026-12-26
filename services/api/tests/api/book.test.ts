@@ -458,6 +458,19 @@ it("hides foreign cancellations and refunds a captured payment only once across 
   expect(refund).toHaveBeenCalledTimes(1);
 });
 
+it("retries cancellation with the same key after reconciliation releases the booking lock", async () => {
+  const player = await fixture();
+  await availability(player);
+  const { id } = await (await create(player)).json();
+  const path = `/bookings/${id}/cancel`;
+  expect(bookings.lockBooking(id)).toBe(true);
+  await error(await request(path, player, null, "retry-cancel"), 409, "IDEMPOTENCY_IN_PROGRESS");
+  bookings.unlockBooking(id);
+  const cancelled = await request(path, player, null, "retry-cancel");
+  expect(cancelled.status).toBe(200);
+  expect(await cancelled.json()).toMatchObject({ status: "cancelled", failureReason: null });
+});
+
 it("verifies raw Stripe events, deduplicates replay, and reconciles pending payments and outbox", async () => {
   const player = await fixture();
   await availability(player);

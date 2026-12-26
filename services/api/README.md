@@ -23,9 +23,8 @@ credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
   Neither login should own the schema or inherit `courtside_service`.
 - `SERVICE_DATABASE_URL`: a separate login inheriting only
-  `courtside_service`. With PR #4's grants, it seeds the rating immediately
-  after the profile insert commits, in a separate write.
-  If the seed write fails, the default-rated profile still exists.
+  `courtside_service`. The Phase 2 grant lets it insert the initial player
+  profile and seeded rating together; later profile edits use the app login.
 - `AUTH_URL`: public API origin (HTTPS outside local development).
 - `AUTH_SECRET`: high-entropy secret for signing login CSRF cookies. Use the
   same value across API replicas.
@@ -61,11 +60,12 @@ in-process fixtures never contact live services. Use a non-loopback origin
 for non-sandbox auth deployments; unconfigured payment and club providers
 cannot perform paid or integrated reservations there.
 
-Postgres replay returns the original booking result without its
-`paymentAction`; the initial response is the only one that carries the
-fixture's payment-action secret. Bookings, verified Stripe event metadata and
+Postgres stores booking replays without their payment-action secrets.
+In local sandbox mode it reconstructs the fixture action for an authorized
+replay using the stored PaymentIntent ID. Bookings, verified Stripe event metadata and
 push/email confirmation entries remain in Postgres across restarts. The
-sandbox only enqueues notifications; it never sends them.
+database enqueues confirmations in the booking status transaction, with one
+entry per booking and channel. The sandbox never sends notifications.
 
 Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a

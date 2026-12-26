@@ -57,7 +57,10 @@ export function bookingPricing(currency: string, subtotalCents: number, tier: Pl
 }
 
 export class BookingService {
-  constructor(readonly store: BookStore, private readonly auth: AuthStore, private readonly stripe: StripeAdapter) {}
+  constructor(
+    readonly store: BookStore, private readonly auth: AuthStore,
+    private readonly stripe: StripeAdapter, private readonly paymentsEnabled = true,
+  ) {}
 
   async availability(ownerId: string, clubId: string, startsAt: string, endsAt: string): Promise<CourtSlot[]> {
     const club = await this.store.getClub(clubId, ownerId);
@@ -95,7 +98,7 @@ export class BookingService {
           throw error;
         }
         const failure = { error: error.code } as const;
-        if (failure.error === "RATE_LIMITED") await this.store.forgetRequest(scope);
+        if (failure.error === "RATE_LIMITED" || failure.error === "IDEMPOTENCY_IN_PROGRESS") await this.store.forgetRequest(scope);
         else await this.store.finishRequest(scope, fingerprint, failure);
         return failure;
       }
@@ -177,6 +180,7 @@ export class BookingService {
     if (!Number.isSafeInteger(priceCents) || priceCents < 0 || !/^[a-z]{3}$/i.test(currency)) {
       throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE");
     }
+    if (priceCents > 0 && !this.paymentsEnabled) throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE");
     const now = new Date().toISOString();
     const record: BookRecord = {
       ownerId: account.id, inventoryBlocked: true, resourceConfirmed: false,
@@ -434,7 +438,7 @@ export class BookingService {
         const settled = released === "released" && await this.reversePayment(record);
         record.inventoryBlocked = !settled;
         Object.assign(record.booking, {
-          status: settled ? "cancelled" : "cancellation_pending", paymentAction: null, retryable: false,
+          status: settled ? "cancelled" : "cancellation_pending", paymentAction: null, failureReason: null, retryable: false,
         });
         await this.save(record);
         return { status: 200, body: record.booking };

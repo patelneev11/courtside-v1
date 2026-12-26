@@ -28,7 +28,7 @@ type ApiOptions = {
   trustProxy?: boolean;
   booking?: {
     store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
-    joinRateLimit?: AuthRateLimitOptions;
+    joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
   };
 };
 
@@ -64,7 +64,7 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
-  const bookingService = booking && new BookingService(booking.store, store, booking.stripe);
+  const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;

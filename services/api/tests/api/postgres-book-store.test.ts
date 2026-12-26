@@ -48,11 +48,11 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
     return { id, authorization: `Bearer ${token}` };
   }
 
-  async function serve<T>(run: (base: string) => Promise<T>) {
+  async function serve<T>(run: (base: string) => Promise<T>, paymentsEnabled = true, webhookAccount?: string) {
     const server = createApiServer({
       store, origin: "http://127.0.0.1", authSecret: sessionSecret,
       booking: {
-        store: new PostgresBookStore(app, service, true), stripe: createDelayedBookingFixture(), webhookSecret,
+        store: new PostgresBookStore(app, service, true), stripe: createDelayedBookingFixture(), webhookSecret, paymentsEnabled, webhookAccount,
       },
     });
     server.listen(0, "127.0.0.1");
@@ -110,11 +110,29 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
       const availability = await request(base, `/clubs/${club}/availability?startsAt=${starts}&endsAt=${ends}`, player.authorization);
       expect(availability.status).toBe(200);
       expect(await availability.json()).toMatchObject({ items: [{ slotRef: slot, courtName: "Court 1" }] });
+      await service.query("UPDATE app.court_availability SET price_cents = 6000 WHERE id = $1", [slot]);
+      const refreshed = await request(base, `/clubs/${club}/availability?startsAt=${starts}&endsAt=${ends}`, player.authorization);
+      expect(await refreshed.json()).toMatchObject({ items: [{ slotRef: slot, priceCents: 6000 }] });
       const response = await create(base, item);
       const created = await response.json() as Booking;
       expect(response.status, JSON.stringify(created)).toBe(201);
-      expect(created).toMatchObject({ status: "pending", paymentState: "requires_action" });
+      expect(created).toMatchObject({ status: "pending", paymentState: "requires_action", pricing: { subtotalCents: 6000 } });
       expect(created.paymentAction?.clientSecret).toMatch(/^pi_/);
+      const addedSlot = randomUUID(), addedStart = future(31), addedEnd = future(32);
+      await service.query(
+        "INSERT INTO app.court_availability (id, court_id, club_id, starts_at, ends_at, price_cents) VALUES ($1,$2,$3,$4,$5,0)",
+        [addedSlot, court, club, addedStart, addedEnd],
+      );
+      const added = await request(base, `/clubs/${club}/availability?startsAt=${addedStart}&endsAt=${addedEnd}`, player.authorization);
+      expect(await added.json()).toMatchObject({ items: [{ slotRef: addedSlot, priceCents: 0 }] });
+      const free = await request(base, "/bookings", player.authorization, "POST", { ...item, slotRef: addedSlot }, "free-court");
+      expect(free.status).toBe(201);
+      const freeBooking = await free.json() as Booking;
+      expect(freeBooking).toMatchObject({ status: "confirmed", paymentState: "not_required" });
+      await service.query("UPDATE app.court_availability SET price_cents = 2000 WHERE id = $1", [slot]);
+      const cancelled = await request(base, `/bookings/${freeBooking.id}/cancel`, player.authorization, "POST", undefined, "cancel-free");
+      expect(cancelled.status).toBe(200);
+      expect(await cancelled.json()).toMatchObject({ status: "cancelled" });
       return created;
     });
 
@@ -140,7 +158,7 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
     await serve(async (base) => {
       const replay = await create(base, item);
       expect(replay.status).toBe(201);
-      expect(await replay.json()).toEqual({ ...booking, paymentAction: null });
+      expect(await replay.json()).toEqual(booking);
       const conflict = await create(base, { ...item, slotRef: randomUUID() });
       expect(conflict.status).toBe(409);
       expect(await conflict.json()).toMatchObject({ error: { code: "IDEMPOTENCY_CONFLICT" } });
@@ -150,7 +168,9 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
       expect(accepted.status, await accepted.text()).toBe(204);
       const listed = await request(base, "/bookings", player.authorization);
       expect(listed.status).toBe(200);
-      expect(await listed.json()).toMatchObject({ items: [{ id: booking.id, status: "confirmed", paymentState: "succeeded" }] });
+      expect(await listed.json()).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ id: booking.id, status: "confirmed", paymentState: "succeeded" })]),
+      });
       const classItem = { kind: "class", classId };
       const seat = await request(base, "/bookings", player.authorization, "POST", classItem, "class-seat");
       expect(seat.status).toBe(201);
@@ -165,10 +185,65 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
         kind: "lesson", coachUserId: coach.id, slotRef: opening, startsAt, endsAt,
       }, "lesson");
       expect(lesson.status).toBe(201);
-      expect(await lesson.json()).toMatchObject({ status: "confirmed", paymentState: "not_required" });
+      const confirmedLesson = await lesson.json() as Booking;
+      expect(confirmedLesson).toMatchObject({ status: "confirmed", paymentState: "not_required" });
+      const confirmedClass = await service.query<{ id: string }>(
+        "SELECT id FROM app.class_rosters WHERE class_id = $1 AND player_id = $2", [classId, player.id],
+      );
+      for (const id of [confirmedLesson.id, confirmedClass.rows[0].id]) {
+        const outbox = await service.query("SELECT channel FROM app.booking_confirmation_outbox WHERE booking_id = $1 ORDER BY channel", [id]);
+        expect(outbox.rows).toEqual([{ channel: "email" }, { channel: "push" }]);
+      }
+
+      const paidStart = future(29), paidEnd = future(30);
+      const { rows: [paid] } = await service.query<{ id: string }>(
+        "INSERT INTO app.coach_openings (coach_id, starts_at, ends_at, rate_cents) VALUES ($1,$2,$3,5000) RETURNING id",
+        [coach.id, paidStart, paidEnd],
+      );
+      const paidItem = { kind: "lesson", coachUserId: coach.id, slotRef: paid.id, startsAt: paidStart, endsAt: paidEnd };
+      await serve(async (disabledBase) => {
+        const disabled = await request(disabledBase, "/bookings", player.authorization, "POST", paidItem, "disabled");
+        expect(disabled.status).toBe(503);
+        expect(await disabled.json()).toMatchObject({ error: { code: "BOOKING_PROVIDER_UNAVAILABLE" } });
+      }, false);
+      const pendingResponse = await request(base, "/bookings", player.authorization, "POST", paidItem, "paid-lesson");
+      expect(pendingResponse.status).toBe(201);
+      const pending = await pendingResponse.json() as Booking;
+      expect(pending).toMatchObject({ status: "pending", paymentState: "requires_action" });
+      const lessonAvailability = () => request(base, `/coaches/${coach.id}/availability?startsAt=${paidStart}&endsAt=${paidEnd}`, stranger.authorization);
+      expect(await (await lessonAvailability()).json()).toMatchObject({ items: [] });
+      const decline = async (target: Booking, code: string) => {
+        const failed = JSON.stringify({
+          id: randomUUID(), type: "payment_intent.payment_failed", livemode: false, data: { object: {
+            id: target.paymentAction!.clientSecret.split("_secret_")[0], status: "requires_payment_method",
+            last_payment_error: { code },
+          } },
+        });
+        const failedDigest = createHmac("sha256", webhookSecret).update(`${timestamp}.${failed}`).digest("hex");
+        expect((await fetch(base + "/webhooks/stripe", {
+          method: "POST", body: failed, headers: { "stripe-signature": `t=${timestamp},v1=${failedDigest}` },
+        })).status).toBe(204);
+      };
+      await decline(pending, "card_declined");
+      const lessonPath = `/bookings/${pending.id}`;
+      expect(await (await request(base, lessonPath, player.authorization)).json())
+        .toMatchObject({ status: "pending", failureReason: "payment_declined" });
+      const cancelled = await request(base, lessonPath + "/cancel", player.authorization, "POST", undefined, "cancel-paid");
+      expect(cancelled.status).toBe(200);
+      for (const response of [cancelled, await request(base, lessonPath, player.authorization)]) {
+        expect(await response.json()).toMatchObject({ status: "cancelled", failureReason: null });
+      }
+      expect(await (await lessonAvailability()).json()).toMatchObject({ items: [{ slotRef: paid.id }] });
+      const rebooked = await request(base, "/bookings", player.authorization, "POST", paidItem, "rebook-lesson");
+      expect(rebooked.status).toBe(201);
+      const rebookedLesson = await rebooked.json() as Booking;
+      await decline(rebookedLesson, "expired_card");
+      expect(await (await request(base, `/bookings/${rebookedLesson.id}`, player.authorization)).json())
+        .toMatchObject({ status: "failed", failureReason: "card_expired", retryable: true });
     });
-    const events = () => service.query(
-      "SELECT payment_id, event_type, processed_at FROM app.payment_events WHERE stripe_event_id = $1", [eventId],
+    const events = (account: string | null = null) => service.query(
+      "SELECT payment_id, event_type, processed_at FROM app.payment_events WHERE stripe_event_id = $1",
+      [JSON.stringify([false, account, eventId])],
     );
     const beforeReplay = (await events()).rows;
     expect(beforeReplay).toEqual([{
@@ -177,6 +252,19 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
     await serve(async (base) => {
       expect((await webhook(base)).status).toBe(204);
     });
+    expect((await events()).rows).toEqual(beforeReplay);
+    const account = "acct_fixture";
+    const scoped = JSON.stringify({ ...JSON.parse(payload), account });
+    const scopedDigest = createHmac("sha256", webhookSecret).update(`${timestamp}.${scoped}`).digest("hex");
+    await serve(async (base) => {
+      expect((await webhook(base)).status).toBe(400);
+      expect((await fetch(base + "/webhooks/stripe", {
+        method: "POST", body: scoped, headers: { "stripe-signature": `t=${timestamp},v1=${scopedDigest}` },
+      })).status).toBe(204);
+    }, true, account);
+    expect((await events(account)).rows).toEqual([{
+      payment_id: booking.id, event_type: "payment_intent.succeeded", processed_at: expect.any(Date),
+    }]);
     expect((await events()).rows).toEqual(beforeReplay);
     const outbox = await service.query(
       "SELECT channel, status FROM app.booking_confirmation_outbox WHERE booking_id = $1 ORDER BY channel", [booking.id],

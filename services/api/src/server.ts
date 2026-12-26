@@ -97,6 +97,7 @@ if (BOOKING_SANDBOX === "true") {
     store, origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
     booking: {
       store: bookStore,
+      paymentsEnabled: localSandbox,
       stripe: localSandbox ? stripe : {
         ...stripe, createBookingPaymentIntent: paymentUnavailable, capturePaymentIntent: paymentUnavailable,
         cancelPaymentIntent: paymentUnavailable, refundPayment: paymentUnavailable,

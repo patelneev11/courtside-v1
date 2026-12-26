@@ -17,6 +17,10 @@ export function createBookingClubFixture(options: Parameters<typeof createFakeCl
   };
 }
 
+export function delayedFixturePaymentAction(intentId: string) {
+  return { clientSecret: `${intentId}_secret_fixture` };
+}
+
 export function createDelayedBookingFixture(): StripeAdapter {
   const stripe = createStripeTestStub("sk_test_courtside_fixture");
   const intents = new Map<string, string>();
@@ -28,7 +32,7 @@ export function createDelayedBookingFixture(): StripeAdapter {
       const intent = await stripe.createBookingPaymentIntent({ ...input, paymentMethodId: "pm_fixture" }, key);
       const publicId = `pi_${input.bookingId.replaceAll("-", "")}`;
       intents.set(publicId, intent.id);
-      return { ...intent, id: publicId, status: "requires_action", client_secret: `${publicId}_secret_fixture` };
+      return { ...intent, id: publicId, status: "requires_action", client_secret: delayedFixturePaymentAction(publicId).clientSecret };
     },
     capturePaymentIntent: settle,
     cancelPaymentIntent: (id, key) => stripe.cancelPaymentIntent(internalId(id), key),

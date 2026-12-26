@@ -15,6 +15,7 @@ import { guardInjurySafety } from './safety.js';
 import {
   callUsageSchema,
   clipAnalysisResultSchema,
+  queueMessageSchema,
   type Clip,
   type ClipAnalysisJob,
   type ClipAnalysisResult,

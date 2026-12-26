@@ -86,6 +86,7 @@ export class InMemoryJobStore implements JobStore {
     const job = this.jobs.get(jobId);
     if (!job || TERMINAL.has(job.status)) return { kind: 'done' as const };
     if (job.lease && job.lease.expiresAt > now) return { kind: 'leased' as const };
+    if (job.retryAt && job.retryAt > now) return { kind: 'backoff' as const, retryAt: job.retryAt };
     job.status = 'running';
     job.lease = { owner, expiresAt: now + leaseMs };
     return { kind: 'claimed' as const, job: structuredClone(job) };
@@ -107,10 +108,11 @@ export class InMemoryJobStore implements JobStore {
     call.costMicroUsd = actualCostMicroUsd;
   }
 
-  async release(jobId: string, owner: string) {
+  async release(jobId: string, owner: string, retryAt: number) {
     const job = this.require(jobId);
     if (TERMINAL.has(job.status) || job.lease?.owner !== owner) return;
     job.status = 'queued';
+    job.retryAt = retryAt;
     delete job.lease;
   }
 

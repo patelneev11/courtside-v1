@@ -154,6 +154,23 @@ describe('worker', () => {
     expect(await job(context)).toMatchObject({ status: 'succeeded', attempts: 2, committedMicroUsd: 140 });
   });
 
+  it('holds a replayed delivery until the backoff ends', async () => {
+    const context = await admitted(failsOnce(true));
+    await context.queue.send(JSON.stringify({ jobId: 'job-1' }));
+    await deliver(context);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'queued', attempts: 1 });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(await context.queue.receive()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    await deliver(context);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'succeeded', attempts: 2 });
+    expect(context.queue.size).toBe(0);
+  });
+
   it('does not retry an unsafe failure', async () => {
     const context = await admitted(failsOnce(false));
     await deliver(context);

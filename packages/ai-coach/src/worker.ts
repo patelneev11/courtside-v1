@@ -71,6 +71,9 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   const claim = await store.claim(jobId, workerId, Date.now(), leaseMs);
   if (claim.kind === 'leased') return;
   if (claim.kind === 'done') return queue.delete(delivery.receiptHandle);
+  if (claim.kind === 'backoff') {
+    return queue.changeVisibility(delivery.receiptHandle, Math.ceil((claim.retryAt - Date.now()) / 1000));
+  }
   let job = claim.job;
 
   const finish = async (outcome: JobOutcome) => {
@@ -109,7 +112,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
       job.deadlineAt - Date.now() > deps.retryBackoffMs &&
       job.committedMicroUsd + job.worstCaseCallMicroUsd <= job.reservedMicroUsd;
     if (canRetry) {
-      await store.release(job.id, workerId);
+      await store.release(job.id, workerId, Date.now() + deps.retryBackoffMs);
       return queue.changeVisibility(delivery.receiptHandle, Math.ceil(deps.retryBackoffMs / 1000));
     }
     return finish({ status: 'failed', reason: timedOut ? 'provider_timeout' : 'provider_error' });

@@ -68,6 +68,7 @@ export interface ClipAnalysisJob {
   /** Actual cost of settled calls plus worst case for calls with unknown cost. */
   committedMicroUsd: number;
   lease?: { owner: string; expiresAt: number };
+  retryAt?: number;
   result?: ClipAnalysisResult;
   failureReason?: FailureReason;
   finishedAt?: number;

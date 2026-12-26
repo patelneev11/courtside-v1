@@ -18,20 +18,26 @@ export interface JobStore {
   admit(input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome>;
   pendingOutbox(): Promise<string[]>;
   markPublished(jobId: string): Promise<void>;
-  /** Leases a non-terminal job whose lease is free or expired. */
+  /** Leases a non-terminal job whose lease is free or expired and whose retry backoff has passed. */
   claim(
     jobId: string,
     owner: string,
     now: number,
     leaseMs: number,
-  ): Promise<{ kind: 'claimed'; job: ClipAnalysisJob } | { kind: 'leased' } | { kind: 'done' }>;
+  ): Promise<
+    | { kind: 'claimed'; job: ClipAnalysisJob }
+    | { kind: 'backoff'; retryAt: number }
+    | { kind: 'leased' }
+    | { kind: 'done' }
+  >;
   /**
    * Counts a provider call and commits its worst-case cost until settled. Spend caps count the cost
    * in the day and month of `now`, not of admission.
    */
   startAttempt(jobId: string, now: number): Promise<ClipAnalysisJob>;
   settleCall(jobId: string, attempt: number, actualCostMicroUsd: number): Promise<void>;
-  release(jobId: string, owner: string): Promise<void>;
+  /** Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks. */
+  release(jobId: string, owner: string, retryAt: number): Promise<void>;
   /** Persists the single terminal result. False if the job is already terminal or the lease was lost. */
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
   expireOverdue(now: number): Promise<ClipAnalysisJob[]>;

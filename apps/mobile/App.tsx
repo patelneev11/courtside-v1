@@ -15,6 +15,7 @@ import { BookScreen } from "./src/screens/BookScreen";
 import { ChooseRoleScreen } from "./src/screens/ChooseRoleScreen";
 import { CoachClassesScreen } from "./src/screens/CoachClassesScreen";
 import { EarningsScreen } from "./src/screens/EarningsScreen";
+import { FeedScreen, type FeedRoute } from "./src/screens/FeedScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
 import { PlayScreen } from "./src/screens/PlayScreen";
 import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
@@ -44,8 +45,12 @@ export default function App() {
   const [profileCheck, setProfileCheck] = useState(0);
   const [skippedSetup, setSkippedSetup] = useState(false);
   const [justSetUp, setJustSetUp] = useState(false);
-  const [safetyRevision, setSafetyRevision] = useState(0);
-  const refreshSafety = useCallback(() => setSafetyRevision((revision) => revision + 1), []);
+  const [expiredFeed, setExpiredFeed] = useState<{ accountId: string; route: FeedRoute; skippedSetup: boolean }>();
+  const expiredTokenCleanup = useRef<Promise<void> | undefined>(undefined);
+  const [safetyRevision, setSafetyRevision] = useState({ feed: 0, play: 0, profile: 0 });
+  const refreshSafety = (source: keyof typeof safetyRevision) => {
+    setSafetyRevision((revision) => ({ ...revision, [source]: revision[source] + 1 }));
+  };
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -120,9 +125,24 @@ export default function App() {
     setProfileCheckFailed(false);
     setSkippedSetup(false);
     setJustSetUp(false);
+    setExpiredFeed(undefined);
     updateSession();
     setRegistration(undefined);
     setScreen("welcome");
+  }
+
+  function expireFeed(token: string, route: FeedRoute) {
+    const expired = currentSession.current;
+    if (!expired || expired.accessToken !== token) return;
+    setExpiredFeed({ accountId: expired.session.account.id, route, skippedSetup });
+    updateSession();
+    setRegistration(undefined);
+    setOwnerProfile(undefined);
+    setProfileCheckFailed(false);
+    setSkippedSetup(false);
+    setJustSetUp(false);
+    setScreen("sign-in");
+    expiredTokenCleanup.current = clearAccessToken().catch(() => undefined);
   }
 
   function saveProfile(profile: OwnerProfile, fromSetup = false) {
@@ -148,7 +168,7 @@ export default function App() {
         <SafeAreaView style={{ flex: 1, backgroundColor: getTheme(mode).background }}>
           <StatusBar style={mode === "dark" ? "light" : "dark"} />
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
-            <AppShell header={header} justSetUp={justSetUp}
+            <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Feed" : "Book"}
               extra={[
                 ...(session.session.account.roles.includes("player") ? [{
                   name: "AI Coach",
@@ -169,11 +189,18 @@ export default function App() {
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
               play={session.session.account.roles.includes("player") ? (active) => <PlayScreen token={session.accessToken}
-                account={session.session.account} active={active} safetyRevision={safetyRevision} onBlocked={refreshSafety}
-                onRatingChanged={refreshRating} /> : undefined}
+                account={session.session.account} active={active} safetyRevision={safetyRevision.feed + safetyRevision.play + safetyRevision.profile}
+                externalSafetyRevision={safetyRevision.feed + safetyRevision.profile}
+                onBlocked={() => refreshSafety("play")} onRatingChanged={refreshRating} /> : undefined}
+              feed={session.session.account.roles.includes("player") ? (
+                <FeedScreen key={session.accessToken} token={session.accessToken}
+                  isMinor={session.session.account.isMinor} initialRoute={expiredFeed?.route}
+                  safetyRevision={safetyRevision.play + safetyRevision.profile} onSafetyChanged={() => refreshSafety("feed")}
+                  onSessionExpired={(route) => expireFeed(session.accessToken, route)} />
+              ) : undefined}
               profile={(active) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
                 profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} active={active}
-                safetyRevision={safetyRevision} onUnblocked={refreshSafety} onRatingRead={syncRating} />}
+                safetyRevision={safetyRevision.feed + safetyRevision.play} onUnblocked={() => refreshSafety("profile")} onRatingRead={syncRating} />}
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>
@@ -212,12 +239,19 @@ export default function App() {
                   <SignInScreen
                     initialEmail={registration?.account.email ?? ""}
                     accountCreated={!!registration}
+                    sessionExpired={!!expiredFeed}
                     onAuthenticated={async (login) => {
+                      await expiredTokenCleanup.current;
                       await storeAccessToken(login.accessToken);
                       setRegistration(undefined);
+                      if (expiredFeed?.accountId === login.session.account.id) {
+                        setSkippedSetup(expiredFeed.skippedSetup);
+                      } else {
+                        setExpiredFeed(undefined);
+                      }
                       updateSession(login);
                     }}
-                    onSwitch={() => { setRegistration(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
+                    onSwitch={() => { setRegistration(undefined); setExpiredFeed(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
                   />
                 ) : (
                   <WelcomeScreen

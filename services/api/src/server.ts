@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { createDeepLinkClubAdapter } from "@courtside/integrations";
 import { Pool } from "pg";
 import { createApiServer } from "./app.js";
+import { createSandboxEnrollmentPayments } from "./compete/enrollment-fixture.js";
+import { PostgresCompeteStore } from "./compete/postgres-store.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
 import { PostgresActivityStore } from "./db/postgres-activity-store.js";
@@ -44,6 +46,7 @@ function postgresStores(sandbox: boolean) {
   pools.push(auth, app, service);
   return {
     store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox),
+    compete: new PostgresCompeteStore(app, service, sandbox ? createSandboxEnrollmentPayments() : undefined),
     activity: new PostgresActivityStore(app, service), phaseReceipts: new PostgresPhaseReceipts(service),
     postgresCoach: new PostgresCoachStore(app, service),
   };
@@ -97,11 +100,11 @@ if (BOOKING_SANDBOX === "true") {
   server.listen(Number(PORT), "127.0.0.1");
 } else {
   const localSandbox = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname);
-  const { store, bookStore, activity, phaseReceipts, postgresCoach } = postgresStores(localSandbox);
+  const { store, bookStore, compete, activity, phaseReceipts, postgresCoach } = postgresStores(localSandbox);
   const stripe = createDelayedBookingFixture();
   function paymentUnavailable(): never { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); }
   const server = createApiServer({
-    store, origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
+    store, compete, origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
     activity, phaseReceipts, postgresCoach,
     booking: {
       store: bookStore,

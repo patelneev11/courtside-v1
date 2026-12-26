@@ -1,4 +1,5 @@
-import { withQuery, type Booking, type Page, type PageQuery } from "./bookings";
+import type { Booking } from "./bookings";
+import { withQuery, type Page, type PageQuery } from "./pagination";
 import { apiRequest } from "./client";
 
 export type PlayOverview = { leagues: string; matches: string; gauntletRuns: string };

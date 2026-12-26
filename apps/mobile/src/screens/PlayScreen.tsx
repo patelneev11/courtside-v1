@@ -26,8 +26,9 @@ function MatchCard({ match, userId, onOpen }: { match: SinglesMatch; userId: str
   </PlayColumn></Card>;
 }
 
-export function PlayScreen({ token, account, active, safetyRevision, onBlocked, onRatingChanged }: {
+export function PlayScreen({ token, account, active, safetyRevision, externalSafetyRevision, onBlocked, onRatingChanged }: {
   token: string; account: Account; active: boolean; safetyRevision: number; onBlocked: () => void; onRatingChanged?: () => void;
+  externalSafetyRevision?: number;
 }) {
   const [routes, setRoutes] = useState<Route[]>([{ name: "Play" }]);
   const [leaguesOpened, setLeaguesOpened] = useState(false);
@@ -105,13 +106,14 @@ export function PlayScreen({ token, account, active, safetyRevision, onBlocked, 
       <MoreResults page={matches} />
     </>}
     {route.name === "Match" && !denied && <MatchScreen key={route.id} token={token} userId={account.id} id={route.id}
-      onBack={back} onChange={refreshMatches} onBlocked={onBlocked} onRestricted={restrict} />}
+      safetyRevision={externalSafetyRevision} onBack={back} onChange={refreshMatches} onBlocked={onBlocked} onRestricted={restrict} />}
     {route.name === "Match" && denied && <>
       <RouteHeading>Schedule match</RouteHeading>
       <Button variant="ghost" onPress={back}>Back</Button><Text>{competitionNotice}</Text>
     </>}
     {(route.name === "Gauntlet" || route.name === "Run") && <GauntletScreen token={token} eligible={eligible}
       checkingEligibility={matches.loading} runId={route.name === "Run" ? route.id : undefined} revision={safetyRevision}
+      externalSafetyRevision={externalSafetyRevision}
       onBack={back} onRun={(id) => go({ name: "Run", id })} onBackFromRun={back} onMatch={openMatch} onBlocked={onBlocked} onRestricted={restrict} />}
     {route.name === "Leaderboards" && <LeaderboardScreen token={token} eligible={eligible}
       checkingEligibility={matches.loading} revision={safetyRevision} onBack={back} onRestricted={restrict} />}

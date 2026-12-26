@@ -2,11 +2,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 import { Button, Modal, Text, useTheme } from "@courtside/ui/native";
 import { fonts, minTouchTarget, radii, spacing, typeScale } from "@courtside/ui/tokens";
-import { blockPlayer, reportPlayer, type ReportReason, type SafetyTarget } from "../api/safety";
+import { createSafetyBlock, createSafetyReport, type SafetyReportReason, type SafetyTarget } from "../api/safety";
 import { code, usePlayWrite } from "./play-data";
 import { focusPlayTarget, PlayChoice, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
 
-const reasons: Record<ReportReason, string> = {
+const reasons: Record<SafetyReportReason, string> = {
   harassment: "Harassment", unsafe_conduct: "Unsafe conduct", inappropriate_content: "Inappropriate content", other: "Other",
 };
 
@@ -20,7 +20,7 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
   const reportRef = useRef<View>(null);
   const returnFocus = useRef<View>(null);
   const [dialog, setDialog] = useState<"block" | "report">();
-  const [reason, setReason] = useState<ReportReason>();
+  const [reason, setReason] = useState<SafetyReportReason>();
   const [details, setDetails] = useState("");
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
@@ -51,13 +51,13 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
     const body = reason ? { target: reportTarget, reason, ...(details.trim() ? { details: details.trim() } : {}) } : undefined;
     void write.run(JSON.stringify({ target: reportTarget, block, body }), async (key) => {
       if (block) {
-        await blockPlayer(token, reportTarget, key);
+        await createSafetyBlock(token, reportTarget, key);
         returnFocus.current = reportRef.current;
         setBlockedTarget(reportTarget);
         setNotice("Player blocked.");
         onBlocked();
       } else if (body) {
-        await reportPlayer(token, body, key);
+        await createSafetyReport(token, body, key);
         setNotice("Report sent.");
         setDetails("");
         setReason(undefined);
@@ -100,7 +100,7 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
               <View accessibilityRole="radiogroup" accessibilityLabel="Reason" aria-labelledby={reasonLabelId}
                 aria-invalid={reasonError ? true : undefined} aria-describedby={reasonError ? reasonErrorId : undefined}
                 style={{ gap: spacing.sm }}>
-                {(Object.keys(reasons) as ReportReason[]).map((value) => <PlayChoice key={value} label={reasons[value]}
+                {(Object.keys(reasons) as SafetyReportReason[]).map((value) => <PlayChoice key={value} label={reasons[value]}
                   checked={reason === value} disabled={write.busy} error={reasonError} errorId={reasonErrorId}
                   onPress={() => { setReason(value); setReasonError(undefined); setProblem(undefined); }} />)}
               </View>

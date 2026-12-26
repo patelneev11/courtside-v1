@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { Booking, BookingInput } from "./api";
 import { AuthError } from "./auth";
 
-type Attempt = { target: string; key: string; bookingId?: string; startedAt?: number };
+export type Attempt = { target: string; key: string; bookingId?: string; startedAt?: number };
 const eventName = "courtside:booking-attempt";
 const storageKey = (accountId: string) => `courtside:attempts:${accountId}`;
 
@@ -42,6 +42,12 @@ export function startAttempt(accountId: string, target: string) {
   if (current.length) throw new Error("Another booking is still in progress");
   const attempt = { target, key: crypto.randomUUID(), startedAt: Date.now() };
   save(key, [...current, attempt]);
+  return attempt.key;
+}
+
+export function replayAttempt(accountId: string, attempt: Attempt) {
+  if (!attempts(storageKey(accountId)).some(({ target, key, bookingId }) =>
+    target === attempt.target && key === attempt.key && !bookingId)) throw new Error("The booking attempt has changed");
   return attempt.key;
 }
 

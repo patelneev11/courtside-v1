@@ -1,31 +1,49 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
 import { ArrowNavigationContext, RouteFocusContext } from "./RouteHeading";
-type Extra = { name: string; render: (active: boolean, go: (tab: string) => void) => ReactNode };
 
-export function AppShell({ header, book, play, profile, justSetUp, extra = [] }: {
-  header: ReactNode; book: (seePlans: () => void) => ReactNode; play?: (active: boolean) => ReactNode;
-  profile: (active: boolean) => ReactNode; justSetUp?: boolean; extra?: Extra[];
+type Extra = { name: string; render: (active: boolean, go: (tab: string) => void) => ReactNode };
+export type FeedNavigation = { active: boolean; getScrollPosition: () => number; scrollTo: (y: number) => void };
+export const FeedNavigationContext = createContext<FeedNavigation | undefined>(undefined);
+
+export function AppShell({ header, book, play, feed, profile, justSetUp, initialTab = "Book", extra = [] }: {
+  header: ReactNode; book: (seePlans: () => void) => ReactNode; feed?: ReactNode;
+  play?: (active: boolean) => ReactNode; profile: (active: boolean) => ReactNode; justSetUp?: boolean; initialTab?: "Book" | "Feed"; extra?: Extra[];
 }) {
   const theme = useTheme();
-  const panels: Extra[] = [...(play ? [{ name: "Play", render: play }] : []), ...extra];
-  const tabs = ["Book", ...panels.map((item) => item.name), "Profile"];
   const { width } = useWindowDimensions();
-  const [tab, setTab] = useState("Book");
-  const [opened, setOpened] = useState<string[]>([]);
+  const hasFeed = feed !== undefined;
+  const tabs = ["Book", ...(play ? ["Play"] : []), ...(hasFeed ? ["Feed"] : []), ...extra.map((item) => item.name), "Profile"];
+  const [selectedTab, setTab] = useState<string>(hasFeed ? initialTab : "Book");
+  const tab = tabs.includes(selectedTab) ? selectedTab : "Book";
+  const [hasOpenedPlay, setHasOpenedPlay] = useState(false);
+  const [hasOpenedFeed, setHasOpenedFeed] = useState(tab === "Feed");
+  const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
+  const [openedExtra, setOpenedExtra] = useState<string[]>([]);
+  const arrowed = useRef(false);
   const scroll = useRef<ScrollView>(null);
+  const position = useRef(0);
   const content = useRef<View>(null);
   const tabRefs = useRef<(View | null)[]>([]);
-  const arrowed = useRef(false);
+  const getScrollPosition = useCallback(() => position.current, []);
+  const scrollTo = useCallback((y: number) => {
+    position.current = y;
+    scroll.current?.scrollTo({ y, animated: false });
+  }, []);
 
   function selectTab(name: string, fromTablist = false) {
     arrowed.current = fromTablist;
-    if (name === tab) return;
-    scroll.current?.scrollTo({ y: 0, animated: false });
+    if (name === tab || !tabs.includes(name)) return;
+    scrollTo(0);
     setTab(name);
-    setOpened((current) => current.includes(name) ? current : [...current, name]);
+    if (name === "Play") setHasOpenedPlay(true);
+    if (name === "Feed") setHasOpenedFeed(true);
+    if (name === "Profile") setHasOpenedProfile(true);
+    if (extra.some((item) => item.name === name)) {
+      setOpenedExtra((current) => current.includes(name) ? current : [...current, name]);
+    }
   }
 
   function navigateTabs(event: KeyboardEvent, index: number) {
@@ -41,39 +59,55 @@ export function AppShell({ header, book, play, profile, justSetUp, extra = [] }:
   return (
     <ArrowNavigationContext.Provider value={arrowed}>
       <View style={{ flex: 1 }}>
-        <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
+        <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"
+          onScroll={(event) => { position.current = event.nativeEvent.contentOffset.y; }}
+          scrollEventThrottle={16} contentContainerStyle={{ flexGrow: 1 }}>
           <ScreenContainer>
-            <View style={{ gap: spacing.xl, width: "100%", maxWidth: tab === "Play" && Platform.OS === "web" && width >= 768 ? 960 : 480, alignSelf: "center" }}>
-              {Platform.OS === "web" && <Pressable accessibilityRole="link" accessibilityLabel="Skip to content"
-                onPress={() => content.current?.focus()}
-                {...{ onKeyDown: (event: KeyboardEvent) => {
-                  if (event.key !== " ") return;
-                  event.preventDefault();
-                  content.current?.focus();
-                } }}
-                style={{ alignSelf: "flex-start", minHeight: minTouchTarget, minWidth: minTouchTarget, justifyContent: "center" }}>
-                <Text>Skip to content</Text>
-              </Pressable>}
+            <View style={{ gap: spacing.xl, width: "100%", maxWidth: tab === "Feed" ? (width >= 1024 ? 1120 : 640)
+              : tab === "Play" && Platform.OS === "web" && width >= 768 ? 960 : 480, alignSelf: "center" }}>
+              {Platform.OS === "web" && (
+                <Pressable accessibilityRole="link" accessibilityLabel="Skip to content" onPress={() => content.current?.focus()}
+                  {...{ onKeyDown: (event: KeyboardEvent) => {
+                    if (event.key !== " ") return;
+                    event.preventDefault();
+                    content.current?.focus();
+                  } }}
+                  style={{ alignSelf: "flex-start", minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center" }}>
+                  <Text variant="label">Skip to content</Text>
+                </Pressable>
+              )}
               {header}
-              {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
-              <View ref={content} {...(Platform.OS === "web" ? { tabIndex: -1, role: "main" } : {})}>
-                {opened.includes("Profile") && <RouteFocusContext.Provider value={tab === "Profile"}>
-                  <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile(tab === "Profile")}</View>
+              <View ref={content} {...(Platform.OS === "web" ? { tabIndex: -1, role: "main" } : {})} style={{ gap: spacing.xl }}>
+                {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
+                <RouteFocusContext.Provider value={tab === "Book"}>
+                  <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
+                </RouteFocusContext.Provider>
+                {hasOpenedPlay && play && <RouteFocusContext.Provider value={tab === "Play"}>
+                  <View style={{ display: tab === "Play" ? "flex" : "none" }}>{play(tab === "Play")}</View>
                 </RouteFocusContext.Provider>}
-                {panels.map((item) => opened.includes(item.name) && (
+                {hasFeed && hasOpenedFeed && (
+                  <RouteFocusContext.Provider value={tab === "Feed"}>
+                    <View style={{ display: tab === "Feed" ? "flex" : "none" }}>
+                      <FeedNavigationContext.Provider value={{ active: tab === "Feed", getScrollPosition, scrollTo }}>
+                        {feed}
+                      </FeedNavigationContext.Provider>
+                    </View>
+                  </RouteFocusContext.Provider>
+                )}
+                {extra.map((item) => openedExtra.includes(item.name) && (
                   <RouteFocusContext.Provider key={item.name} value={tab === item.name}>
                     <View style={{ display: tab === item.name ? "flex" : "none" }}>{item.render(tab === item.name, selectTab)}</View>
                   </RouteFocusContext.Provider>
                 ))}
-                <RouteFocusContext.Provider value={tab === "Book"}>
-                  <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
-                </RouteFocusContext.Provider>
+                {hasOpenedProfile && <RouteFocusContext.Provider value={tab === "Profile"}>
+                  <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile(tab === "Profile")}</View>
+                </RouteFocusContext.Provider>}
               </View>
             </View>
           </ScreenContainer>
         </ScrollView>
         <View accessibilityRole="tablist" accessibilityLabel="Main navigation"
-          style={{ flexDirection: "row", borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
+          style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
           {tabs.map((name, index) => {
             const selected = tab === name;
             return (

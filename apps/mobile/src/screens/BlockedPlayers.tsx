@@ -1,13 +1,13 @@
 import { useCallback, useState } from "react";
 import { Button, Card, Text } from "@courtside/ui/native";
 import type { Page } from "../api/bookings";
-import { listBlocks, removeBlock, type SafetyBlock } from "../api/safety";
+import { deleteSafetyBlock, listSafetyBlocks, type SafetyBlockSummary } from "../api/safety";
 import { code, displayTime, usePlayPage, usePlayWrite } from "./play-data";
 import { MoreResults, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
 
 export function BlockedPlayers({ token, revision, onUnblocked }: { token: string; revision: number; onUnblocked: () => void }) {
-  const read = useCallback((cursor?: string) => listBlocks(token, { cursor }), [token]);
-  const page = usePlayPage<SafetyBlock, Page<SafetyBlock>>(read, revision);
+  const read = useCallback((cursor?: string) => listSafetyBlocks(token, { cursor }), [token]);
+  const page = usePlayPage<SafetyBlockSummary, Page<SafetyBlockSummary>>(read, revision);
   const write = usePlayWrite();
   const [removing, setRemoving] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -18,7 +18,7 @@ export function BlockedPlayers({ token, revision, onUnblocked }: { token: string
     setError(undefined);
     setRemoving(id);
     void write.run(id, async (key) => {
-      await removeBlock(token, id, key);
+      await deleteSafetyBlock(token, id, key);
       setNotice("Block removed.");
       onUnblocked();
       page.retry();

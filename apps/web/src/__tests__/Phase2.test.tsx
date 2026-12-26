@@ -103,7 +103,7 @@ it("waits for session, exposes one active navigation item and moves between Book
   expect(screen.getByText("Checking your session…")).toBeTruthy();
   expect(screen.queryByRole("navigation")).toBeNull();
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getAllByRole("link")).toHaveLength(5);
+  expect(within(nav).getAllByRole("link")).toHaveLength(6);
   expect(within(nav).getByRole("link", { name: "Coach Dashboard" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Book", current: "page" })).toBeTruthy();
   expect(screen.getByRole("main")).toBeTruthy();
@@ -325,7 +325,7 @@ it("does not show or load the Coach Dashboard for a player even if a coach profi
   render(<AppShell><CoachDashboard /></AppShell>);
   const nav = await screen.findByRole("navigation");
   await screen.findByRole("heading", { name: "Coach access" });
-  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Feed", "AI Coach", "Profile"]);
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/profiles/coach/me"))).toBe(false);
 });
 
@@ -363,6 +363,39 @@ it("blocks new bookings during an ambiguous write and reads live status on repla
   expect(screen.getByRole("link", { name: "Book on External Tennis site" })).toBeTruthy();
   const keys = fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
   expect(keys).toEqual([JSON.parse(stored)[0].key, JSON.parse(stored)[0].key]);
+});
+
+it("replays from the recovery banner after the original court time disappears", async () => {
+  const create = vi.fn().mockImplementationOnce(() => { throw new TypeError("Response lost"); }).mockReturnValue(booking);
+  const availability = vi.fn().mockReturnValueOnce(page(slot)).mockReturnValue(page());
+  const read = vi.fn().mockReturnValueOnce(fail("UNKNOWN", 503)).mockReturnValue({ ...booking, status: "cancelled" });
+  const fetch = backend({ "/clubs": () => page(club), "/clubs/club/availability": availability,
+    "POST /bookings": create, "/bookings/booking": read });
+  const first = render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  await screen.findByText(/Retry this attempt/);
+  const storageKey = "courtside:attempts:";
+  const stored = sessionStorage.getItem(storageKey)!;
+  first.unmount();
+
+  render(<Courts />);
+  await screen.findByText("No times available for these filters.");
+  expect(screen.queryByRole("button", { name: /Court 3, Metro Tennis/ })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Retry booking attempt" }));
+  await screen.findByText(/We couldn’t verify this booking/);
+  expect(sessionStorage.getItem(storageKey)).toBe(stored);
+
+  await userEvent.click(screen.getByRole("button", { name: "Retry booking attempt" }));
+  expect((await screen.findByRole("link", { name: "Check booking status" })).getAttribute("href")).toBe("/bookings?booking=booking");
+  expect(screen.queryByRole("button", { name: "Retry booking attempt" })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(sessionStorage.getItem(storageKey)).toBe("[]");
+  const writes = fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => ({
+    target: init?.body, key: new Headers(init?.headers).get("Idempotency-Key"),
+  }));
+  const [attempt] = JSON.parse(stored);
+  expect(writes).toEqual(Array(3).fill({ target: attempt.target, key: attempt.key }));
 });
 
 it("retains a lesson replay key if the live status cannot be verified", async () => {
@@ -564,7 +597,10 @@ it.each([
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
   expect(await screen.findByText(message)).toBeTruthy();
   if (code === "AGE_INELIGIBLE" || code === "MINOR_BOOKING_RESTRICTED") {
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Can’t join this class" }).disabled).toBe(true);
     expect(screen.getByRole("link", { name: "Browse classes" }).getAttribute("href")).toBe("#nearby-classes");
+    await userEvent.type(screen.getByLabelText("Class code"), "b");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Find class" }).disabled).toBe(false);
   }
 });
 
@@ -586,9 +622,11 @@ it.each(["lesson", "class"] as const)("offers a route back after an age refusal 
   await userEvent.click(screen.getByRole("button", { name: kind === "lesson" ? "Continue to payment" : "Join class" }));
   if (kind === "lesson") {
     await screen.findByText(/couldn’t verify your age for this lesson/);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Can’t book this lesson" }).disabled).toBe(true);
     expect(screen.getByRole("link", { name: "Back to coaches" }).getAttribute("href")).toBe("/book?tab=coaches&city=Austin");
   } else {
     await screen.findByText(/This class isn’t available to minors/);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Can’t join this class" }).disabled).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Back to classes" }));
     expect(onBack).toHaveBeenCalledTimes(1);
   }
@@ -658,6 +696,36 @@ it.each([false, true])("recovers a lost cancellation across remounts (check acti
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toBe(keys[0]);
   expect(sessionStorage.getItem("courtside:cancellation:booking:attempt")).toBeNull();
+});
+
+it.each([false, true])("preserves the cancellation key on a pre-POST session failure (replay: %s)", async (replay) => {
+  const cancel = vi.fn(() => ({ ...booking, status: "cancelled" }));
+  const session = vi.fn().mockReturnValueOnce(fail("UNAUTHENTICATED", 401)).mockReturnValue({ csrfToken: "session-csrf" });
+  const fetch = backend({ "/auth/session": session, "/bookings/booking": () => booking, "/clubs": () => page(club),
+    "POST /bookings/booking/cancel": cancel });
+  const lock = "courtside:cancellation:booking";
+  if (replay) {
+    sessionStorage.setItem(lock, "locked");
+    sessionStorage.setItem(`${lock}:attempt`, "original-cancellation-key");
+  }
+  render(<Bookings initialId={booking.id} />);
+  if (!replay) await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
+  const surface = replay ? screen : within(screen.getByRole("dialog"));
+  const label = replay ? "Retry cancellation attempt" : "Cancel booking";
+  await userEvent.click(await surface.findByRole("button", { name: label }));
+  await surface.findByText("No new cancellation request was sent. Try again.");
+  expect(cancel).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(lock)).toBe(replay ? "locked" : null);
+  const key = sessionStorage.getItem(`${lock}:attempt`);
+  expect(key).toBeTruthy();
+  if (replay) expect(key).toBe("original-cancellation-key");
+
+  await userEvent.click(surface.getByRole("button", { name: label }));
+  await screen.findByRole("heading", { name: "Cancelled" });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  const write = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+  expect(new Headers(write?.[1]?.headers).get("Idempotency-Key")).toBe(key);
+  expect(sessionStorage.getItem(`${lock}:attempt`)).toBeNull();
 });
 
 it.each(["create", "cancel"])("shows Retry-After for a rate-limited booking %s without leaving an ambiguity lock", async (operation) => {
@@ -768,7 +836,7 @@ it("omits unshipped controls on Profile and styles the rating metrics", async ()
   });
   render(<AppShell><Profile /></AppShell>);
   expect((await screen.findByText("3.4")).className).toBe("cs-metric");
-  expect(screen.getByText("1500").className).toBe("cs-metric");
+  expect(screen.getByText("1500").style.fontFamily).toContain("JetBrains Mono");
   await screen.findByText("No active player trial.");
   expect(screen.getByRole("region", { name: "Membership and billing" }).id).toBe("membership");
   expect(screen.getByText("Billing source: Apple App Store")).toBeTruthy();

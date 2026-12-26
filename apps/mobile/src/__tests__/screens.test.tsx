@@ -469,6 +469,9 @@ describe("authenticated mobile shell and profile", () => {
   it("keeps focus in the tablist during arrow-key navigation and focuses the heading on activation", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    fetchMock.mockImplementation(async (input) => new URL(String(input)).pathname.endsWith("/play")
+      ? Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" })
+      : Response.json({ items: [], nextCursor: null }));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     tab("Book").focus();
@@ -476,13 +479,16 @@ describe("authenticated mobile shell and profile", () => {
     await screen.findByRole("heading", { name: "Play" });
     expect(document.activeElement).toBe(tab("Play"));
     fireEvent.keyDown(tab("Play"), { key: "ArrowRight" });
+    await screen.findByText("No posts yet.");
+    expect(document.activeElement).toBe(tab("Feed"));
+    fireEvent.keyDown(tab("Feed"), { key: "ArrowRight" });
     await screen.findByRole("heading", { name: "Analyze a clip" });
     await act(async () => {});
     expect(document.activeElement).toBe(tab("AI Coach"));
 
     fireEvent.keyDown(tab("AI Coach"), { key: "ArrowLeft" });
     await act(async () => {});
-    expect(document.activeElement).toBe(tab("Play"));
+    expect(document.activeElement).toBe(tab("Feed"));
 
     fireEvent.click(tab("AI Coach"));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Analyze a clip" })));
@@ -533,21 +539,34 @@ describe("authenticated mobile shell and profile", () => {
     expect(screen.getByText("Established")).toBeTruthy();
   });
 
-  it("starts on Book for a completed profile and navigates the shipped tabs", async () => {
+  it("starts on Book and lazily opens Play and Feed by keyboard", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Play", "AI Coach", "Profile"]);
+      .toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    for (const name of ["Feed", "Earnings"]) expect(screen.queryByRole("tab", { name })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Earnings" })).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/play"))).toBe(false);
+    fetchMock.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+      return Response.json({ items: [], nextCursor: null });
+    });
+    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    expect(tab("Play").getAttribute("aria-selected")).toBe("true");
+    await screen.findByText("No matches yet.");
+    fireEvent.keyDown(tab("Play"), { key: "ArrowRight" });
+    expect(tab("Feed").getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("No posts yet.")).toBeTruthy();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.keyDown(tab("Book"), { key: "End" });
+    fireEvent.keyDown(tab("Feed"), { key: "End" });
     expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Profile" })).toBeTruthy();
     await screen.findByText("Masters");
@@ -556,6 +575,53 @@ describe("authenticated mobile shell and profile", () => {
     expect(document.activeElement).toBe(tab("Book"));
     fireEvent.click(button("Night Session"));
     expect(button("Day Session")).toBeTruthy();
+  });
+
+  it("refreshes mounted Feed and Play after a successful Profile unblock, but not after a failed write", async () => {
+    restoreAccount();
+    let unblockStatus = 500;
+    let blocked = true;
+    let feedReads = 0;
+    let matchReads = 0;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => fetchMock(input, init));
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/profiles/player/me")) return Response.json(playerProfile);
+      if (path.endsWith("/me/entitlements")) return Response.json(entitlements);
+      if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+      if (path.endsWith("/matches")) matchReads++;
+      if (path.endsWith("/safety/blocks/b1") && init?.method === "DELETE") {
+        if (unblockStatus !== 204) return apiError("INTERNAL_ERROR", unblockStatus);
+        blocked = false;
+        return new Response(null, { status: 204 });
+      }
+      if (path.endsWith("/safety/blocks")) return Response.json({
+        items: blocked ? [{ id: "b1", displayLabel: "Opponent", createdAt: account.createdAt }] : [], nextCursor: null,
+      });
+      if (path.endsWith("/feed")) {
+        feedReads++;
+        return Response.json({ items: blocked ? [] : [{
+          id: "p1", authorDisplayName: "Opponent", text: "Back on court.", visibility: "community",
+          kudosCount: 0, viewerHasKudos: false, viewerIsAuthor: false, commentCount: 0, createdAt: account.createdAt,
+        }], nextCursor: null });
+      }
+      return Response.json({ items: [], nextCursor: null });
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Play" }));
+    await screen.findByText("No matches yet.");
+    fireEvent.click(tab("Feed"));
+    await screen.findByText("No posts yet.");
+    fireEvent.click(tab("Profile"));
+    fireEvent.click(await screen.findByRole("button", { name: "Unblock Opponent" }));
+    await screen.findByText("We couldn't remove this block. Try again.");
+    expect([feedReads, matchReads]).toEqual([1, 1]);
+    unblockStatus = 204;
+    fireEvent.click(button("Unblock Opponent"));
+    await screen.findByText("Block removed.");
+    fireEvent.click(tab("Feed"));
+    expect(await screen.findByText("Back on court.")).toBeTruthy();
+    await waitFor(() => expect([feedReads, matchReads]).toEqual([2, 2]));
   });
 
   it("validates and saves the minor player's setup and seeds the selected band without exposing the profile", async () => {
@@ -674,6 +740,18 @@ describe("authenticated mobile shell and profile", () => {
     expect(screen.queryByRole("button", { name: "See plans" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Starter Coach" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Masters" })).toBeNull();
+  });
+
+  it("keeps Feed and its requests out of coach-only accounts", async () => {
+    restoreAccount({ roles: ["coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(coachProfile)).mockResolvedValueOnce(Response.json(entitlements));
+    render(<App />);
+    const navigation = await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(navigation).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Book", "Schedule", "Earnings", "Profile"]);
+    fireEvent.keyDown(tab("Book"), { key: "End" });
+    expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
+    await screen.findByRole("heading", { name: "Coach card" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
   });
 
   it("does not let a late save from the signed-out account bypass the next account's setup", async () => {

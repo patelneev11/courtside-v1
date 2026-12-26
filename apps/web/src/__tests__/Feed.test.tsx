@@ -269,6 +269,28 @@ it("confirms deletion of owned posts, preserves the card on error, and removes i
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Feed" }).parentElement));
 });
 
+it("removes refreshed kudos on the first press when the feed snapshot is stale", async () => {
+  const give = vi.fn(noContent);
+  const remove = vi.fn(noContent);
+  const fresh = { ...post, viewerHasKudos: true, kudosCount: 5, commentCount: 4 };
+  const detail = vi.fn().mockReturnValueOnce(fresh).mockReturnValueOnce({ ...fresh, viewerHasKudos: false, kudosCount: 4 });
+  mount({
+    "/feed": () => page([post]), "/feed/posts/post-1": detail,
+    "PUT /feed/posts/post-1/kudos": give, "DELETE /feed/posts/post-1/kudos": remove,
+  });
+  await screen.findByRole("button", { name: "2 kudos — not given", pressed: false });
+  submit("View post");
+  const kudos = await screen.findByRole("button", { name: "5 kudos — given", pressed: true });
+  expect(button("4 comments")).toBeTruthy();
+  await userEvent.click(kudos);
+  expect(await screen.findByRole("button", { name: "4 kudos — not given", pressed: false })).toBeTruthy();
+  expect(remove).toHaveBeenCalledOnce();
+  expect(give).not.toHaveBeenCalled();
+  submit("Close post details");
+  expect(button("4 kudos — not given")).toBeTruthy();
+  expect(button("4 comments")).toBeTruthy();
+});
+
 it("refreshes post detail, retries network failures, and hides a now-unavailable thread", async () => {
   const detail = vi.fn().mockRejectedValueOnce(new TypeError("offline"))
     .mockReturnValueOnce({ ...post, text: "Current rally" });

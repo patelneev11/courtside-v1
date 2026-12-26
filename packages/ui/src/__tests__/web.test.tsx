@@ -80,6 +80,25 @@ describe.each(["light", "dark"] as const)("%s web components", (mode) => {
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 
+  it("includes named inputs in native form data", () => {
+    render(
+      <ThemeProvider mode={mode}>
+        <form aria-label="Create account">
+          <Input name="email" label="Email" type="email" />
+          <Input name="invite" label="Invite code" defaultValue="CLUB" disabled />
+        </form>
+      </ThemeProvider>,
+    );
+
+    const email = screen.getByRole<HTMLInputElement>("textbox", { name: "Email" });
+    const form = screen.getByRole<HTMLFormElement>("form", { name: "Create account" });
+    expect(new FormData(form).get("email")).toBe("");
+    fireEvent.change(email, { target: { value: "ace@example.com" } });
+    const data = new FormData(form);
+    expect(data.get("email")).toBe("ace@example.com");
+    expect(data.has("invite")).toBe(false);
+  });
+
   it("labels fields and handles empty, edited, invalid and disabled inputs", () => {
     const onChangeText = vi.fn();
     render(

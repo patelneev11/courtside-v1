@@ -87,7 +87,7 @@ export function Button({
 }
 
 export function Input({
-  label, placeholder, helperText, error, required, disabled, type = "text", value, defaultValue, onChangeText,
+  label, name, placeholder, helperText, error, required, disabled, type = "text", value, defaultValue, onChangeText,
 }: InputProps) {
   const theme = useTheme();
   const id = useId();
@@ -97,6 +97,7 @@ export function Input({
       <label htmlFor={id} style={textStyle("label")}>{label}{required && <span aria-hidden="true"> *</span>}</label>
       <input
         id={id}
+        name={name}
         data-courtside-input=""
         type={type}
         placeholder={placeholder}

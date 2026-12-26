@@ -1948,6 +1948,34 @@ paths:
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
   /safety/blocks:
+    get:
+      operationId: listMySafetyBlocks
+      tags: [Safety]
+      summary: List the caller’s active blocks
+      description: >-
+        Owner-only. Lists blocks created by the caller, newest first, including their IDs for unblocking. A display label is limited to a name the caller was entitled to see when creating the block and that is still permitted by non-block privacy rules; otherwise it is null. Never return the other account’s ID or contact, age or location data.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List the caller’s active blocks
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafetyBlockPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
     post:
       operationId: createSafetyBlock
       tags: [Safety]
@@ -3479,6 +3507,19 @@ components:
       required: [id]
       properties:
         id: { type: string, format: uuid }
+    SafetyBlockSummary:
+      type: object
+      required: [id, displayLabel, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        displayLabel: { type: [string, 'null'], minLength: 1, maxLength: 120 }
+        createdAt: { type: string, format: date-time }
+    SafetyBlockPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SafetyBlockSummary' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
     CreateSafetyReportInput:
       type: object
       additionalProperties: false

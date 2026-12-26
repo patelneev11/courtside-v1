@@ -64,6 +64,7 @@ DROP FUNCTION app_private.replace_schedule_proposal();
 DROP FUNCTION app_private.stamp_proposal_resolution();
 DROP FUNCTION app_private.reject_deleted_job_result();
 DROP FUNCTION app_private.is_match_participant(uuid);
+DROP FUNCTION app_private.is_proposal_booking_live(uuid);
 DROP SCHEMA app_private;
 
 COMMIT;

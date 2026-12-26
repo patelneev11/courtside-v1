@@ -704,6 +704,19 @@ AS $$
   );
 $$;
 
+-- The responder cannot read the proposer's booking under RLS.
+CREATE FUNCTION app_private.is_proposal_booking_live(wanted uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT FROM app.match_schedule_proposals p WHERE p.id = wanted
+      AND (p.booking_id IS NULL OR EXISTS (
+        SELECT FROM app.court_bookings b WHERE b.id = p.booking_id AND b.player_id = p.proposed_by
+          AND b.status = 'confirmed' AND b.starts_at <= p.starts_at AND b.ends_at >= p.ends_at
+      ))
+  );
+$$;
+
 CREATE FUNCTION app_private.is_job_feedback_visible(wanted uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
@@ -946,6 +959,7 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app_private FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.purge_ai_coach_job(uuid), app.purge_clip(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.purge_ai_coach_job(uuid), app.purge_clip(uuid) TO courtside_service;
 GRANT EXECUTE ON FUNCTION app_private.is_match_participant(uuid) TO courtside_app;
+GRANT EXECUTE ON FUNCTION app_private.is_proposal_booking_live(uuid) TO courtside_app;
 GRANT EXECUTE ON FUNCTION app_private.is_adult(uuid), app_private.is_clip_usable(uuid),
   app_private.is_job_feedback_visible(uuid) TO courtside_app, courtside_service;
 GRANT EXECUTE ON FUNCTION app_private.is_adult(uuid), app_private.is_blocked(uuid),
@@ -1173,7 +1187,12 @@ CREATE POLICY match_schedule_propose ON app.match_schedule_proposals FOR INSERT 
 CREATE POLICY match_schedule_respond ON app.match_schedule_proposals FOR UPDATE TO courtside_app
   USING (status = 'pending' AND proposed_by <> app.current_user_id()
     AND EXISTS (SELECT FROM app.matches m WHERE m.id = match_schedule_proposals.match_id))
-  WITH CHECK (status IN ('accepted', 'declined'));
+  WITH CHECK (
+    status = 'declined' OR (status = 'accepted' AND app_private.is_proposal_booking_live(id) AND EXISTS (
+      SELECT FROM app.matches m WHERE m.id = match_schedule_proposals.match_id
+        AND m.status IN ('unscheduled', 'scheduled')
+    ))
+  );
 
 CREATE POLICY match_scores_read_participants ON app.match_score_confirmations FOR SELECT TO courtside_app
   USING (EXISTS (SELECT FROM app.matches m WHERE m.id = match_score_confirmations.match_id));

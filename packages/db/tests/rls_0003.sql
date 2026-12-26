@@ -829,4 +829,46 @@ $$;
 RESET ROLE;
 \echo 'PASS: blocked players can edit their own match log but not link to other matches'
 
+-- A proposal cannot be accepted once its booking or match is no longer live.
+INSERT INTO app.matches (id, source, player_a_id, player_b_id) VALUES
+  ('40000000-0000-4000-8000-000000000008', 'casual',
+   '00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-00000000000d');
+INSERT INTO app.court_availability (id, club_id, court_id, starts_at, ends_at, price_cents) VALUES
+  ('40000000-0000-4000-8000-000000000009', '20000000-0000-4000-8000-000000000001',
+   '21000000-0000-4000-8000-000000000001', '2036-01-01 10:00Z', '2036-01-01 11:00Z', 0);
+INSERT INTO app.court_bookings (id, player_id, club_id, court_id, availability_id, starts_at, ends_at, status)
+  VALUES ('40000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-000000000003',
+    '20000000-0000-4000-8000-000000000001', '21000000-0000-4000-8000-000000000001',
+    '40000000-0000-4000-8000-000000000009', '2036-01-01 10:00Z', '2036-01-01 11:00Z', 'confirmed');
+INSERT INTO app.match_schedule_proposals (match_id, proposed_by, starts_at, ends_at, booking_id) VALUES
+  ('40000000-0000-4000-8000-000000000008', '00000000-0000-4000-8000-000000000003',
+   '2036-01-01 10:00Z', '2036-01-01 11:00Z', '40000000-0000-4000-8000-00000000000a');
+
+CREATE FUNCTION pg_temp.accept_as_opponent(allowed boolean) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+  accept constant text := 'UPDATE app.match_schedule_proposals SET status = ''accepted''
+    WHERE match_id = ''40000000-0000-4000-8000-000000000008''';
+BEGIN
+  SET LOCAL ROLE courtside_app;
+  PERFORM set_config('app.current_user_id', '00000000-0000-4000-8000-00000000000d', true);
+  IF allowed THEN
+    PERFORM pg_temp.expect_rows(accept, 1);
+  ELSE
+    PERFORM pg_temp.expect_denied(accept);
+  END IF;
+  RESET ROLE;
+END;
+$$;
+
+UPDATE app.matches SET status = 'awaiting_confirmation' WHERE id = '40000000-0000-4000-8000-000000000008';
+SELECT pg_temp.accept_as_opponent(false);
+UPDATE app.matches SET status = 'unscheduled' WHERE id = '40000000-0000-4000-8000-000000000008';
+SAVEPOINT live_proposal;
+SELECT pg_temp.accept_as_opponent(true);
+ROLLBACK TO SAVEPOINT live_proposal;
+UPDATE app.court_bookings SET status = 'cancelled' WHERE id = '40000000-0000-4000-8000-00000000000a';
+SELECT pg_temp.accept_as_opponent(false);
+\echo 'PASS: schedule proposals need a live match and booking to be accepted'
+
 ROLLBACK;

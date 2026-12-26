@@ -1,0 +1,164 @@
+name: Deploy staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [all, api, web, ai-coach]
+        default: all
+      dry_run:
+        type: boolean
+        default: true
+      image_tag:
+        type: string
+        default: ""
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-api:
+    if: ${{ inputs.target == 'all' || inputs.target == 'api' }}
+    runs-on: ubuntu-latest
+    permissions: &deploy-permissions
+      contents: read
+      id-token: write
+    environment: staging
+    env:
+      SOURCE_PATH: services/api
+      COMPONENT: api
+      SMOKE_PATH: /api/v1/health
+    steps: &deploy-steps
+      - name: Plan deployment or validate staging settings
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+          AWS_STAGING_DEPLOY_ROLE_ARN: ${{ !inputs.dry_run && (secrets.AWS_STAGING_DEPLOY_ROLE_ARN || vars.AWS_STAGING_DEPLOY_ROLE_ARN) || '' }}
+          AWS_REGION: ${{ vars.AWS_REGION || (!inputs.dry_run && secrets.AWS_REGION) || '' }}
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY || (!inputs.dry_run && secrets.ECR_REGISTRY) || '' }}
+          ECS_CLUSTER_STAGING: ${{ vars.ECS_CLUSTER_STAGING || (!inputs.dry_run && secrets.ECS_CLUSTER_STAGING) || '' }}
+          STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Invalid ECR image tag."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            cluster=${ECS_CLUSTER_STAGING:-courtside-staging}
+            registry=${ECR_REGISTRY:-'<ECR_REGISTRY>'}
+            base_url=${STAGING_BASE_URL:-https://staging.courtside.example}
+            printf 'Assume AWS_STAGING_DEPLOY_ROLE_ARN via GitHub OIDC in %s.\n' "${AWS_REGION:-<AWS_REGION>}"
+            printf 'Resolve prebuilt image %s/courtside-%s:%s (%s) to its ECR digest.\n' "$registry" "$COMPONENT" "$IMAGE_TAG" "$SOURCE_PATH"
+            printf 'In cluster %s, register a new Fargate task-definition revision replacing container %s; deploy to %s-%s.\n' "$cluster" "$COMPONENT" "$cluster" "$COMPONENT"
+            printf 'Smoke: wait for ECS service stability and verify the new task-definition revision is running.\n'
+            if [[ -n "$SMOKE_PATH" ]]; then
+              printf 'Smoke: GET %s%s and require HTTP 2xx.\n' "${base_url%/}" "$SMOKE_PATH"
+            fi
+            exit 0
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Live staging deploys must run from main."
+            exit 1
+          fi
+          missing=()
+          for setting in AWS_STAGING_DEPLOY_ROLE_ARN AWS_REGION ECR_REGISTRY ECS_CLUSTER_STAGING; do
+            [[ -n "${!setting}" ]] || missing+=("$setting")
+          done
+          if [[ -n "$SMOKE_PATH" && -z "$STAGING_BASE_URL" ]]; then
+            missing+=(STAGING_BASE_URL)
+          fi
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing staging settings: ${missing[*]}"
+            exit 1
+          fi
+          if [[ "$ECS_CLUSTER_STAGING" != "courtside-staging" ||
+                ! "$AWS_STAGING_DEPLOY_ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/[^[:space:]]+$ ]]; then
+            echo "::error::Expected the courtside-staging cluster and a staging IAM role ARN."
+            exit 1
+          fi
+          account_id=${BASH_REMATCH[1]}
+          if [[ "$ECR_REGISTRY" != "$account_id.dkr.ecr.$AWS_REGION.amazonaws.com" ]]; then
+            echo "::error::ECR_REGISTRY must be in the deploy role's AWS account and region."
+            exit 1
+          fi
+          if [[ -n "$SMOKE_PATH" && ! "$STAGING_BASE_URL" =~ ^https://[a-zA-Z0-9.-]+/?$ ]]; then
+            echo "::error::STAGING_BASE_URL must be an HTTPS origin."
+            exit 1
+          fi
+      - name: Assume staging deployment role
+        if: ${{ !inputs.dry_run }}
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_STAGING_DEPLOY_ROLE_ARN || vars.AWS_STAGING_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || secrets.AWS_REGION }}
+      - name: Roll out prebuilt Fargate image and smoke test
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY || secrets.ECR_REGISTRY }}
+          ECS_CLUSTER_STAGING: ${{ vars.ECS_CLUSTER_STAGING || secrets.ECS_CLUSTER_STAGING }}
+          STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+        run: |
+          repository="courtside-$COMPONENT"
+          service="$ECS_CLUSTER_STAGING-$COMPONENT"
+          digest=$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::No ECR image found for $repository:$IMAGE_TAG"; exit 1; }
+          image="$ECR_REGISTRY/$repository@$digest"
+          current=$(aws ecs describe-services --cluster "$ECS_CLUSTER_STAGING" --services "$service" --query 'services[?launchType==`FARGATE`].taskDefinition | [0]' --output text)
+          [[ -n "$current" && "$current" != "None" ]] || { echo "::error::Staging Fargate service not found: $service"; exit 1; }
+          definition=$(aws ecs describe-task-definition --task-definition "$current" --query taskDefinition)
+          rendered=$(jq -ce --arg image "$image" --arg container "$COMPONENT" --arg family "$service" '
+            if .family != $family or (.requiresCompatibilities | index("FARGATE") | not)
+              or ([.containerDefinitions[] | select(.name == $container)
+                | .environment[]? | select(.name == "APP_ENV" and .value == "staging")] | length) != 1
+            then error("Expected staging Fargate task definition and container")
+            else .containerDefinitions |= map(if .name == $container then .image = $image else . end)
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+            end' <<< "$definition")
+          revision=$(aws ecs register-task-definition --cli-input-json "$rendered" --query taskDefinition.taskDefinitionArn --output text)
+          aws ecs update-service --cluster "$ECS_CLUSTER_STAGING" --service "$service" --task-definition "$revision" > /dev/null
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER_STAGING" --services "$service"
+          running=$(aws ecs describe-services --cluster "$ECS_CLUSTER_STAGING" --services "$service" --query 'services[0].deployments[?status==`PRIMARY` && runningCount>`0`].taskDefinition | [0]' --output text)
+          [[ "$running" == "$revision" ]] || { echo "::error::The new ECS task revision did not become active."; exit 1; }
+          if [[ -n "$SMOKE_PATH" ]]; then
+            status=$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "${STAGING_BASE_URL%/}$SMOKE_PATH")
+            [[ "$status" == 2?? ]] || { echo "::error::Staging smoke test returned HTTP $status"; exit 1; }
+          fi
+
+  deploy-web:
+    if: ${{ inputs.target == 'all' || inputs.target == 'web' }}
+    runs-on: ubuntu-latest
+    permissions: *deploy-permissions
+    environment: staging
+    env:
+      SOURCE_PATH: apps/web
+      COMPONENT: web
+      SMOKE_PATH: /sign-in
+    steps: *deploy-steps
+
+  deploy-ai-coach:
+    if: ${{ inputs.target == 'all' || inputs.target == 'ai-coach' }}
+    runs-on: ubuntu-latest
+    permissions: *deploy-permissions
+    environment: staging
+    env:
+      SOURCE_PATH: packages/ai-coach
+      COMPONENT: ai-coach-worker
+      SMOKE_PATH: ""
+    steps: *deploy-steps
+
+  sentry-release:
+    needs: [deploy-api, deploy-web, deploy-ai-coach]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success') }}
+    uses: ./.github/workflows/sentry-release.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
+      release_version: ${{ inputs.image_tag || github.sha }}
+      environment: staging

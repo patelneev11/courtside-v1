@@ -1,0 +1,73 @@
+name: Sentry staging release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+      release_version:
+        type: string
+        default: ""
+      projects:
+        type: string
+        default: courtside-web,courtside-api,courtside-mobile
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+      release_version:
+        type: string
+        default: ""
+      projects:
+        type: string
+        default: courtside-web,courtside-api,courtside-mobile
+      environment:
+        type: string
+        default: staging
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Plan or create Sentry release
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ENV: ${{ inputs.environment || 'staging' }}
+          RELEASE_VERSION: ${{ inputs.release_version || github.sha }}
+          SENTRY_PROJECTS: ${{ inputs.projects }}
+          SENTRY_AUTH_TOKEN: ${{ !inputs.dry_run && secrets.SENTRY_AUTH_TOKEN || '' }}
+          SENTRY_ORG: ${{ !inputs.dry_run && (vars.SENTRY_ORG || secrets.SENTRY_ORG) || '' }}
+        run: |
+          if [[ "$RELEASE_ENV" != "staging" ]]; then
+            echo "::error::This workflow only supports staging Sentry releases."
+            exit 1
+          fi
+          args=(--env "$RELEASE_ENV" --version "$RELEASE_VERSION" --projects "$SENTRY_PROJECTS")
+          if [[ "$DRY_RUN" == "true" ]]; then
+            node infra/sentry/release.mjs "${args[@]}" --dry-run
+            exit
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Live staging releases must run from main."
+            exit 1
+          fi
+          if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_ORG" ]]; then
+            echo "::error::Live Sentry releases require SENTRY_AUTH_TOKEN and SENTRY_ORG."
+            exit 1
+          fi
+          env -u SENTRY_AUTH_TOKEN -u SENTRY_ORG npm install --global @sentry/cli@2
+          node infra/sentry/release.mjs "${args[@]}"

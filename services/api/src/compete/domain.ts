@@ -12,7 +12,7 @@ export type Division = {
 };
 export type Enrollment = {
   id: string; divisionId: string; status: "pending" | "confirmed" | "cancelled" | "failed"; feeCents?: number; currency?: string;
-  seasonCompleted?: boolean;
+  seasonInactive?: boolean;
 };
 export type Proposal = { id: string; proposedByUserId: string; startsAt: string; endsAt: string; bookingId?: string };
 export type Score = { reportedByUserId: string; reportedAt: Date; sets: SetScore[]; confirmBy: Date };
@@ -287,7 +287,7 @@ export async function dispatch(
     case "enroll": {
       const row = await league();
       if ((await tx.enrollments(id, actor)).some((item) =>
-        !item.seasonCompleted && ["pending", "confirmed"].includes(item.status))) {
+        !item.seasonInactive && ["pending", "confirmed"].includes(item.status))) {
         fail("LEAGUE_ENROLLMENT_CONFLICT");
       }
       const enrolling = (await tx.divisions(id)).filter((division) => division.enrolling);

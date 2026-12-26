@@ -181,7 +181,7 @@ export class PostgresCompeteStore implements CompeteStore {
         JOIN app.leagues l ON l.id=s.league_id
         WHERE l.id=$1 AND l.is_public AND s.status NOT IN ('draft','cancelled')`, leagueId)),
       enrollments: (leagueId, playerId) => list<Enrollment>(`SELECT ${enrollColumns},s.fee_cents "feeCents",s.currency,
-        (s.status='completed') "seasonCompleted" FROM app.enrollments e
+        (s.status IN ('completed','cancelled')) "seasonInactive" FROM app.enrollments e
         JOIN app.divisions d ON d.id=e.division_id JOIN app.seasons s ON s.id=d.season_id
         WHERE s.league_id=$1 AND e.player_id=$2`, leagueId, playerId),
       enrollmentCount: async (divisionId) => (await one<{ count: number }>(`SELECT count(*)::int count FROM app.enrollments

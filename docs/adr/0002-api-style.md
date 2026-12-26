@@ -14,8 +14,8 @@ Web, independently released mobile clients and provider callbacks need a shared 
 
 ## Decision
 
-Use versioned REST/JSON route handlers under `/api/v1` in Next.js on Node.js. Validate requests and responses with shared schemas; use stable error codes and additive changes within v1 so released mobile builds keep working. Web Server Actions may call the same server-side services directly; they are not public contracts. Auth.js backs identity and web sessions; native callers use an approved, revocable user-session credential. Authorize ownership, roles and entitlements on the server.
+Use versioned REST/JSON under `/api/v1` in the standalone Node.js service at `services/api`. Maintain validated schemas and an OpenAPI contract there, and generate a TypeScript client that both Next.js and Expo consume without importing server code. Use stable error codes and additive changes within v1 for released mobile builds. Auth.js backs account and session management in the API; authorize ownership, roles and entitlements there.
 
 Use idempotency keys for retried booking and job creation. Return `202 Accepted` with a job ID for asynchronous requests and expose an authenticated status resource. Keep provider webhooks as separate callback routes with provider signature checks and durable event deduplication.
 
-**Consequences:** Start with one web/API deployable and one job worker. Neither client has direct database access or privileged provider credentials.
+**Consequences:** Web, API and the job worker are independently deployable. Neither client has direct database access or privileged provider credentials.

@@ -14,6 +14,6 @@ Web, mobile and the worker must share TypeScript contracts and rules without cre
 
 ## Decision
 
-Use npm workspaces and one root lockfile. Pin a supported Node LTS and npm major when bootstrapping; CI installs with `npm ci` and runs workspace lint, type checks, tests and relevant builds. Keep runtime-neutral TypeScript contracts, business rules and tokens in `packages/shared`. Keep provider SDKs, database access and secrets in server-only code. Use the [planned layout](../architecture.md) and keep web, native artifacts and worker independently deployable.
+Use npm workspaces and one root lockfile. Pin a supported Node LTS and npm major at bootstrap; CI runs `npm ci`, lint, type checks, tests and relevant builds. Follow the [planned layout](../architecture.md): contracts and generated client in `services/api`, design assets in `packages/ui`, and AI Coach, competition and activity logic in their named packages. Keep schema and migrations in `packages/db` and provider adapters in `packages/integrations`. Clients import the generated client and UI exports, not server-only code. Deploy web, API, native artifacts and worker separately.
 
 **Consequences:** No build orchestrator in Foundation. Revisit only if measured build time or task dependencies justify it.

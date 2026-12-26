@@ -4,7 +4,7 @@
 
 ## Problem
 
-Text, photo and MMS/video coaching have different runtimes and costs. Request timeouts and duplicate delivery must not double-charge quotas, leak media or create unbounded provider spend.
+In-app chat, photos and uploaded clips have different runtimes and costs. V1 needs clip analysis with the biomechanics HUD in under two minutes without duplicate quota charges or unbounded provider spend. SMS and MMS coaching are v2.
 
 ## Options
 
@@ -14,10 +14,10 @@ Text, photo and MMS/video coaching have different runtimes and costs. Request ti
 
 ## Decision
 
-Use SQS with a dead-letter queue and a Node.js worker calling LangChain/Anthropic. Postgres owns job status and results. Admission atomically records the idempotency key, tier/quota and spend reservation, job and enqueue outbox; the publisher can replay safely. Clients poll authorized status; SMS/MMS acknowledges intake and later delivers the result. Queue messages carry job IDs, not prompts or media. The worker claims jobs using a lease and persists one terminal result per job; duplicates do not independently call the provider.
+Use SQS with a dead-letter queue and a Node.js worker entry point in `packages/ai-coach` calling LangChain/Anthropic. Postgres owns job status and results. Admission atomically records the idempotency key, tier/quota and spend reservation, job and enqueue outbox; the publisher can replay safely. Clients poll authorized status. Queue messages carry job IDs, not prompts or media. Workers claim jobs using leases and persist one terminal result per job.
 
-Start with **60 s per text attempt**, **5 min per media attempt** and **15 min maximum age from admission**; pass abort deadlines through downstream calls and extend visibility/leases only within the deadline. Allow one backoff retry for a transient, known-safe failure within that age and budget; if completion or spend is ambiguous, do not retry blindly. Surface expired/failed jobs and alert on queue age, failures and dead-letter arrivals.
+Start with **30 s per text attempt** and **90 s per clip attempt**. A clip job must return HUD data in **under 120 s from admission after upload completes**, including queue time; expire jobs at the applicable deadline (60 s for text). Pass the remaining deadline downstream. Allow one backoff retry only if the failure is safe to retry and time and budget remain. Track end-to-end clip latency, failures and dead-letter arrivals.
 
-Limit tokens, bytes/duration and provider calls per job. Reserve worst-case spend before dispatch against per-account and global daily/monthly caps, reconcile actual usage conservatively and stop new paid work when capacity is exhausted. Keep tier usage quotas separate from operating limits; do not market operational limits as unlimited throughput.
+Limit tokens, clip size/duration and provider calls per job. Reserve worst-case spend against per-user tier caps and global daily/monthly ceilings. Log cost per model call, include video costs in reconciliation and stop admission when capacity runs out. Use QA's fixed-clip and question evals to verify latency, quality and spend. Do not promise unlimited throughput without cost evidence.
 
-**Founder gate:** Approve production spend ceilings, customer-facing quotas/fair-use terms and live Anthropic/Twilio credentials before enabling paid production traffic. Run with fakes/sandbox in Foundation.
+**Founder gate:** Approve production cloud/provider spend, customer-facing quotas/fair-use terms and live provider activation. Use fakes/sandbox in Foundation. Before enabling SMS/MMS in v2, obtain A2P 10DLC registration and Security & Privacy approval for recorded opt-in and STOP handling.

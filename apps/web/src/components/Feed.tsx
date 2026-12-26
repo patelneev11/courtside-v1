@@ -96,6 +96,12 @@ function Comments({ postId, enabled, isMinor, onComment }: {
   const [status, setStatus] = useState("");
   const id = useId();
   const comments = [...pages.items, ...created.filter(({ id }) => !pages.items.some((comment) => comment.id === id))];
+  const focusId = pages.added?.focusId;
+  const firstAddedComment = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    if (focusId) firstAddedComment.current?.focus();
+  }, [focusId]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -114,7 +120,8 @@ function Comments({ postId, enabled, isMinor, onComment }: {
   }
 
   return <div className="cs-stack">
-    {comments.length > 0 && <ul className="cs-list cs-stack">{comments.map((comment) => <li key={comment.id} className="cs-stack">
+    {comments.length > 0 && <ul className="cs-list cs-stack">{comments.map((comment) => <li key={comment.id} className="cs-stack"
+      tabIndex={-1} ref={comment.id === focusId ? firstAddedComment : undefined}>
       <div className="cs-row"><Text variant="label">{comment.authorDisplayName}</Text>
         <Text variant="caption"><time dateTime={comment.createdAt}>{day(comment.createdAt)} at {time(comment.createdAt)}</time></Text></div>
       <p className="cs-feed-text"><Text>{comment.text}</Text></p>

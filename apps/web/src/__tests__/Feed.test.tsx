@@ -218,8 +218,11 @@ it("gives and removes kudos, leaves counts unchanged on restriction, and loads a
   submit("2 comments");
   expect(button("2 comments").getAttribute("aria-expanded")).toBe("true");
   expect(await screen.findByText(comment.text)).toBeTruthy();
-  submit("Load more comments");
-  expect(await screen.findByText(older.text)).toBeTruthy();
+  await userEvent.click(button("Load more comments"));
+  const firstAddedComment = (await screen.findByText(older.text)).closest("li");
+  expect(screen.queryByRole("button", { name: "Load more comments" })).toBeNull();
+  expect(firstAddedComment?.getAttribute("tabindex")).toBe("-1");
+  expect(document.activeElement).toBe(firstAddedComment);
   expect(field("Comment").getAttribute("maxlength")).toBe("1000");
   change("Comment", " Thanks ");
   submit("Post comment");

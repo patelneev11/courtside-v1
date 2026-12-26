@@ -42,5 +42,9 @@ POSTs require matching `Origin` and `Sec-Fetch-Site: same-origin` or return
 
 Signup and login share per-IP and normalized-email attempt budgets. A rejected
 request returns `429 RATE_LIMITED` with `Retry-After`. Budgets are per process;
-deploy an ingress limit for multiple replicas or a reverse proxy. The API uses
-the socket peer address, not client-provided forwarding headers.
+deploy an ingress limit for multiple replicas. The API uses the socket peer
+address by default. Set `TRUST_PROXY=true` only when direct access is blocked
+and the trusted proxy appends or overwrites the rightmost `X-Forwarded-For`
+entry with the client IP. Earlier entries are ignored because a client can
+supply them. For multiple proxy hops, configure the proxy chain so the rightmost
+entry reaching the API is the verified client IP, not another proxy's address.

@@ -22,9 +22,9 @@ const post = (path: string, body: unknown, headers?: Record<string, string>) => 
 });
 const browserCookie = (response: Response) => response.headers.get("set-cookie")!.split(";")[0];
 
-async function start(rateLimit?: { perIp: number; perEmail: number; windowMs: number }) {
+async function start(rateLimit?: { perIp: number; perEmail: number; windowMs: number }, trustProxy?: boolean) {
   store = new MemoryAuthStore();
-  server = createApiServer({ store, origin, rateLimit });
+  server = createApiServer({ store, origin, rateLimit, trustProxy });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -238,5 +238,22 @@ describe("standalone API", () => {
     expect((await client.getMe({ token })).roles).toEqual(["player"]);
     await client.logOut({ token });
     await expect(client.getSession({ token })).rejects.toMatchObject({ status: 401, code: "UNAUTHENTICATED" });
+  });
+
+  it.each([true, false, undefined])("selects the IP rate-limit bucket with trustProxy=%s", async (trustProxy) => {
+    await stop();
+    await start({ perIp: 1, perEmail: 5, windowMs: 60_000 }, trustProxy);
+    const signup = (id: number, forwardedFor?: string) => post("/auth/signup", { ...player, email: `p${id}@example.test` },
+      forwardedFor === undefined ? undefined : { "x-forwarded-for": forwardedFor });
+    expect((await signup(1, "192.0.2.1")).status).toBe(201);
+    const otherIp = await signup(2, "192.0.2.2");
+    if (!trustProxy) {
+      await error(otherIp, 429, "RATE_LIMITED");
+      return;
+    }
+    expect(otherIp.status).toBe(201);
+    await error(await signup(3, "192.0.2.3, 192.0.2.1"), 429, "RATE_LIMITED");
+    expect((await signup(4)).status).toBe(201);
+    await error(await signup(5, "192.0.2.4, not-an-ip"), 429, "RATE_LIMITED");
   });
 });

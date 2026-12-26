@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isIP } from "node:net";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./auth/password.js";
 import { createAuthRateLimiter, type AuthRateLimitOptions } from "./auth/rate-limit.js";
 import { sessionCookieName, sessionMaxAge } from "./auth/session.js";
@@ -8,7 +9,7 @@ import { EmailAlreadyExists, type AuthStore } from "./db/types.js";
 import { requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
 
-type ApiOptions = { store: AuthStore; origin: string; rateLimit?: AuthRateLimitOptions };
+type ApiOptions = { store: AuthStore; origin: string; rateLimit?: AuthRateLimitOptions; trustProxy?: boolean };
 
 function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
@@ -33,7 +34,7 @@ async function readJson(request: IncomingMessage) {
   }
 }
 
-export function createApiServer({ store, origin, rateLimit }: ApiOptions) {
+export function createApiServer({ store, origin, rateLimit, trustProxy = false }: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const cookie = (token: string, maxAge: number) =>
@@ -50,7 +51,10 @@ export function createApiServer({ store, origin, rateLimit }: ApiOptions) {
   }
 
   function limitAuth(request: IncomingMessage, response: ServerResponse, email: string) {
-    const retryAfter = limit(request.socket.remoteAddress ?? "unknown", email);
+    const forwarded = trustProxy ? request.headers["x-forwarded-for"] : undefined;
+    const proxyIp = typeof forwarded === "string" ? forwarded.slice(forwarded.lastIndexOf(",") + 1).trim() : "";
+    const ip = isIP(proxyIp) ? proxyIp : request.socket.remoteAddress ?? "unknown";
+    const retryAfter = limit(ip, email);
     if (retryAfter) {
       response.setHeader("Retry-After", retryAfter);
       throw new ApiError("RATE_LIMITED");

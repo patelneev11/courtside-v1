@@ -19,7 +19,9 @@ function createPool(connectionString: string) {
 }
 const authPool = createPool(AUTH_DATABASE_URL);
 const appPool = createPool(APP_DATABASE_URL);
-const server = createApiServer({ store: new PostgresAuthStore(authPool, appPool), origin });
+const server = createApiServer({
+  store: new PostgresAuthStore(authPool, appPool), origin, trustProxy: process.env.TRUST_PROXY === "true",
+});
 server.listen(Number(PORT));
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

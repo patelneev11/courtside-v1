@@ -67,6 +67,42 @@ export type FeedPost = {
 };
 export type CreateFeedCommentInput = { text: string };
 export type FeedComment = CreateFeedCommentInput & { id: string; authorDisplayName: string; createdAt: string };
+export type PlayOverview = { leagues: string; matches: string; gauntletRuns: string };
+export type League = Window & { id: string; name: string; city: string; state: string; currency: string; feeCents: number };
+export type LeagueDivision = { id: string; name: string };
+export type DivisionStanding = { rank: number; displayName: string; wins: number; losses: number };
+export type LeagueEnrollment = Pick<Booking, "pricing" | "paymentState" | "failureReason" | "retryable" | "paymentAction"> & {
+  id: string; leagueId: string; divisionId: string | null;
+  status: "pending" | "confirmed" | "failed" | "cancelled";
+};
+export type MatchPlayer = { userId: string; displayName: string };
+export type ProposeMatchScheduleInput = Window & { bookingId?: string };
+export type AcceptMatchScheduleInput = { proposalId: string };
+export type MatchScheduleProposal = Window & { id: string; proposedByUserId: string };
+export type MatchSetScore = { playerAGames: number; playerBGames: number };
+export type ReportMatchScoreInput = { sets: MatchSetScore[] };
+export type MatchScoreReport = { reportedByUserId: string; reportedAt: string; sets: MatchSetScore[] };
+export type MatchResult = {
+  winnerUserId: string; resolution: "dual_confirmation" | "authorized_review" | "forfeit";
+  resolvedAt: string; sets: MatchSetScore[];
+};
+export type SinglesMatch = {
+  id: string; source: "league" | "gauntlet"; playerA: MatchPlayer; playerB: MatchPlayer;
+  status: "unscheduled" | "scheduled" | "awaiting_confirmation" | "disputed" | "confirmed" | "forfeited";
+  scheduledStartsAt: string | null; scheduledEndsAt: string | null;
+  scheduleProposal: MatchScheduleProposal | null; scoreReports: MatchScoreReport[]; result: MatchResult | null;
+};
+export type GauntletRun = Timestamps & {
+  id: string; status: "matching" | "in_progress" | "completed" | "cancelled"; currentMatchId: string | null; completedMatches: number;
+};
+export type RatingHistoryEntry = {
+  matchId: string; algorithmVersion: string; appliedAt: string; ratingBefore: number; ratingAfter: number;
+  ratedMatches: number; confidence: PlayerProfile["ratingConfidence"];
+};
+export type RatingHistoryPage = Page<RatingHistoryEntry> & Pick<PlayerProfile, "courtsideRating" | "ratingConfidence">;
+export type LeaderboardEntry = { rank: number; displayName: string; courtsideRating: number };
+export type LeaderboardVisibilityInput = { visible: boolean };
+export type LeaderboardVisibility = LeaderboardVisibilityInput;
 export type Page<T> = { items: T[]; nextCursor: string | null };
 export type CreateClipUploadInput = { contentType: string; sizeBytes: number };
 export type ClipUpload = { id: string; uploadUrl: string; contentType: string; expiresAt: string };
@@ -86,6 +122,14 @@ export type ClipFeedback = {
 };
 type Pagination = { cursor?: string; limit?: number };
 type Location = { city?: string; state?: string };
+export type SafetyTarget = { kind: "profile" | "feed_post" | "gauntlet_run" | "match"; id: string };
+export type CreateSafetyReportInput = {
+  target: SafetyTarget; reason: "harassment" | "unsafe_conduct" | "inappropriate_content" | "other"; details?: string;
+};
+export type LeaderboardQuery = Pagination & (
+  | { city: string; state: string; clubId?: never; courtName?: never }
+  | { clubId: string; courtName?: string; city?: never; state?: never }
+);
 
 async function get<T>(path: string, query?: Record<string, string | number | undefined>): Promise<T> {
   const params = new URLSearchParams();
@@ -189,7 +233,7 @@ export const api = {
   bookings: (query?: Pagination) => get<Page<Booking>>("/bookings", query),
   createBooking: (input: BookingInput, key: WriteKey) => writeJson<Booking>("/bookings", "POST", input, key),
   booking: (id: string) => get<Booking>(byId("/bookings", id)),
-  cancelBooking: (id: string, key: string) => writeJson<Booking>(`${byId("/bookings", id)}/cancel`, "POST", undefined, key),
+  cancelBooking: (id: string, key: WriteKey) => writeJson<Booking>(`${byId("/bookings", id)}/cancel`, "POST", undefined, key),
   sessions: (query?: Pagination) => get<Page<ActivitySession>>("/sessions", query),
   createSession: (input: CreateActivitySessionInput, key: WriteKey) => writeJson<ActivitySession>("/sessions", "POST", input, key),
   session: (id: string) => get<ActivitySession>(byId("/sessions", id)),
@@ -202,5 +246,36 @@ export const api = {
   feedComments: (id: string, query?: Pagination) => get<Page<FeedComment>>(`${byId("/feed/posts", id)}/comments`, query),
   createFeedComment: (id: string, input: CreateFeedCommentInput, key: WriteKey) =>
     writeJson<FeedComment>(`${byId("/feed/posts", id)}/comments`, "POST", input, key),
+  play: () => get<PlayOverview>("/play"),
+  leagues: (query?: Pagination & Location) => get<Page<League>>("/leagues", query),
+  leagueDivisions: (leagueId: string, query?: Pagination) =>
+    get<Page<LeagueDivision>>(`${byId("/leagues", leagueId)}/divisions`, query),
+  divisionStandings: (leagueId: string, divisionId: string, query?: Pagination) =>
+    get<Page<DivisionStanding>>(`${byId(`${byId("/leagues", leagueId)}/divisions`, divisionId)}/standings`, query),
+  createLeagueEnrollment: (leagueId: string, key: WriteKey) =>
+    writeJson<LeagueEnrollment>(`${byId("/leagues", leagueId)}/enrollments`, "POST", undefined, key),
+  leagueEnrollment: (leagueId: string, leagueEnrollmentId: string) =>
+    get<LeagueEnrollment>(byId(`${byId("/leagues", leagueId)}/enrollments`, leagueEnrollmentId)),
+  matches: (query?: Pagination) => get<Page<SinglesMatch>>("/matches", query),
+  match: (matchId: string) => get<SinglesMatch>(byId("/matches", matchId)),
+  proposeMatchSchedule: (matchId: string, input: ProposeMatchScheduleInput, key: WriteKey) =>
+    writeJson<SinglesMatch>(`${byId("/matches", matchId)}/schedule`, "POST", input, key),
+  acceptMatchSchedule: (matchId: string, input: AcceptMatchScheduleInput, key: WriteKey) =>
+    writeJson<SinglesMatch>(`${byId("/matches", matchId)}/schedule/accept`, "POST", input, key),
+  reportMatchScore: (matchId: string, input: ReportMatchScoreInput, key: WriteKey) =>
+    writeJson<SinglesMatch>(`${byId("/matches", matchId)}/score-reports`, "POST", input, key),
+  gauntletRuns: (query?: Pagination) => get<Page<GauntletRun>>("/gauntlet/runs", query),
+  gauntletRun: (gauntletRunId: string) => get<GauntletRun>(byId("/gauntlet/runs", gauntletRunId)),
+  createGauntletRun: (key: WriteKey) => writeJson<GauntletRun>("/gauntlet/runs", "POST", undefined, key),
+  cancelGauntletRun: (gauntletRunId: string, key: WriteKey) =>
+    writeJson<GauntletRun>(`${byId("/gauntlet/runs", gauntletRunId)}/cancel`, "POST", undefined, key),
+  ratingHistory: (query?: Pagination) => get<RatingHistoryPage>("/profiles/player/me/rating-history", query),
+  leaderboards: (query: LeaderboardQuery) => get<Page<LeaderboardEntry>>("/leaderboards", query),
+  leaderboardVisibility: () => get<LeaderboardVisibility>("/leaderboards/me/visibility"),
+  setLeaderboardVisibility: (input: LeaderboardVisibilityInput, key: WriteKey) =>
+    writeJson<LeaderboardVisibility>("/leaderboards/me/visibility", "PUT", input, key),
+  createSafetyBlock: (target: SafetyTarget, key: WriteKey) => writeJson<{ id: string }>("/safety/blocks", "POST", target, key),
+  createSafetyReport: (input: CreateSafetyReportInput, key: WriteKey) =>
+    writeJson<{ id: string }>("/safety/reports", "POST", input, key),
   logout: async () => { await write("/auth/logout", "POST"); },
 };

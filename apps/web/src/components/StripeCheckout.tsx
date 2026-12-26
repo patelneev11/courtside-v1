@@ -17,10 +17,10 @@ type Stripe = {
 };
 type StripeWindow = Window & { Stripe?: (key: string) => Stripe };
 
-export function StripeCheckout({ clientSecret, bookingId, total, disabled, onStart, onValidationError, onSettled }: {
-  clientSecret: string; bookingId: string; total: string; disabled: boolean;
+export function StripeCheckout({ clientSecret, bookingId, returnTo, total, disabled, onStart, onValidationError, onSettled }: {
+  clientSecret: string; total: string; disabled: boolean;
   onStart: () => boolean; onValidationError: () => void; onSettled: (uncertain: boolean) => void;
-}) {
+} & ({ bookingId: string; returnTo?: never } | { returnTo: string; bookingId?: never })) {
   const key = process.env.NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY;
   const host = useRef<HTMLDivElement>(null);
   const connected = useRef<{ stripe: Stripe; elements: Elements } | null>(null);
@@ -60,8 +60,8 @@ export function StripeCheckout({ clientSecret, bookingId, total, disabled, onSta
     setBusy(true);
     setError("");
     try {
-      const url = new URL("/bookings", location.origin);
-      url.searchParams.set("booking", bookingId);
+      const url = new URL(returnTo ?? "/bookings", location.origin);
+      if (bookingId) url.searchParams.set("booking", bookingId);
       const result = await connection.stripe.confirmPayment({
         elements: connection.elements, confirmParams: { return_url: url.href }, redirect: "if_required",
       });

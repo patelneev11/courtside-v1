@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { api, type Club } from "@/lib/api";
 import { useAttempts } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
-import { BookingJourney, Recovery, type Selection } from "./BookingJourney";
+import { BookingJourney, StoredBookingRecovery, type Selection } from "./BookingJourney";
 import { collect, localDate, money, Panel, ResourceNotice, SelectField, time, useResource } from "./Phase2";
 
 function clubMidnight(date: string, timezone: string) {
@@ -86,7 +86,7 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
         </form>
       </Panel>
       <ResourceNotice resource={results} loading="Loading courts…" error="We couldn’t load courts. Try again." status={results.data && `${results.data.length} clubs found`} />
-      {blocking && <Panel><Recovery bookingId={blocking.bookingId} otherAttempt /></Panel>}
+      {!selection && <StoredBookingRecovery attempt={blocking} />}
       {results.data?.length === 0 && <Panel>
         <Text>No courts match. Try another city or date.</Text>
         <div className="cs-cta"><Button variant="secondary" onPress={() => { const empty = { city: "", state: "" }; setLocation(empty); setFilter(empty); setDate(today); setPart("any"); }}>Clear filters</Button></div>

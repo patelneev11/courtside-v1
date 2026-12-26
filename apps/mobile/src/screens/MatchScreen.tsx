@@ -109,12 +109,12 @@ function ScoreForm({ match, busy, onSubmit }: { match: SinglesMatch; busy: boole
   </PlayColumn>;
 }
 
-export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, onRestricted, initialResult = false }: {
+export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, onRestricted, initialResult = false, safetyRevision }: {
   token: string; userId: string; id: string; onBack: () => void; onChange: (match?: SinglesMatch) => void; onBlocked: () => void; onRestricted: () => void;
-  initialResult?: boolean;
+  initialResult?: boolean; safetyRevision?: number;
 }) {
   const read = useCallback(() => getMatch(token, id), [token, id]);
-  const current = usePlayRead(read);
+  const current = usePlayRead(read, safetyRevision);
   const write = usePlayWrite();
   const [resultView, setResultView] = useState(initialResult);
   const [anotherTime, setAnotherTime] = useState(false);

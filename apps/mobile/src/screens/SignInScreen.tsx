@@ -10,11 +10,12 @@ import { emailError, passwordError, useAuthForm } from "./auth-form";
 type Props = {
   initialEmail: string;
   accountCreated: boolean;
+  sessionExpired?: boolean;
   onAuthenticated: (login: BearerLogin) => Promise<void>;
   onSwitch: () => void;
 };
 
-export function SignInScreen({ initialEmail, accountCreated, onAuthenticated, onSwitch }: Props) {
+export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onAuthenticated, onSwitch }: Props) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const emailInput = useRef<TextInput>(null);
@@ -34,6 +35,7 @@ export function SignInScreen({ initialEmail, accountCreated, onAuthenticated, on
   return (
     <View style={{ gap: spacing.lg }}>
       <RouteHeading>Sign in</RouteHeading>
+      {sessionExpired && <Alert variant="info">Sign in again to continue.</Alert>}
       {error ? <Alert variant="error">{error}</Alert> : accountCreated && (
         <Alert variant="success">Account created. Sign in to continue.</Alert>
       )}

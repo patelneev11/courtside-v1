@@ -37,7 +37,7 @@ schema_snapshot() {
   run_sql -At -c "
     SELECT 'relation', n.nspname, c.relname, c.relkind, c.relacl::text, c.relrowsecurity, c.relforcerowsecurity
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname LIKE 'app%' ORDER BY 2, 3;
-    SELECT 'column', attrelid::regclass, attname, attacl::text FROM pg_attribute
+    SELECT 'column', attrelid::regclass::text, attname, attacl::text FROM pg_attribute
       JOIN pg_class c ON c.oid = attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname LIKE 'app%' AND attnum > 0 AND NOT attisdropped ORDER BY 2, 3;
     SELECT 'policy', tablename, policyname, permissive, roles, cmd, qual, with_check FROM pg_policies
@@ -50,6 +50,11 @@ schema_snapshot() {
 before_0003=$(schema_snapshot)
 echo 'Applying 0003_compete_social_ai.up.sql'
 run_sql < "$db_dir/migrations/0003_compete_social_ai.up.sql"
+store_schema_snapshot() {
+  schema_snapshot
+  run_sql -At -c "SELECT conrelid::regclass::text, conname, convalidated, pg_get_constraintdef(oid)
+    FROM pg_constraint WHERE connamespace = 'app'::regnamespace ORDER BY 1, 2;"
+}
 echo 'Loading pilot fixtures twice'
 for pass in 1 2; do
   run_sql < "$db_dir/seeds/0001_pilot_city_seed.sql"
@@ -60,6 +65,19 @@ echo 'Testing row-level security'
 run_sql < "$db_dir/tests/rls.sql"
 run_sql < "$db_dir/tests/rls_0002.sql"
 run_sql < "$db_dir/tests/rls_0003.sql"
+before_0004=$(store_schema_snapshot)
+echo 'Applying 0004_phase4_5_store_fixes.up.sql'
+run_sql < "$db_dir/migrations/0004_phase4_5_store_fixes.up.sql"
+after_0004=$(store_schema_snapshot)
+echo 'Testing 0004 row-level security'
+run_sql < "$db_dir/tests/rls_0004.sql"
+echo 'Rolling back 0004_phase4_5_store_fixes'
+run_sql < "$db_dir/migrations/0004_phase4_5_store_fixes.down.sql"
+if ! diff <(echo "$before_0004") <(store_schema_snapshot); then
+  echo 'FAIL: 0004 rollback did not restore the 0003 schema' >&2
+  exit 1
+fi
+echo 'PASS: 0004 rollback restores the 0003 schema, constraints, grants and policies'
 echo 'Rolling back 0003_compete_social_ai'
 run_sql < "$db_dir/migrations/0003_compete_social_ai.down.sql"
 if ! diff <(echo "$before_0003") <(schema_snapshot); then
@@ -77,4 +95,10 @@ echo 'Reapplying 0002_book_and_profile.up.sql'
 run_sql < "$db_dir/migrations/0002_book_and_profile.up.sql"
 echo 'Reapplying 0003_compete_social_ai.up.sql'
 run_sql < "$db_dir/migrations/0003_compete_social_ai.up.sql"
+echo 'Reapplying 0004_phase4_5_store_fixes.up.sql'
+run_sql < "$db_dir/migrations/0004_phase4_5_store_fixes.up.sql"
+if ! diff <(echo "$after_0004") <(store_schema_snapshot); then
+  echo 'FAIL: 0004 reapply did not restore the 0004 schema' >&2
+  exit 1
+fi
 echo 'PASS: migration, seed, RLS, rollback and reapply'

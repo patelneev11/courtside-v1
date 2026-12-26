@@ -7,7 +7,7 @@ import { api, type Booking, type ClassSession } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 import { bookingRefusal, classTarget, finishAttempt, isAgeRefusal, isAmbiguous, slotLost, startAttempt, useAttempts, useBookingCooldown } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
-import { BookingJourney, BookingStatus, Recovery } from "./BookingJourney";
+import { BookingJourney, BookingStatus, Recovery, StoredBookingRecovery } from "./BookingJourney";
 import { collect, day, Feedback, Locked, money, Panel, ResourceNotice, time, useResource } from "./Phase2";
 
 export function Classes() {
@@ -104,7 +104,7 @@ export function Classes() {
         </label>
         <Text>Finding a class by code starts a booking. If payment is needed, you’ll review the total before paying.</Text>
         <div className="cs-cta"><Button type="submit" loading={busy} disabled={!code.trim() || locked || !!existingId || !canTryCode || ageRefused || cooldown.remaining > 0}>
-          {busy ? "Finding class" : cooldown.remaining ? `Try again in ${cooldown.remaining}s` : "Find class"}
+          {ageRefused ? "Can’t join this class" : busy ? "Finding class" : cooldown.remaining ? `Try again in ${cooldown.remaining}s` : "Find class"}
         </Button></div>
       </form>
       <Feedback loading={busy ? "Finding class…" : undefined}
@@ -113,8 +113,9 @@ export function Classes() {
       {ageRefused && <div className="cs-cta"><a className="cs-link cs-action" href="#nearby-classes">Browse classes</a></div>}
       {locked && <Locked name="Class" />}
       {!busy && existingId && <Recovery bookingId={existingId} />}
-      {!busy && !existingId && blocking && <Recovery bookingId={blocking.bookingId} otherAttempt={!canTryCode} />}
+      {!busy && !existingId && blocking?.target.startsWith("invitation:") && <Recovery bookingId={blocking.bookingId} otherAttempt={!canTryCode} />}
     </Panel>
+    <StoredBookingRecovery attempt={blocking?.target.startsWith("invitation:") ? undefined : blocking} />
     <Text variant="heading">Your classes</Text>
     <ResourceNotice resource={own} loading="Loading your classes…" error="We couldn’t load your classes. Try again." />
     {own.data?.length === 0 && <Text>You haven’t joined a class. Enter the code from your coach.</Text>}

@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useState } from "react";
 import { api, type CoachSlot, type PublicCoach } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { BookingJourney } from "./BookingJourney";
+import { useAttempts } from "@/lib/bookingAttempts";
+import { useAccount } from "./AppShell";
+import { BookingJourney, StoredBookingRecovery } from "./BookingJourney";
 import { collect, day, futureWindow, money, Panel, ResourceNotice, time, useResource } from "./Phase2";
 
 const nameOf = (coach: PublicCoach) => coach.displayName || "Tennis coach";
@@ -18,12 +20,14 @@ function Certifications({ certifications }: { certifications: string[] }) {
 type CoachFilters = { city: string; state: string };
 
 export function CoachDirectory({ city = "", state = "", standalone = false }: { city?: string; state?: string; standalone?: boolean }) {
+  const blocking = useAttempts(useAccount()?.id ?? "")?.[0];
   const [location, setLocation] = useState({ city, state });
   const [filter, setFilter] = useState(location);
   const result = useResource(() => collect((cursor) => api.coaches({ ...filter, cursor })), JSON.stringify(filter));
   const coaches = result.data;
   return <>
     <Text variant={standalone ? "display" : "heading"}>Coach directory</Text>
+    <StoredBookingRecovery attempt={blocking} />
     <Panel>
       <form className="cs-stack" onSubmit={(event) => { event.preventDefault(); setFilter({ city: location.city.trim(), state: location.state.trim() }); result.retry(); }}>
         <div className="cs-grid">
@@ -54,6 +58,7 @@ export function CoachDirectory({ city = "", state = "", standalone = false }: { 
 }
 
 export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilters }) {
+  const blocking = useAttempts(useAccount()?.id ?? "")?.[0];
   const backHref = `/book?${new URLSearchParams({ tab: "coaches", ...filters })}`;
   const coach = useResource(() => api.publicCoach(id), id);
   const availability = useResource(async () => {
@@ -68,6 +73,7 @@ export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilte
   const removed = coach.error instanceof AuthError && coach.error.code === "COACH_NOT_FOUND";
   if (!coach.data) return <>
     <Text variant="display">Coach profile</Text>
+    <StoredBookingRecovery attempt={blocking} />
     <ResourceNotice resource={coach} loading="Loading profile…" error={removed ? "This coach is no longer available." : "We couldn’t load this coach. Try again."} />
     <Link className="cs-link" href={backHref}>Back to coaches</Link>
   </>;
@@ -78,6 +84,7 @@ export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilte
   }
   return <>
     <Text variant="display">{nameOf(coach.data)}</Text>
+    {!review && <StoredBookingRecovery attempt={blocking} />}
     {review && slot ? <BookingJourney selection={{
       ...slot, timezone, label: `Lesson with ${nameOf(coach.data)}`, place: cityOf(coach.data),
       input: { kind: "lesson", coachUserId: id, startsAt: slot.startsAt, endsAt: slot.endsAt, slotRef: slot.slotRef },

@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Text } from "@courtside/ui/web";
-import { useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { api, type ClipFeedback, type ClipHudFrame, type ClipStrokeMarker } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 import { Feedback, Panel, StepTitle, useResource } from "./Phase2";
@@ -123,7 +123,9 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
   </Panel>;
 }
 
-export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () => void }) {
+export function AiCoachFeedback({ jobId, onBack, onDenied }: {
+  jobId: string; onBack: () => void; onDenied: (code: string) => void;
+}) {
   const resource = useResource(() => api.getAiCoachClipFeedback(jobId), jobId);
   const [fresh, setFresh] = useState<ClipFeedback>();
   const [denial, setDenial] = useState<AuthError>();
@@ -137,6 +139,10 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
   const ageRestricted = code === "AGE_INELIGIBLE" || code === "MINOR_AI_COACH_RESTRICTED";
   const unavailable = code === "AI_COACH_FEEDBACK_UNAVAILABLE";
   const missingJob = code === "AI_COACH_JOB_NOT_FOUND";
+  const deny = useEffectEvent(onDenied);
+  useEffect(() => {
+    if (code && (ageRestricted || unavailable)) deny(code);
+  }, [code, ageRestricted, unavailable]);
 
   async function refreshPlayback() {
     if (refreshing) return;
@@ -165,13 +171,12 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
         refreshPlayback={refreshPlayback} refreshing={refreshing} refreshFailed={refreshFailed} />
       <Panel>
         <Text variant="subheading">Drill recommendations</Text>
-        {result.recommendations.length ? <ul className="cs-clip-takeaways">{result.recommendations.map((item, index) => <li key={index}>{item}</li>)}</ul> : <Text>No drills for this clip.</Text>}
+        {result.recommendations.length ? <ul className="cs-clip-takeaways">{result.recommendations.map((item, index) => <li key={index}>{item}</li>)}</ul> : <Text>No recommendations for this clip.</Text>}
       </Panel>
     </> : <Panel>
       <Feedback loading={resource.loading ? "Loading feedback…" : undefined}
-        error={consentMissing ? "Feedback is no longer available without consent for this clip." : ageRestricted ?
-          "AI Coach clip analysis is only available to eligible adults." : missingJob ? "This analysis is unavailable." :
-            unavailable ? "Feedback isn't available. Check analysis status." : error ? "We couldn't load your feedback." : undefined} />
+        error={consentMissing ? "Feedback is no longer available without consent for this clip." : missingJob ? "This analysis is unavailable." :
+          error && !ageRestricted && !unavailable ? navigator.onLine ? "We couldn't load your feedback." : "You're offline. Check your connection and try again." : undefined} />
       {resource.loading && <div className="cs-clip-skeleton" aria-hidden="true"><span /><span /></div>}
       {!!error && !denial && !consentMissing && !ageRestricted && !missingJob && !unavailable && <div><Button variant="secondary" onPress={resource.retry}>Try again</Button></div>}
     </Panel>}

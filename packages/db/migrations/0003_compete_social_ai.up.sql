@@ -807,6 +807,21 @@ BEGIN
 END;
 $$;
 
+-- Waits out a concurrent purge: the FK check alone lets a late result land on a deleted job.
+CREATE FUNCTION app_private.reject_deleted_job_result() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  job record;
+BEGIN
+  SELECT deleted_at, purged_at INTO job FROM app.ai_coach_jobs WHERE id = NEW.job_id FOR SHARE;
+  IF job.deleted_at IS NOT NULL OR job.purged_at IS NOT NULL THEN
+    RAISE EXCEPTION 'The job was deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
 -- Call after removing the stored object. Only deleted or expired clips can be purged.
 CREATE FUNCTION app.purge_clip(wanted uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
@@ -975,6 +990,12 @@ CREATE TRIGGER clips_deletion BEFORE UPDATE OF status ON app.clips
   FOR EACH ROW EXECUTE FUNCTION app_private.stamp_clip_deletion();
 CREATE TRIGGER ai_coach_jobs_clip AFTER INSERT ON app.ai_coach_jobs
   FOR EACH ROW WHEN (NEW.kind = 'clip_analysis') EXECUTE FUNCTION app_private.require_on_insert('clip_id');
+CREATE TRIGGER clip_analyses_live_job BEFORE INSERT ON app.clip_analyses
+  FOR EACH ROW EXECUTE FUNCTION app_private.reject_deleted_job_result();
+CREATE TRIGGER drills_live_job BEFORE INSERT ON app.drills
+  FOR EACH ROW EXECUTE FUNCTION app_private.reject_deleted_job_result();
+CREATE TRIGGER workout_logs_live_job BEFORE INSERT ON app.workout_logs
+  FOR EACH ROW EXECUTE FUNCTION app_private.reject_deleted_job_result();
 CREATE TRIGGER ai_coach_jobs_deletion BEFORE UPDATE OF deleted_at ON app.ai_coach_jobs
   FOR EACH ROW WHEN (OLD.deleted_at IS NULL) EXECUTE FUNCTION app_private.stamp_job_deletion();
 CREATE TRIGGER match_schedule_proposals_replace BEFORE INSERT ON app.match_schedule_proposals

@@ -62,6 +62,7 @@ DROP FUNCTION app_private.stamp_clip_deletion();
 DROP FUNCTION app_private.stamp_job_deletion();
 DROP FUNCTION app_private.replace_schedule_proposal();
 DROP FUNCTION app_private.stamp_proposal_resolution();
+DROP FUNCTION app_private.reject_deleted_job_result();
 DROP SCHEMA app_private;
 
 COMMIT;

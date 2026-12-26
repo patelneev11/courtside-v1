@@ -788,4 +788,19 @@ SELECT pg_temp.expect_error('INSERT INTO app.ai_coach_jobs (user_id, kind, idemp
   VALUES (''00000000-0000-4000-8000-000000000001'', ''clip_analysis'', ''no-clip'', now())', '23514');
 \echo 'PASS: review regressions for consent, adults, divisions, blocks, purge, scheduling and scores'
 
+-- A purged job accepts no late results, even from a writer that bypasses RLS.
+DO $$
+DECLARE
+  job constant text := '''40000000-0000-4000-8000-000000000005''';
+BEGIN
+  PERFORM pg_temp.expect_denied(format('INSERT INTO app.drills (user_id, job_id, title, instructions)
+    SELECT user_id, id, ''late'', ''late'' FROM app.ai_coach_jobs WHERE id = %s', job));
+  PERFORM pg_temp.expect_denied(format('INSERT INTO app.workout_logs (user_id, job_id, title)
+    SELECT user_id, id, ''late'' FROM app.ai_coach_jobs WHERE id = %s', job));
+  PERFORM pg_temp.expect_denied(format('INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, hud)
+    VALUES (%s, gen_random_uuid(), ''00000000-0000-4000-8000-00000000000a'', ''late'', ''{}'')', job));
+END;
+$$;
+\echo 'PASS: deleted and purged jobs reject late results'
+
 ROLLBACK;

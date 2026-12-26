@@ -30,7 +30,9 @@ export function Classes() {
     setError("");
     setLocked(false);
     try {
-      setBooking(await api.joinClassByCode(normalized, attempt.current.key));
+      const result = await api.joinClassByCode(normalized, attempt.current.key);
+      attempt.current = undefined;
+      setBooking(result);
       own.retry();
     } catch (failure) {
       const reason = failure instanceof AuthError ? failure.code : "";

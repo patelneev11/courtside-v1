@@ -183,6 +183,29 @@ it("trims pasted class codes without changing their case and keeps the key on re
   expect(calls[1][1]?.headers).toEqual(calls[0][1]?.headers);
 });
 
+it.each(["failed", "pending"] as const)("starts a fresh class join after a %s booking fails", async (status) => {
+  const joined: Booking = { ...booking, item: { kind: "class", classId: "class" }, status, paymentState: "failed" };
+  const join = vi.fn().mockReturnValueOnce(joined).mockReturnValueOnce({ ...joined, status: "confirmed", paymentState: "not_required" });
+  const fetch = backend({
+    "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": join,
+    "/bookings/booking": () => ({ ...joined, status: "failed" }),
+  });
+  render(<Classes />);
+  await userEvent.type(screen.getByLabelText("Class code"), "aCe");
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  if (status === "pending") await userEvent.click(await screen.findByRole("button", { name: "Check status" }));
+  expect(await screen.findByRole("heading", { name: "Failed" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Back to classes" }));
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  expect(await screen.findByRole("heading", { name: "Confirmed" })).toBeTruthy();
+  const keys = fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"))
+    .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBeTruthy();
+  expect(keys[1]).not.toBe(keys[0]);
+});
+
 it("opens a named cancellation dialog and uses the server's cancellation-pending status", async () => {
   backend({
     "/bookings": () => page(booking), "/bookings/booking": () => booking,

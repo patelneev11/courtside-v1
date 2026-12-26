@@ -1167,6 +1167,7 @@ components:
           items: { $ref: '#/components/schemas/PublicCoachProfile' }
         nextCursor:
           type: [string, 'null']
+          minLength: 1
           description: Opaque token for the next page, or null when there are no more results.
     ClubPage:
       type: object
@@ -1177,6 +1178,7 @@ components:
           items: { $ref: '#/components/schemas/Club' }
         nextCursor:
           type: [string, 'null']
+          minLength: 1
           description: Opaque token for the next page, or null when there are no more results.
     AvailabilityPage:
       type: object
@@ -1187,6 +1189,7 @@ components:
           items: { $ref: '#/components/schemas/CourtSlot' }
         nextCursor:
           type: [string, 'null']
+          minLength: 1
           description: Opaque token for the next page, or null when there are no more results.
     ClassPage:
       type: object
@@ -1197,6 +1200,7 @@ components:
           items: { $ref: '#/components/schemas/ClassSession' }
         nextCursor:
           type: [string, 'null']
+          minLength: 1
           description: Opaque token for the next page, or null when there are no more results.
     BookingPage:
       type: object
@@ -1207,4 +1211,5 @@ components:
           items: { $ref: '#/components/schemas/Booking' }
         nextCursor:
           type: [string, 'null']
+          minLength: 1
           description: Opaque token for the next page, or null when there are no more results.

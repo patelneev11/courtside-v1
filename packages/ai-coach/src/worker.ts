@@ -36,8 +36,9 @@ async function callWithTimeout(provider: ClipProvider, input: Omit<ProviderInput
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller.abort();
+      // Reject before aborting so an abort listener cannot win the race.
       reject(new ProviderError('provider_timeout', true));
+      controller.abort();
     }, input.timeoutMs);
   });
   try {

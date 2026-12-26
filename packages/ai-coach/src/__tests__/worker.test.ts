@@ -88,6 +88,26 @@ describe('worker', () => {
     expect(await job(context)).toMatchObject({ status: 'queued', attempts: 1, committedMicroUsd: 100 });
   });
 
+  it.each(['resolves', 'rejects'])('treats a provider that %s on abort as timed out', async (settles) => {
+    const context = await admitted(
+      provider(
+        (input) =>
+          new Promise((resolve, reject) => {
+            input.signal.addEventListener('abort', () => {
+              if (settles === 'resolves') resolve({ result: {}, usage });
+              else reject(new DOMException('aborted', 'AbortError'));
+            });
+          }),
+      ),
+    );
+    const run = deliver(context);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await run;
+
+    expect(await job(context)).toMatchObject({ status: 'queued', attempts: 1, committedMicroUsd: 100 });
+    expect(context.events).toEqual([expect.objectContaining({ type: 'model_call', estimated: true })]);
+  });
+
   it('passes only the remaining deadline downstream and expires at 120 s', async () => {
     let timeoutMs: number | undefined;
     const context = await admitted(

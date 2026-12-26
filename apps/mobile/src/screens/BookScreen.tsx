@@ -77,6 +77,7 @@ export function BookScreen({ token, canBookCourts, isMinor = false, profile, onS
   }
 
   const attempt = useBookingAttempt(token, getKey, (result) => {
+    if (submitted.current) keys.current.delete(JSON.stringify(submitted.current.item));
     setChoice(submitted.current ?? undefined);
     if (result.status === "pending" && result.paymentState === "requires_action" && result.paymentAction) {
       setBooking(result);

@@ -68,6 +68,15 @@ export function auditWorkspaces({ manifest, lockfile, workspaces, nestedLockfile
     issues.push('Root package-lock.json has stale workspace patterns.');
   }
 
+  if (lockfile?.lockfileVersion === 3) {
+    const workspacePaths = new Set(workspaces.map(({ path }) => path));
+    for (const [path, entry] of Object.entries(lockfile.packages ?? {})) {
+      if (entry?.link === true && !workspacePaths.has(entry.resolved)) {
+        issues.push(`Root package-lock.json has a stale workspace link: ${path} -> ${entry.resolved ?? '(missing target)'}.`);
+      }
+    }
+  }
+
   const byName = new Map();
   for (const { path, manifest: pkg } of workspaces) {
     if (!pkg.name) {

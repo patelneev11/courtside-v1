@@ -214,7 +214,7 @@ function fixture(t) {
 
 test('workspace audit accepts a clean manifest, empty matches and pinned npm', (t) => {
   assert.deepEqual(auditWorkspaces(clean), { ok: true, issues: [], nestedLockfiles: [] });
-  assert.equal(auditWorkspaces({ ...clean, workspaces: [] }).ok, true);
+  assert.equal(auditWorkspaces({ ...clean, workspaces: [], lockfile: { ...lockfile, packages: { '': manifest } } }).ok, true);
   const { reconcile } = fixture(t);
   const cli = reconcile('--check', '--json');
   assert.equal(cli.status, 0, cli.stderr || cli.stdout);
@@ -233,6 +233,25 @@ test('workspace audit flags lockfile version, stale links and internal version d
   assert.match(drift.issues.join('\n'), /no versioned local workspace/);
   app.dependencies = { '@courtside/ui': '^0.1.0' };
   assert.equal(auditWorkspaces({ ...clean, workspaces: [{ path: 'packages/app', manifest: app }, workspaces[1]] }).ok, true);
+});
+
+test('workspace audit rejects links to removed workspaces that remain in the root lockfile', (t) => {
+  const removed = { name: '@courtside/removed', version: '0.1.0' };
+  const staleLockfile = {
+    ...lockfile,
+    packages: {
+      ...lockfile.packages,
+      'packages/removed': removed,
+      'node_modules/@courtside/removed': { link: true, resolved: 'packages/removed' },
+    },
+  };
+  const { put, reconcile } = fixture(t);
+  put('package-lock.json', staleLockfile);
+  const checked = reconcile('--check', '--json');
+  assert.equal(checked.status, 1, checked.stderr || checked.stdout);
+  assert.deepEqual(JSON.parse(checked.stdout).issues, [
+    'Root package-lock.json has a stale workspace link: node_modules/@courtside/removed -> packages/removed.',
+  ]);
 });
 
 test('workspace CLI reports stray lockfiles and duplicate names, and prints a read-only plan', (t) => {

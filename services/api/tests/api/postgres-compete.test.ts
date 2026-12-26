@@ -119,7 +119,25 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     await request(`${schedule}/accept`, a, 200, "POST", { proposalId: second.id });
     await setup.query("UPDATE app.matches SET scheduled_starts_at=now()-interval '2 hours', scheduled_ends_at=now()-interval '1 hour' WHERE id=$1", [match]);
     const score = `/matches/${match}/score-reports`;
-    const outcomes = await Promise.all([request(score, a, 200, "POST", { sets }), request(score, b, 200, "POST", { sets })]);
+    const key = randomUUID();
+    await setup.query(`CREATE FUNCTION app_private.reject_pending_score_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.id = TG_ARGV[0]::uuid THEN
+          RAISE EXCEPTION 'fixture: abort score transaction';
+        END IF;
+        RETURN NEW;
+      END; $$`);
+    await setup.query(`CREATE CONSTRAINT TRIGGER reject_pending_score
+      AFTER UPDATE ON app.matches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+      WHEN (NEW.status = 'awaiting_confirmation') EXECUTE FUNCTION app_private.reject_pending_score_fixture('${match}')`);
+    try {
+      await request(score, a, 500, "POST", { sets }, key);
+      expect(await request(`/matches/${match}`, a, 200)).toMatchObject({ status: "scheduled", scoreReports: [] });
+    } finally {
+      await setup.query("DROP TRIGGER reject_pending_score ON app.matches");
+      await setup.query("DROP FUNCTION app_private.reject_pending_score_fixture()");
+    }
+    const outcomes = await Promise.all([request(score, a, 200, "POST", { sets }, key), request(score, b, 200, "POST", { sets })]);
     expect(outcomes.map((row) => row.status)).toEqual(expect.arrayContaining(["confirmed", "awaiting_confirmation"]));
     expect(outcomes.find((row) => row.status === "confirmed")).toMatchObject({
       scoreReports: expect.arrayContaining([{ reportedByUserId: a, reportedAt: expect.any(String), sets },

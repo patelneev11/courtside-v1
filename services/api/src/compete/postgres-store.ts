@@ -270,12 +270,19 @@ export class PostgresCompeteStore implements CompeteStore {
       reportScore: async (matchId, actor, winner, sets, status) => {
         await write("UPDATE app.match_schedule_proposals SET status='replaced',resolved_at=clock_timestamp() WHERE match_id=$1 AND status='pending'", matchId);
         stagedProposals.set(matchId, null);
-        if (status !== "pending") changedReports.add(matchId);
+        changedReports.add(matchId);
         if (status !== "pending") await write(`UPDATE app.match_score_confirmations
           SET status=$2,responded_by=$3,responded_at=clock_timestamp() WHERE match_id=$1 AND status='pending'`, matchId, status, actor);
         if (status === "pending") {
-          await app.write(`INSERT INTO app.match_score_confirmations (match_id,reported_by,sets,winner_id)
-            VALUES ($1,$2,$3,$4)`, matchId, actor, JSON.stringify(sets), winner);
+          const pending = await one(`INSERT INTO app.match_score_confirmations (match_id,reported_by,sets,winner_id)
+            SELECT m.id,$2,$3,$4 FROM app.matches m
+            WHERE m.id=$1 AND $2 IN (m.player_a_id,m.player_b_id) AND $4 IN (m.player_a_id,m.player_b_id)
+              AND m.status IN ('unscheduled','scheduled','awaiting_confirmation')
+              AND NOT EXISTS (SELECT FROM app.blocks
+                WHERE (blocker_id=m.player_a_id AND blocked_id=m.player_b_id)
+                   OR (blocker_id=m.player_b_id AND blocked_id=m.player_a_id))
+            RETURNING id`, matchId, actor, JSON.stringify(sets), winner);
+          if (!pending) throw new ApiError("MATCH_STATE_CONFLICT");
         } else if (status === "disputed") {
           await write(`INSERT INTO app.match_score_confirmations (match_id,reported_by,sets,winner_id,status)
             VALUES ($1,$2,$3,$4,$5)`, matchId, actor, JSON.stringify(sets), winner, status);

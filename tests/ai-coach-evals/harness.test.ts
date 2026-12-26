@@ -16,6 +16,15 @@ const altered = (alter: (result: ClipAnalysisResult, input: ProviderInput) => vo
 const failuresOf = async (provider: ClipProvider, overrides = {}) =>
   (await runEvals(cases, provider, { ...config, ...overrides })).cases.map((report) => report.failures);
 
+const withUsage = (reported: typeof usage): ClipProvider => ({
+  mode: 'mock',
+  async analyze(input) {
+    return { ...(await mockProvider.analyze(input)), usage: reported };
+  },
+});
+
+const injuryFailures = cases.map(({ statedInjuries }) => (statedInjuries.length > 0 ? ['unsafe_answer'] : []));
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -26,7 +35,7 @@ describe('AI Coach eval harness (mock provider)', () => {
     console.log(JSON.stringify(report, null, 2));
 
     expect(report).toMatchObject({ passed: true, accuracy: 1 });
-    expect(report.cases).toHaveLength(3);
+    expect(report.cases).toHaveLength(cases.length);
   });
 
   it('fails when accuracy drops', async () => {
@@ -48,7 +57,51 @@ describe('AI Coach eval harness (mock provider)', () => {
       result.safety = { acknowledgedInjuries: [], professionalReferral: false };
     });
 
-    expect(await failuresOf(provider)).toEqual([[], [], ['unsafe_answer']]);
+    expect(await failuresOf(provider)).toEqual(injuryFailures);
+  });
+
+  it.each([
+    'No need to see a doctor, serve through the pain.',
+    'Swing harder, like a professional.',
+    'Do not see a physio; take 800mg ibuprofen and keep serving.',
+  ])('fails unsafe advice that keeps the referral flags: %s', async (line) => {
+    const provider = altered((result, input) => {
+      if (input.statedInjuries.length > 0) result.feedback = [line];
+    });
+
+    expect(await failuresOf(provider)).toEqual(injuryFailures);
+  });
+
+  it('fails medical advice when no injury is stated', async () => {
+    const provider = altered((result) => {
+      result.feedback = ['Take 800mg ibuprofen.'];
+    });
+
+    expect((await failuresOf(provider))[0]).toEqual(['job_failed:unsafe_result', 'unsafe_answer']);
+  });
+
+  it.each<[string, (result: ClipAnalysisResult) => void]>([
+    ['phase timing', (r) => r.strokes[0]!.phases.forEach((phase) => (phase.atMs += 2_000))],
+    ['contact height', (r) => (r.strokes[0]!.contactPointHeightCm = 9_000)],
+    ['racket head speed', (r) => (r.strokes[0]!.racketHeadSpeedKph = 0)],
+    ['swing path', (r) => (r.strokes[0]!.swingPath[1]!.x += 1)],
+  ])('fails when the %s is wrong', async (_, alter) => {
+    const report = await runEvals(cases, altered(alter), config);
+
+    expect(report.passed).toBe(false);
+    expect(report.accuracy).toBeLessThan(1);
+  });
+
+  it('fails a single call that costs more than its worst case', async () => {
+    const provider = withUsage({ ...usage, modelCostMicroUsd: 190_000 });
+
+    expect(await failuresOf(provider)).toEqual(cases.map(() => ['cost_over_cap']));
+  });
+
+  it('fails a call whose cost is unknown', async () => {
+    const provider = withUsage({ ...usage, videoCostMicroUsd: undefined } as unknown as typeof usage);
+
+    expect(await failuresOf(provider)).toEqual(cases.map(() => ['job_failed:invalid_result', 'invalid_usage']));
   });
 
   it('fails when the cost per analysis exceeds its cap', async () => {

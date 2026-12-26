@@ -23,17 +23,7 @@ export const config: EvalConfig = {
 export const usage = { inputTokens: 1_200, outputTokens: 400, modelCostMicroUsd: 12_000, videoCostMicroUsd: 3_000 };
 
 const strokesByUploadId: Record<string, Stroke[]> = Object.fromEntries(
-  cases.map(({ clip, expected }) => [
-    clip.uploadId,
-    expected.map(({ type, phases, angles }) => ({
-      type,
-      phases: phases.map((name, index) => ({ name, atMs: index * 500 })),
-      angles,
-      contactPointHeightCm: 100,
-      racketHeadSpeedKph: 110,
-      swingPath: [],
-    })),
-  ]),
+  cases.map(({ clip, expected }) => [clip.uploadId, expected]),
 );
 
 export const mockProvider = new MockClipProvider({ usage, strokesByUploadId });

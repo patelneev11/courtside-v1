@@ -49,6 +49,13 @@ test('Terraform plugs the HTTPS edge into ECS web/API and protects queue, storag
   assert.match(edge, /aws_wafv2_web_acl_association/);
   assert.match(edge, /AWSManagedRulesCommonRuleSet/);
   assert.match(edge, /rate_based_statement/);
+  assert.match(edge, /edge_rate_limit\s*=\s*2000/);
+  for (const [acl, name] of [['cloudfront', 'viewer'], ['alb', 'origin']]) {
+    const block = edge.match(new RegExp(`^resource "aws_wafv2_web_acl" "${acl}" \\{([\\s\\S]*?)^\\}`, 'm'))?.[1];
+    assert.ok(block);
+    assert.match(block, new RegExp(`"${name}-rate-limit"\\s+priority\\s*=\\s*10\\s+action\\s*\\{\\s*block`));
+    assert.match(block, /rate_based_statement\s*\{\s*aggregate_key_type\s*=\s*"IP"\s+limit\s*=\s*local.edge_rate_limit/);
+  }
 
   const compute = read('aws/compute.tf');
   for (const pattern of [/web\s*=\s*3000/, /api\s*=\s*3001/, /ai-coach-worker\s*=/, /"FARGATE"/, /skip_destroy\s*=\s*true/, /valueFrom\s*=\s*"\$\{aws_secretsmanager_secret/]) {

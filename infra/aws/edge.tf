@@ -6,6 +6,10 @@ data "aws_cloudfront_origin_request_policy" "api_and_web" {
   name = "Managed-AllViewerExceptHostHeader"
 }
 
+locals {
+  edge_rate_limit = 2000
+}
+
 provider "aws" {
   alias               = "edge"
   region              = "us-east-1"
@@ -81,7 +85,7 @@ resource "aws_wafv2_web_acl" "cloudfront" {
     statement {
       rate_based_statement {
         aggregate_key_type = "IP"
-        limit              = 2000
+        limit              = local.edge_rate_limit
       }
     }
     visibility_config {
@@ -127,8 +131,27 @@ resource "aws_wafv2_web_acl" "alb" {
   }
 
   rule {
-    name     = "aws-common-rules"
+    name     = "origin-rate-limit"
     priority = 10
+    action {
+      block {}
+    }
+    statement {
+      rate_based_statement {
+        aggregate_key_type = "IP"
+        limit              = local.edge_rate_limit
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "origin-rate-limit"
+      sampled_requests_enabled   = false
+    }
+  }
+
+  rule {
+    name     = "aws-common-rules"
+    priority = 20
     override_action {
       none {}
     }

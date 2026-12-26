@@ -1,0 +1,215 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProviderError, type ClipProvider } from '../ports.js';
+import { publishOutbox } from '../publisher.js';
+import { expireOverdueJobs, processDelivery, runWorker } from '../worker.js';
+import { mock, NOW, provider, request, setup, terms, usage } from './helpers.js';
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function admitted(clipProvider?: ClipProvider, admissionTerms = terms()) {
+  const context = setup(clipProvider);
+  await context.store.admit(request(), admissionTerms, NOW);
+  await publishOutbox(context.store, context.queue);
+  return context;
+}
+
+async function deliver({ queue, deps }: ReturnType<typeof setup>) {
+  const delivery = await queue.receive();
+  if (!delivery) throw new Error('no delivery');
+  await processDelivery(deps, delivery);
+}
+
+const job = async ({ store }: ReturnType<typeof setup>) => (await store.getForUser('job-1', 'user-1'))!;
+
+const hangs = () => provider(() => new Promise(() => {}));
+
+const failsOnce = (retryable: boolean) => {
+  let calls = 0;
+  return provider((input) => {
+    if (calls++ === 0) throw new ProviderError('unavailable', retryable);
+    return mock.analyze(input);
+  });
+};
+
+describe('worker', () => {
+  it('persists HUD data, logs model and video cost, and records latency', async () => {
+    const context = await admitted();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'succeeded', committedMicroUsd: 40 });
+    expect((await job(context)).result?.strokes[0]?.angles.shoulderRotationDeg).toBe(90);
+    expect(context.events).toEqual([
+      expect.objectContaining({ type: 'model_call', costMicroUsd: 40, videoCostMicroUsd: 10, estimated: false }),
+      expect.objectContaining({ type: 'job_finished', status: 'succeeded', latencyMs: 1_000 }),
+    ]);
+    expect(context.queue.size).toBe(0);
+  });
+
+  it('processes a replayed publish only once', async () => {
+    const analyze = vi.fn(mock.analyze.bind(mock));
+    const context = await admitted(provider(analyze));
+    await context.queue.send(JSON.stringify({ jobId: 'job-1' }));
+    await deliver(context);
+    await deliver(context);
+
+    expect(analyze).toHaveBeenCalledTimes(1);
+    expect(context.queue.size).toBe(0);
+  });
+
+  it('leaves a delivery alone while another worker holds the lease', async () => {
+    const context = await admitted();
+    await context.store.claim('job-1', 'worker-2', Date.now(), 1_000);
+    await deliver(context);
+
+    expect(context.queue.size).toBe(1);
+    expect(await context.store.finish('job-1', 'worker-1', { status: 'failed', reason: 'provider_error' }, NOW)).toBe(false);
+  });
+
+  it('times out an attempt at 90 s and aborts the provider', async () => {
+    let signal: AbortSignal | undefined;
+    const context = await admitted(
+      provider((input) => {
+        signal = input.signal;
+        expect(input.timeoutMs).toBe(90_000);
+        return new Promise(() => {});
+      }),
+    );
+    const run = deliver(context);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await run;
+
+    expect(signal?.aborted).toBe(true);
+    expect(await job(context)).toMatchObject({ status: 'queued', attempts: 1, committedMicroUsd: 100 });
+  });
+
+  it('passes only the remaining deadline downstream and expires at 120 s', async () => {
+    let timeoutMs: number | undefined;
+    const context = await admitted(
+      provider((input) => {
+        timeoutMs = input.timeoutMs;
+        return new Promise(() => {});
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(100_000);
+    const run = deliver(context);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await run;
+
+    expect(timeoutMs).toBe(20_000);
+    expect(await job(context)).toMatchObject({ status: 'expired', failureReason: 'deadline_exceeded' });
+  });
+
+  it('expires a job that spent its deadline in the queue without calling the provider', async () => {
+    const analyze = vi.fn(mock.analyze.bind(mock));
+    const context = await admitted(provider(analyze));
+    await vi.advanceTimersByTimeAsync(120_000);
+    await deliver(context);
+
+    expect(analyze).not.toHaveBeenCalled();
+    expect(await job(context)).toMatchObject({ status: 'expired', committedMicroUsd: 0 });
+  });
+
+  it('sweeps overdue jobs that are never delivered', async () => {
+    const context = await admitted();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await expireOverdueJobs(context.deps);
+
+    expect(await job(context)).toMatchObject({ status: 'expired' });
+    expect(context.events).toContainEqual(expect.objectContaining({ type: 'job_finished', latencyMs: 120_000 }));
+  });
+
+  it('retries a safe failure once after the backoff', async () => {
+    const context = await admitted(failsOnce(true));
+    await deliver(context);
+    expect(await context.queue.receive()).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'succeeded', attempts: 2, committedMicroUsd: 140 });
+  });
+
+  it('does not retry an unsafe failure', async () => {
+    const context = await admitted(failsOnce(false));
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'provider_error', attempts: 1 });
+  });
+
+  it('does not retry when the backoff does not fit in the deadline', async () => {
+    const context = await admitted(failsOnce(true));
+    await vi.advanceTimersByTimeAsync(118_000);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', attempts: 1 });
+  });
+
+  it('never makes a third provider call', async () => {
+    const analyze = vi.fn(() => Promise.reject(new ProviderError('unavailable', true)));
+    const context = await admitted(provider(analyze));
+    await deliver(context);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await deliver(context);
+
+    expect(analyze).toHaveBeenCalledTimes(2);
+    expect(await job(context)).toMatchObject({ status: 'failed', committedMicroUsd: 200 });
+    expect(context.queue.size).toBe(0);
+  });
+
+  it('fails a job whose lease lapsed after two crashed attempts', async () => {
+    const context = await admitted();
+    await context.store.claim('job-1', 'crashed', NOW, 1);
+    await context.store.startAttempt('job-1');
+    await context.store.startAttempt('job-1');
+    await vi.advanceTimersByTimeAsync(1);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'attempts_exhausted' });
+  });
+
+  it('fails on a malformed provider result', async () => {
+    const context = await admitted(provider(async () => ({ result: { strokes: 'none' }, usage })));
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
+  });
+
+  it('releases the unused reservation once a job finishes', async () => {
+    const tight = terms({}, { monthlySpendCapMicroUsd: 240 });
+    const context = await admitted(mock, tight);
+    const next = () => context.store.admit(request({ idempotencyKey: 'key-2' }), tight, Date.now());
+
+    expect(await next()).toEqual({ ok: false, reason: 'user_spend_cap' });
+    await deliver(context);
+    expect(await next()).toMatchObject({ ok: true });
+  });
+
+  it('sends unreadable messages to the dead-letter queue', async () => {
+    const context = setup(hangs());
+    await context.queue.send('not json');
+    for (let receive = 0; receive < 3; receive++) {
+      await deliver(context);
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+
+    expect(await context.queue.receive()).toBeNull();
+    expect(context.queue.deadLetters).toEqual(['not json']);
+    expect(context.events).toContainEqual({ type: 'dead_letter', body: 'not json' });
+  });
+
+  it('runs as a loop until aborted', async () => {
+    const context = await admitted();
+    const stop = new AbortController();
+    const running = runWorker(context.deps, { idleMs: 100, signal: stop.signal });
+    await vi.advanceTimersByTimeAsync(100);
+    stop.abort();
+    await running;
+
+    expect(await job(context)).toMatchObject({ status: 'succeeded' });
+  });
+});

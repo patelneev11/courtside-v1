@@ -1,0 +1,92 @@
+import type { AdmissionTerms, RejectionReason } from './admission.js';
+import type { Clip, ClipAnalysisJob, ClipAnalysisResult, FailureReason, JobStatus } from './schema.js';
+
+export type AdmissionOutcome =
+  | { ok: true; job: ClipAnalysisJob; duplicate: boolean }
+  | { ok: false; reason: RejectionReason };
+
+export type JobOutcome =
+  | { status: 'succeeded'; result: ClipAnalysisResult }
+  | { status: 'failed' | 'expired'; reason: FailureReason };
+
+/** Postgres-owned job state. */
+export interface JobStore {
+  /**
+   * Atomically records the idempotency key, quota and spend reservation, job and outbox entry.
+   * A repeated (userId, idempotencyKey) returns the existing job without charging again.
+   */
+  admit(input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome>;
+  pendingOutbox(): Promise<string[]>;
+  markPublished(jobId: string): Promise<void>;
+  /** Leases a non-terminal job whose lease is free or expired. */
+  claim(
+    jobId: string,
+    owner: string,
+    now: number,
+    leaseMs: number,
+  ): Promise<{ kind: 'claimed'; job: ClipAnalysisJob } | { kind: 'leased' } | { kind: 'done' }>;
+  /** Counts a provider call and commits its worst-case cost until settled. */
+  startAttempt(jobId: string): Promise<ClipAnalysisJob>;
+  settleCall(jobId: string, actualCostMicroUsd: number): Promise<void>;
+  release(jobId: string, owner: string): Promise<void>;
+  /** Persists the single terminal result. False if the job is already terminal or the lease was lost. */
+  finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
+  expireOverdue(now: number): Promise<ClipAnalysisJob[]>;
+  /** Authorized status poll: undefined unless the job belongs to userId. */
+  getForUser(jobId: string, userId: string): Promise<ClipAnalysisJob | undefined>;
+}
+
+export interface Delivery {
+  body: string;
+  receiptHandle: string;
+}
+
+/** SQS semantics: at-least-once delivery; redrive to the dead-letter queue is queue configuration. */
+export interface JobQueue {
+  send(body: string): Promise<void>;
+  receive(): Promise<Delivery | null>;
+  delete(receiptHandle: string): Promise<void>;
+  changeVisibility(receiptHandle: string, seconds: number): Promise<void>;
+}
+
+export interface ProviderInput {
+  clip: Clip;
+  statedInjuries: string[];
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  timeoutMs: number;
+  signal: AbortSignal;
+}
+
+export interface CallUsage {
+  inputTokens: number;
+  outputTokens: number;
+  modelCostMicroUsd: number;
+  videoCostMicroUsd: number;
+}
+
+export interface ClipProvider {
+  /** Live providers are behind a founder gate (ADR 0006). */
+  readonly mode: 'mock' | 'sandbox';
+  analyze(input: ProviderInput): Promise<{ result: unknown; usage: CallUsage }>;
+}
+
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = 'ProviderError';
+  }
+}
+
+export type CoachEvent =
+  | ({ type: 'model_call'; jobId: string; attempt: number; mode: ClipProvider['mode']; costMicroUsd: number } & (
+      | ({ estimated: false } & CallUsage)
+      | { estimated: true }
+    ))
+  | { type: 'job_finished'; jobId: string; status: JobStatus; reason?: FailureReason; latencyMs: number }
+  | { type: 'message_rejected'; body: string }
+  | { type: 'dead_letter'; body: string }
+  | { type: 'worker_error'; error: unknown };

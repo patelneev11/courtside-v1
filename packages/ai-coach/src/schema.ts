@@ -1,0 +1,74 @@
+import { z } from 'zod';
+
+const id = z.string().min(1).max(200);
+const epochMs = z.number().int().nonnegative();
+
+export const clipSchema = z.strictObject({
+  uploadId: id,
+  sizeBytes: z.number().int().positive(),
+  durationMs: z.number().int().positive(),
+  uploadCompletedAt: epochMs,
+});
+
+export const clipAnalysisRequestSchema = z.strictObject({
+  userId: id,
+  idempotencyKey: id,
+  clip: clipSchema,
+  /** Untrusted user text. */
+  statedInjuries: z.array(z.string().min(1).max(500)),
+});
+
+export const queueMessageSchema = z.strictObject({ jobId: id });
+
+const angle = z.number().min(-360).max(360);
+
+export const strokeSchema = z.strictObject({
+  type: z.string().min(1),
+  phases: z.array(
+    z.strictObject({ name: z.enum(['unit_turn', 'contact', 'follow_through']), atMs: epochMs }),
+  ),
+  angles: z.strictObject({ shoulderRotationDeg: angle, hipTurnDeg: angle, kneeBendDeg: angle }),
+  contactPointHeightCm: z.number().nonnegative(),
+  racketHeadSpeedKph: z.number().nonnegative(),
+  swingPath: z.array(z.strictObject({ atMs: epochMs, x: z.number(), y: z.number() })),
+});
+
+export const clipAnalysisResultSchema = z.strictObject({
+  strokes: z.array(strokeSchema),
+  feedback: z.array(z.string()),
+  safety: z.strictObject({
+    acknowledgedInjuries: z.array(z.string()),
+    professionalReferral: z.boolean(),
+  }),
+});
+
+export type Clip = z.infer<typeof clipSchema>;
+export type ClipAnalysisRequest = z.infer<typeof clipAnalysisRequestSchema>;
+export type QueueMessage = z.infer<typeof queueMessageSchema>;
+export type Stroke = z.infer<typeof strokeSchema>;
+export type ClipAnalysisResult = z.infer<typeof clipAnalysisResultSchema>;
+
+export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'expired';
+export type FailureReason = 'deadline_exceeded' | 'provider_error' | 'provider_timeout' | 'invalid_result' | 'attempts_exhausted';
+
+export interface ClipAnalysisJob {
+  id: string;
+  userId: string;
+  idempotencyKey: string;
+  clip: Clip;
+  statedInjuries: string[];
+  status: JobStatus;
+  admittedAt: number;
+  deadlineAt: number;
+  attempts: number;
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  worstCaseCallMicroUsd: number;
+  reservedMicroUsd: number;
+  /** Actual cost of settled calls plus worst case for calls with unknown cost. */
+  committedMicroUsd: number;
+  lease?: { owner: string; expiresAt: number };
+  result?: ClipAnalysisResult;
+  failureReason?: FailureReason;
+  finishedAt?: number;
+}

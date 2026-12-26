@@ -184,14 +184,19 @@ export class PostgresCompeteStore implements CompeteStore {
       },
       blocked: async (a, b) => !!await one(`SELECT 1 FROM app.blocks
         WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)`, a, b),
-      canAccessProfile: async (actor, target) => {
+      canAccessProfile: async (actor, target, reporting) => {
         const coach = await app.one("SELECT user_id FROM app.coach_directory WHERE user_id=$1", target);
-        const visible = coach ?? await app.one(`${matchBase}
-          AND $1 IN (m.player_a_id,m.player_b_id) AND $2 IN (m.player_a_id,m.player_b_id) LIMIT 1`, actor, target);
-        return !!visible && !!await one(`SELECT 1 FROM app.users u
+        const sharedMatch = `${matchBase}
+          AND $1 IN (m.player_a_id,m.player_b_id) AND $2 IN (m.player_a_id,m.player_b_id) LIMIT 1`;
+        const visible = coach ?? await app.one(sharedMatch, actor, target);
+        if (!visible) {
+          if (!reporting || !await app.one("SELECT 1 FROM app.blocks WHERE blocker_id=$1 AND blocked_id=$2", actor, target)
+            || !await one(sharedMatch, actor, target)) return false;
+        }
+        return !!await one(`SELECT 1 FROM app.users u
           WHERE u.id=$2 AND NOT u.is_minor AND u.age_screened_at IS NOT NULL
           AND NOT EXISTS (SELECT FROM app.blocks WHERE (blocker_id=$2 AND blocked_id=$1)
-            OR (blocker_id=$1 AND blocked_id=$2))`, actor, target);
+            OR (NOT $3 AND blocker_id=$1 AND blocked_id=$2))`, actor, target, reporting);
       },
       leagues: () => app.list<League>(`SELECT DISTINCT ON (l.id) l.id,l.name,l.city,l.state,
         s.starts_on::timestamp AT TIME ZONE 'UTC' "startsAt",s.ends_on::timestamp AT TIME ZONE 'UTC' "endsAt",

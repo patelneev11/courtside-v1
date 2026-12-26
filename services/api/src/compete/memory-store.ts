@@ -75,7 +75,7 @@ export class MemoryCompeteStore implements CompeteStore {
     const tx: CompeteTransaction = {
       player: async (id) => data.players.find((row) => row.id === id),
       blocked: async (a, b) => blocked(a, b) || blocked(b, a),
-      canAccessProfile: async (actor, target) => !blocked(target, actor) && !blocked(actor, target)
+      canAccessProfile: async (actor, target, reporting) => !blocked(target, actor) && (reporting || !blocked(actor, target))
         && !!data.players.find((row) => row.id === target && row.adult) && data.matches.some((row) =>
           (row.playerAId === actor && row.playerBId === target) || (row.playerBId === actor && row.playerAId === target)),
       persistCurrentRating: async () => {},

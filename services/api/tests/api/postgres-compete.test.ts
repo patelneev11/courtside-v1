@@ -224,7 +224,7 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     await setup.query("UPDATE app.coach_profiles SET is_public=true WHERE user_id=$1", [coach]);
     await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
     const block = await request("/safety/blocks", a, 200, "POST", target);
-    await request("/safety/reports", a, 404, "POST", { target, reason: "other" });
+    await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
     await request(`/safety/blocks/${block.id}`, a, 204, "DELETE");
     await setup.query("INSERT INTO app.blocks (blocker_id,blocked_id) VALUES ($1,$2)", [coach, a]);
     await request("/safety/reports", a, 404, "POST", { target, reason: "other" });
@@ -271,7 +271,7 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(await request("/safety/blocks", a, 200)).toMatchObject({ items: [receipt] });
     expect(await request(`/matches/${match}`, b, 404)).toMatchObject({ error: { code: "MATCH_NOT_FOUND" } });
     await request("/safety/reports", a, 201, "POST", { target: { kind: "feed_comment", id: feedComment }, reason: "other" });
-    await request("/safety/reports", a, 404, "POST", { target: { kind: "profile", id: b }, reason: "other" });
+    await request("/safety/reports", a, 201, "POST", { target: { kind: "profile", id: b }, reason: "other" });
     await request("/safety/reports", a, 201, "POST", { target: { kind: "match", id: match }, reason: "other" });
     await request("/safety/reports", b, 404, "POST", { target: { kind: "profile", id: a }, reason: "other" });
     await request("/safety/reports", b, 201, "POST", { target: { kind: "match", id: match }, reason: "other" });
@@ -279,12 +279,23 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     await request(`/safety/blocks/${receipt.id}`, a, 204, "DELETE");
     expect(await request("/safety/blocks", a, 200, "POST", type)).toEqual(receipt);
     expect(await request("/safety/blocks", a, 200, "POST", type)).toEqual(receipt);
+    await request(`/safety/blocks/${receipt.id}`, a, 204, "DELETE");
+  });
+
+  it("allows a player profile report after blocking that profile, but not from the blocked player", async () => {
+    const [a, b] = players;
+    const target = { kind: "profile", id: b };
+    const receipt = await request("/safety/blocks", a, 200, "POST", target);
+    await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
+    expect(await request("/safety/reports", b, 404, "POST", { target: { kind: "profile", id: a }, reason: "other" }))
+      .toMatchObject({ error: { code: "SAFETY_TARGET_NOT_FOUND" } });
+    expect(await request("/safety/blocks", b, 404, "POST", { kind: "profile", id: a }))
+      .toMatchObject({ error: { code: "SAFETY_TARGET_NOT_FOUND" } });
+    await request(`/safety/blocks/${receipt.id}`, a, 204, "DELETE");
   });
 
   it("materializes a league week once and enforces its pairing window", async () => {
     const [a, b] = players;
-    const receipts = await request("/safety/blocks", a, 200);
-    await request(`/safety/blocks/${receipts.items[0].id}`, a, 204, "DELETE");
     await setup.query("UPDATE app.seasons SET status='active' WHERE league_id=$1", [league]);
     expect(await PostgresCompeteStore.generateWeeklyPairings(service, division, 2)).toBe(1);
     expect(await PostgresCompeteStore.generateWeeklyPairings(service, division, 2)).toBe(0);

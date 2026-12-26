@@ -2115,6 +2115,35 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'CLASS_NOT_FOUND'
+  /coaches/me/classes:
+    get:
+      operationId: listMyCoachClasses
+      tags: [Coach Classes]
+      summary: List the current coach’s classes
+      description: >-
+        Screened adult coach only. Lists classes owned by the authenticated coach, including invite-only classes. Apply ownership before pagination. Use the session ID to read the roster; join codes and roster entries are not included.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List the current coach’s classes
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachClassPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COACH_CLASS_RESTRICTED'
   /coaches/me/connect:
     get:
       operationId: getMyCoachConnectStatus
@@ -3249,6 +3278,18 @@ components:
         capacity: { type: integer, minimum: 1 }
         visibility: { type: string, enum: [invite_only, discoverable] }
         joinCode: { type: [string, 'null'], minLength: 1, description: Private code for invite-only enrollment or null for discoverable classes. }
+    CoachClassSummary:
+      type: object
+      required: [session, visibility]
+      properties:
+        session: { $ref: '#/components/schemas/ClassSession' }
+        visibility: { type: string, enum: [invite_only, discoverable] }
+    CoachClassPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CoachClassSummary' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
     ClassRosterEntry:
       type: object
       required: [displayName, enrolledAt]

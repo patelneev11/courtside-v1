@@ -112,7 +112,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
     }
   }, [mode]);
 
-  const rejected = status.kind === "error" && status.code === "INVALID_CREDENTIALS" && !password;
+  const [rejected, setRejected] = useState(false);
 
   // Input only marks itself invalid when it renders its own error message.
   useEffect(() => {
@@ -144,6 +144,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
     const invalid = validate();
     const firstInvalid = fields.find((field) => invalid[field]);
     setSubmitted(true);
+    setRejected(false);
     if (firstInvalid) {
       setStatus({ kind: "idle" });
       event.currentTarget.querySelector<HTMLInputElement>(`[name="${firstInvalid}"]`)?.focus();
@@ -167,6 +168,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
       if (code === "INVALID_CREDENTIALS") {
         setPassword("");
         setSubmitted(false);
+        setRejected(true);
       }
       // fetch rejects with a TypeError when the request never reaches the server.
       setStatus(error instanceof TypeError ? { kind: "offline" } : { kind: "error", code });
@@ -192,7 +194,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
                 value={email} onChangeText={setEmail} error={errors.email} />
               <Input label="Password" name="password" type="password" required disabled={disabled}
                 helperText={isSignUp ? "Use 12 to 128 characters." : undefined}
-                value={password} onChangeText={setPassword} error={errors.password} />
+                value={password} onChangeText={(value) => { setPassword(value); setRejected(false); }} error={errors.password} />
               {isSignUp && (
                 <>
                   <DateField label="Date of birth" name="dateOfBirth" disabled={disabled}

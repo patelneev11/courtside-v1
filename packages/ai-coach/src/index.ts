@@ -1,4 +1,5 @@
 export * from './admission.js';
+export * from './api.js';
 export * from './boundary.js';
 export * from './limits.js';
 export * from './ports.js';
@@ -9,5 +10,7 @@ export * from './safety.js';
 export * from './sandbox/provider.js';
 export * from './sandbox/queue.js';
 export * from './sandbox/store.js';
+export * from './sandbox/uploads.js';
 export * from './schema.js';
+export * from './upload.js';
 export * from './worker.js';

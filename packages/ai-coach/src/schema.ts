@@ -1,7 +1,11 @@
 import { z } from 'zod';
+import { MAX_HUD_STROKES, MAX_SWING_POINTS_PER_STROKE } from './limits.js';
 
 const id = z.string().min(1).max(200);
 const epochMs = z.number().int().nonnegative();
+
+export const idempotencyKeySchema = z.string().min(1).max(255);
+export const createClipJobInputSchema = z.strictObject({ uploadId: z.uuid() });
 
 export const clipSchema = z.strictObject({
   uploadId: id,
@@ -11,7 +15,7 @@ export const clipSchema = z.strictObject({
 });
 
 export const clipAnalysisRequestSchema = z.strictObject({
-  idempotencyKey: id,
+  idempotencyKey: idempotencyKeySchema,
   uploadId: id,
   /** Untrusted user text. */
   statedInjuries: z.array(z.string().min(1).max(500)).max(10),
@@ -25,7 +29,7 @@ export const callUsageSchema = z.object({
   outputTokens: count,
   modelCostMicroUsd: count,
   videoCostMicroUsd: count,
-});
+}).refine(({ modelCostMicroUsd, videoCostMicroUsd }) => Number.isSafeInteger(modelCostMicroUsd + videoCostMicroUsd));
 
 export const queueMessageSchema = z.strictObject({ jobId: id });
 
@@ -35,6 +39,7 @@ export const strokeSchema = z.strictObject({
   type: z.enum(['forehand', 'backhand', 'serve', 'volley', 'overhead']),
   phases: z
     .array(z.strictObject({ name: z.enum(['unit_turn', 'contact', 'follow_through']), atMs: epochMs }))
+    .length(3)
     .refine(
       (phases) =>
         phases.map((phase) => phase.name).join() === 'unit_turn,contact,follow_through' &&
@@ -43,14 +48,33 @@ export const strokeSchema = z.strictObject({
   angles: z.strictObject({ shoulderRotationDeg: angle, hipTurnDeg: angle, kneeBendDeg: angle }),
   contactPointHeightCm: z.number().nonnegative(),
   racketHeadSpeedKph: z.number().nonnegative(),
-  swingPath: z.array(z.strictObject({ atMs: epochMs, x: z.number(), y: z.number() })).min(2),
+  swingPath: z.array(z.strictObject({ atMs: epochMs, x: z.number(), y: z.number() })).min(2).max(MAX_SWING_POINTS_PER_STROKE),
 });
 
-export const clipAnalysisResultSchema = z.strictObject({
-  strokes: z.array(strokeSchema).min(1),
+export const FEEDBACK_TEMPLATES = Object.freeze({
+  early_turn: 'Start your unit turn before the ball reaches you.',
+  contact_in_front: 'Aim to meet the ball in front of your body.',
+  finish_swing: 'Let your swing finish smoothly after contact.',
+  injury_referral: 'You mentioned an injury. Please see a medical professional before working on this stroke.',
+} as const);
+
+export const feedbackCodesSchema = z.array(z.enum([
+  'early_turn', 'contact_in_front', 'finish_swing', 'injury_referral',
+])).min(1).max(10);
+
+export const providerResultShape = z.strictObject({
+  strokes: z.array(strokeSchema).min(1).max(MAX_HUD_STROKES),
   feedback: z.array(z.string().min(1).max(300)).min(1).max(10),
+});
+
+export const providerResultSchema = providerResultShape.extend({ feedback: feedbackCodesSchema });
+
+export type ProviderResult = z.infer<typeof providerResultSchema>;
+
+export const clipAnalysisResultSchema = providerResultShape.extend({
+  feedback: z.array(z.literal(Object.values(FEEDBACK_TEMPLATES))).min(1).max(10),
   safety: z.strictObject({
-    acknowledgedInjuries: z.array(z.string().max(500)).max(10),
+    statedInjuryCount: count.max(10),
     professionalReferral: z.boolean(),
   }),
 });
@@ -62,7 +86,7 @@ export type Stroke = z.infer<typeof strokeSchema>;
 export type ClipAnalysisResult = z.infer<typeof clipAnalysisResultSchema>;
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'expired';
-export type FailureReason = 'deadline_exceeded' | 'provider_error' | 'provider_timeout' | 'invalid_result' | 'token_limit_exceeded' | 'unsafe_result' | 'attempts_exhausted';
+export type FailureReason = 'deadline_exceeded' | 'provider_error' | 'provider_timeout' | 'invalid_result' | 'token_limit_exceeded' | 'unsafe_result' | 'attempts_exhausted' | 'consent_withdrawn' | 'cost_overrun';
 
 export interface ClipAnalysisJob {
   id: string;

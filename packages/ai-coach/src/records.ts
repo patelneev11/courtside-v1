@@ -19,6 +19,6 @@ export type SubjectRecord = z.infer<typeof subjectRecordSchema>;
 export type UploadRecord = z.infer<typeof uploadRecordSchema>;
 
 export interface AdmissionRecords {
-  subject(userId: string): Promise<unknown>;
+  subject(userId: string): unknown;
   upload(uploadId: string): Promise<unknown>;
 }

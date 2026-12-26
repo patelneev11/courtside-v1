@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS } from './limits.js';
+import { SpendOverflowError } from './ledger-math.js';
+import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, MAX_PROVIDER_RESULT_BYTES } from './limits.js';
 import {
   ProviderError,
   assertSandboxProvider,
@@ -14,14 +15,15 @@ import {
 } from './ports.js';
 import { delimitUntrusted, PROVIDER_INSTRUCTIONS } from './boundary.js';
 import { describeError, describeMessage } from './redact.js';
-import { guardInjurySafety } from './safety.js';
+import { renderCoachingResult } from './safety.js';
 import {
   callUsageSchema,
-  clipAnalysisResultSchema,
+  providerResultSchema,
+  providerResultShape,
   queueMessageSchema,
   type Clip,
   type ClipAnalysisJob,
-  type ClipAnalysisResult,
+  type Stroke,
 } from './schema.js';
 
 const LEASE_GRACE_MS = 5_000;
@@ -43,7 +45,7 @@ function parseJobId(body: string): string | null {
   }
 }
 
-function fitsClip(result: ClipAnalysisResult, { durationMs }: Clip): boolean {
+function fitsClip(result: { strokes: Stroke[] }, { durationMs }: Clip): boolean {
   return result.strokes.every(({ phases, swingPath }) =>
     [...phases, ...swingPath].every((point) => point.atMs <= durationMs),
   );
@@ -111,6 +113,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
 
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
   const started = await store.startAttempt(job.id, owner, Date.now());
+  if (started === 'consent_withdrawn') return finish({ status: 'failed', reason: 'consent_withdrawn' });
   // Left on the queue: redelivery resolves whatever state the job is now in.
   if (!started || Date.now() >= started.lease!.expiresAt) return;
   job = started;
@@ -136,7 +139,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
       error.retryable &&
       job.attempts < MAX_ATTEMPTS &&
       job.deadlineAt - Date.now() > deps.retryBackoffMs &&
-      job.committedMicroUsd + job.worstCaseCallMicroUsd <= job.reservedMicroUsd;
+      job.worstCaseCallMicroUsd <= job.reservedMicroUsd - job.committedMicroUsd;
     if (canRetry) {
       const now = Date.now();
       if (!(await store.release(job.id, owner, now + deps.retryBackoffMs, now))) return;
@@ -146,22 +149,47 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   }
 
   const usage = callUsageSchema.safeParse(response?.usage);
+  let overrun = false;
+  let settled = false;
   if (usage.success) {
     const costMicroUsd = usage.data.modelCostMicroUsd + usage.data.videoCostMicroUsd;
-    await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
-    deps.onEvent({ ...call, ...usage.data, estimated: false, costMicroUsd });
+    overrun = costMicroUsd > job.worstCaseCallMicroUsd ||
+      costMicroUsd > job.reservedMicroUsd - (job.committedMicroUsd - job.worstCaseCallMicroUsd);
+    try {
+      settled = await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
+    } catch (error) {
+      if (!(error instanceof SpendOverflowError)) throw error;
+      overrun = true;
+      settled = true;
+    }
+    deps.onEvent({ ...call, ...usage.data, estimated: false, costMicroUsd, ...(overrun && { overrun: true }) });
   } else {
     deps.onEvent({ ...call, estimated: true, costMicroUsd: job.worstCaseCallMicroUsd });
   }
 
   if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
   if (!usage.success) return finish({ status: 'failed', reason: 'invalid_result' });
+  if (!settled) return;
+  if (overrun) return finish({ status: 'failed', reason: 'cost_overrun' });
   if (usage.data.inputTokens > job.maxInputTokens || usage.data.outputTokens > job.maxOutputTokens) {
     return finish({ status: 'failed', reason: 'token_limit_exceeded' });
   }
-  const result = clipAnalysisResultSchema.safeParse(response.result);
-  if (!result.success || !fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });
-  const safe = guardInjurySafety(job.statedInjuries, result.data);
+  let decoded: unknown;
+  try {
+    if (typeof response.result !== 'string' || Buffer.byteLength(response.result) > MAX_PROVIDER_RESULT_BYTES) {
+      return finish({ status: 'failed', reason: 'invalid_result' });
+    }
+    decoded = JSON.parse(response.result);
+  } catch {
+    return finish({ status: 'failed', reason: 'invalid_result' });
+  }
+  const result = providerResultSchema.safeParse(decoded);
+  if (!result.success) {
+    const reason = providerResultShape.safeParse(decoded).success ? 'unsafe_result' : 'invalid_result';
+    return finish({ status: 'failed', reason });
+  }
+  if (!fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });
+  const safe = renderCoachingResult(result.data, job.statedInjuries.length);
   return finish(safe ? { status: 'succeeded', result: safe } : { status: 'failed', reason: 'unsafe_result' });
 }
 

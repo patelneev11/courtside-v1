@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Courtside API
   version: 1.0.0
-  description: Shared contract for Phase 1 Auth and Phase 2 Book and Profile.
+  description: Shared contract for Courtside v1 auth, booking, competition, activity and coaching.
   license:
     name: No license granted
     identifier: LicenseRef-Unlicensed
@@ -24,6 +24,28 @@ tags:
     description: Courts, lessons, classes and reservations.
   - name: Webhooks
     description: Signed provider callbacks.
+  - name: Play
+    description: Authenticated competition entry points.
+  - name: Leagues
+    description: Flex league discovery, divisions, enrollment and standings.
+  - name: Matches
+    description: Singles scheduling and dual-confirmation score reporting.
+  - name: Gauntlet
+    description: Eligibility-checked matching and run progress.
+  - name: Sessions
+    description: Private tennis session logs.
+  - name: Feed
+    description: Privacy-filtered posts, kudos and comments.
+  - name: Safety
+    description: Contextual blocking and confidential safety reporting.
+  - name: Ratings
+    description: Private Courtside Singles Elo history.
+  - name: Leaderboards
+    description: Opt-in city, club and court rankings.
+  - name: AI Coach
+    description: Private clip uploads, job admission and HUD feedback.
+  - name: Coach Classes
+    description: Class creation, rosters and sandbox Stripe Connect.
 paths:
   /health:
     get:
@@ -39,8 +61,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Health'
         '429':
-          $ref: '#/components/responses/Error'
-          description: 'RATE_LIMITED'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
           description: 'SERVICE_UNAVAILABLE'
@@ -78,8 +99,7 @@ paths:
           $ref: '#/components/responses/Error'
           description: 'EMAIL_IN_USE'
         '429':
-          $ref: '#/components/responses/Error'
-          description: 'RATE_LIMITED'
+          $ref: '#/components/responses/RateLimited'
   /auth/csrf:
     get:
       operationId: getLoginCsrfToken
@@ -104,8 +124,7 @@ paths:
                 properties:
                   csrfToken: { type: string, minLength: 1 }
         '429':
-          $ref: '#/components/responses/Error'
-          description: 'RATE_LIMITED'
+          $ref: '#/components/responses/RateLimited'
   /auth/login:
     post:
       operationId: logIn
@@ -146,8 +165,7 @@ paths:
           $ref: '#/components/responses/Error'
           description: 'CSRF_INVALID'
         '429':
-          $ref: '#/components/responses/Error'
-          description: 'RATE_LIMITED'
+          $ref: '#/components/responses/RateLimited'
   /auth/logout:
     post:
       operationId: logOut
@@ -214,8 +232,7 @@ paths:
           $ref: '#/components/responses/Error'
           description: 'VALIDATION_ERROR'
         '429':
-          $ref: '#/components/responses/Error'
-          description: 'RATE_LIMITED'
+          $ref: '#/components/responses/RateLimited'
   /auth/verification/confirm:
     post:
       operationId: confirmEmailVerification
@@ -237,8 +254,7 @@ paths:
           $ref: '#/components/responses/Error'
           description: 'VALIDATION_ERROR or VERIFICATION_TOKEN_INVALID'
         '429':
-          $ref: '#/components/responses/Error'
-          description: 'RATE_LIMITED'
+          $ref: '#/components/responses/RateLimited'
   /me:
     get:
       operationId: getMe
@@ -433,7 +449,7 @@ paths:
       tags: [Profiles]
       summary: List published coach profiles
       description: >-
-        Requires a valid session under the current core schema. Filters by the coach's home location and returns only published profiles.
+        Requires a valid session under the current core schema. Filters by the coach's home location and returns only published profiles. Exclude profiles with a block in either direction before pagination.
       parameters:
         - $ref: '#/components/parameters/City'
         - $ref: '#/components/parameters/State'
@@ -460,7 +476,7 @@ paths:
       operationId: getCoach
       tags: [Profiles]
       summary: Read a published coach profile
-      description: Returns the same not-found response for private and nonexistent profiles.
+      description: Returns the same not-found response for private, blocked and nonexistent profiles.
       parameters:
         - $ref: '#/components/parameters/CoachUserId'
       responses:
@@ -487,7 +503,7 @@ paths:
       operationId: listCoachAvailability
       tags: [Profiles]
       summary: List a published coach's bookable lesson windows
-      description: Returns only bookable windows, never student appointments or private locations. An empty window returns an empty items array.
+      description: Returns only bookable windows, never student appointments or private locations. A coach blocked in either direction is not visible. An empty window returns an empty items array.
       parameters:
         - $ref: '#/components/parameters/CoachUserId'
         - $ref: '#/components/parameters/WindowStart'
@@ -611,7 +627,7 @@ paths:
       tags: [Booking]
       summary: List discoverable class sessions
       description: >-
-        Lists discoverable classes only. Invite-only classes, class codes and rosters are not exposed.
+        Lists discoverable classes with their public facility venue when recorded. Invite-only classes, class codes and rosters are not exposed.
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
@@ -631,6 +647,48 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
           description: 'UNAUTHENTICATED'
+    post:
+      operationId: createCoachClass
+      tags: [Coach Classes]
+      summary: Create a class session
+      description: >-
+        Screened adult coach owner only. Creates a single in-person class session with an enrollment cap and a verified public-facing tennis facility as its venue. Reject private locations, including residential addresses, with VALIDATION_ERROR. Setting a venue does not reserve a court. Discoverable classes require an eligible published coach profile. Class age eligibility is server-owned and defaults to screened adults only. Paid classes require sandbox Stripe Connect payment and payout readiness. Invite-only classes return a private join code to the coach. Players enroll via the existing class booking or code join flows.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCoachClassInput'
+      responses:
+        '201':
+          description: Create a class session
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedCoachClass'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COACH_CLASS_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'CONNECT_ONBOARDING_REQUIRED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
   /classes/join-by-code:
     post:
       operationId: joinClassByCode
@@ -736,6 +794,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, BOOKING_CONFLICT, or BOOKING_UNAVAILABLE'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
           description: 'BOOKING_PROVIDER_UNAVAILABLE'
@@ -825,6 +885,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, or CANCELLATION_NOT_ALLOWED'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
           description: 'BOOKING_PROVIDER_UNAVAILABLE'
@@ -834,7 +896,7 @@ paths:
       tags: [Webhooks]
       summary: Receive a signed Stripe event
       description: >-
-        Verify Stripe-Signature against the unmodified request body before processing. Acknowledge only after durable acceptance; acknowledge already accepted events without repeating their effects.
+        Verify Stripe-Signature against the unmodified body using the endpoint-specific secret and a nonzero timestamp tolerance. Sandbox requires livemode equal to false. Reject missing or mismatched mode, account or linked object before side effects. Isolate sandbox credentials, endpoints and data. Deduplicate in the verified environment and account scope; acknowledge only after durable acceptance. Reconcile events against the authoritative ledger and guard out-of-order transitions; do not trust client redirects or webhook metadata alone.
       security: []
       parameters:
         - $ref: '#/components/parameters/StripeSignature'
@@ -849,10 +911,1650 @@ paths:
           description: Receive a signed Stripe event
         '400':
           $ref: '#/components/responses/Error'
-          description: 'INVALID_WEBHOOK_SIGNATURE or VALIDATION_ERROR'
+          description: 'INVALID_WEBHOOK_SIGNATURE, INVALID_WEBHOOK_CONTEXT, or VALIDATION_ERROR'
         '503':
           $ref: '#/components/responses/Error'
           description: 'WEBHOOK_UNAVAILABLE'
+  /play:
+    get:
+      operationId: getPlay
+      tags: [Play]
+      summary: Read the current player’s Play overview
+      description: >-
+        Requires a player session. Lists entry-point links, not other players, private locations or eligibility evidence. An ineligible player can read this overview but cannot participate.
+      responses:
+        '200':
+          description: Read the current player’s Play overview
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayOverview'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+  /leagues:
+    get:
+      operationId: listLeagues
+      tags: [Leagues]
+      summary: List published leagues
+      description: >-
+        Returns only published leagues. Optional city and state filters are manual; the API does not infer location.
+      parameters:
+        - $ref: '#/components/parameters/City'
+        - $ref: '#/components/parameters/State'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List published leagues
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaguePage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /leagues/{leagueId}/divisions:
+    get:
+      operationId: listLeagueDivisions
+      tags: [Leagues]
+      summary: List league divisions
+      description: >-
+        Returns published divisions for the given league, without member or enrollment data.
+      parameters:
+        - $ref: '#/components/parameters/LeagueId'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List league divisions
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DivisionPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'LEAGUE_NOT_FOUND'
+  /leagues/{leagueId}/divisions/{divisionId}/standings:
+    get:
+      operationId: listDivisionStandings
+      tags: [Leagues]
+      summary: Read division standings
+      description: >-
+        Returns server-ranked standings to eligible members of the division only. Rank comes from league rules and is distinct from Elo. Exclude minors and entries with a block in either direction before ranking and pagination.
+      parameters:
+        - $ref: '#/components/parameters/LeagueId'
+        - $ref: '#/components/parameters/DivisionId'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Read division standings
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DivisionStandingPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'DIVISION_NOT_FOUND'
+  /leagues/{leagueId}/enrollments:
+    post:
+      operationId: createLeagueEnrollment
+      tags: [Leagues]
+      summary: Start league enrollment
+      description: >-
+        Requires a screened adult player. The server assigns the division using Courtside rating and applies league capacity, timing and fee rules. The pilot rejects a full league with 409 LEAGUE_ENROLLMENT_UNAVAILABLE before creating an enrollment or initiating payment. League waitlisting and automatic promotion are deferred. One active enrollment per player and league. Stripe test mode handles any in-person league fee; enrollment is confirmed only when the place and any required payment are confirmed.
+      parameters:
+        - $ref: '#/components/parameters/LeagueId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Start league enrollment
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              description: API URI of the private enrollment resource.
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeagueEnrollment'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'LEAGUE_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'LEAGUE_ENROLLMENT_CONFLICT, LEAGUE_ENROLLMENT_UNAVAILABLE, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+  /leagues/{leagueId}/enrollments/{leagueEnrollmentId}:
+    get:
+      operationId: getLeagueEnrollment
+      tags: [Leagues]
+      summary: Read a league enrollment
+      description: >-
+        Owner-only. Read the authoritative enrollment and payment state after an interrupted payment; processing means wait, not pay again.
+      parameters:
+        - $ref: '#/components/parameters/LeagueId'
+        - $ref: '#/components/parameters/LeagueEnrollmentId'
+      responses:
+        '200':
+          description: Read a league enrollment
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeagueEnrollment'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'LEAGUE_ENROLLMENT_NOT_FOUND'
+  /matches:
+    get:
+      operationId: listMatches
+      tags: [Matches]
+      summary: List the current player’s matches
+      description: >-
+        Participant-only. Includes assigned singles matches from league pairings, playoffs and Gauntlet; exclude blocked opponents in either direction before pagination. No opponent contact details, home location or private schedule is exposed.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List the current player’s matches
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinglesMatchPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+  /matches/{matchId}:
+    get:
+      operationId: getMatch
+      tags: [Matches]
+      summary: Read a singles match
+      description: >-
+        Participant-only. Unknown, blocked and other non-visible matches have the same response.
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+      responses:
+        '200':
+          description: Read a singles match
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinglesMatch'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_NOT_FOUND'
+  /matches/{matchId}/schedule:
+    post:
+      operationId: proposeMatchSchedule
+      tags: [Matches]
+      summary: Propose a match time
+      description: >-
+        Participant-only; a block in either direction returns MATCH_NOT_FOUND. Proposes or replaces a pending time before score reporting. Only the other participant can accept the current proposal. This does not reserve a court; use the existing booking flow separately.
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProposeMatchScheduleInput'
+      responses:
+        '200':
+          description: Propose a match time
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinglesMatch'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /matches/{matchId}/schedule/accept:
+    post:
+      operationId: acceptMatchSchedule
+      tags: [Matches]
+      summary: Accept a match time
+      description: >-
+        Participant-only; a block in either direction returns MATCH_NOT_FOUND. Accepts the identified current proposal from the other participant. Reject a stale, replaced or already resolved proposal without changing the scheduled time.
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptMatchScheduleInput'
+      responses:
+        '200':
+          description: Accept a match time
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinglesMatch'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /matches/{matchId}/score-reports:
+    post:
+      operationId: reportMatchScore
+      tags: [Matches]
+      summary: Submit or confirm a match score
+      description: >-
+        Participant-only; a block in either direction returns MATCH_NOT_FOUND. After play, each participant submits one report in player A and player B order. A matching independent report confirms the result; a different report opens a dispute and requires authorized review. No caller can submit for both players or overwrite a report. Only a confirmed played result or a played result resolved by authorized review changes Elo; open disputes and forfeits do not.
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportMatchScoreInput'
+      responses:
+        '200':
+          description: Submit or confirm a match score
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinglesMatch'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'MATCH_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /gauntlet/runs:
+    get:
+      operationId: listGauntletRuns
+      tags: [Gauntlet]
+      summary: List the current player’s Gauntlet runs
+      description: >-
+        Owner-only. Suppress blocked assignments before pagination. Returns runs, not the matching pool or another player’s location or availability.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List the current player’s Gauntlet runs
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GauntletRunPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+    post:
+      operationId: createGauntletRun
+      tags: [Gauntlet]
+      summary: Start a Gauntlet run
+      description: >-
+        Requires a screened adult player. Create one active run per player and enter matching using eligibility, nearby play and Courtside rating. Exclude candidates with a block in either direction before ranking and assignment. Waiting does not promise an opponent or reserve a court. Read the run for the assigned match and subsequent progress.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Start a Gauntlet run
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              description: API URI of the private run resource.
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GauntletRun'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'GAUNTLET_RUN_ACTIVE, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /gauntlet/runs/{gauntletRunId}:
+    get:
+      operationId: getGauntletRun
+      tags: [Gauntlet]
+      summary: Read a Gauntlet run
+      description: >-
+        Owner-only. Do not expose a blocked opponent's match ID. The run advances from server-verified match outcomes; match scheduling and score reporting use the match resource.
+      parameters:
+        - $ref: '#/components/parameters/GauntletRunId'
+      responses:
+        '200':
+          description: Read a Gauntlet run
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GauntletRun'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'GAUNTLET_RUN_NOT_FOUND'
+  /gauntlet/runs/{gauntletRunId}/cancel:
+    post:
+      operationId: cancelGauntletRun
+      tags: [Gauntlet]
+      summary: Leave Gauntlet matching
+      description: >-
+        Owner-only. Cancel only an unmatched waiting run. If a match is already assigned, this action does not cancel the match or alter its result.
+      parameters:
+        - $ref: '#/components/parameters/GauntletRunId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Leave Gauntlet matching
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GauntletRun'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COMPETITION_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'GAUNTLET_RUN_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'GAUNTLET_RUN_STATE_CONFLICT, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /sessions:
+    get:
+      operationId: listActivitySessions
+      tags: [Sessions]
+      summary: List personal session logs
+      description: >-
+        Owner-only. Most recent first; no private session metrics or location are included in social or leaderboard projections.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List personal session logs
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivitySessionPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+    post:
+      operationId: createActivitySession
+      tags: [Sessions]
+      summary: Log a tennis session
+      description: >-
+        Requires a player session. All logs are private, including for minors and accounts without screening evidence. Logging is not proof of a rated match or leaderboard result.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateActivitySessionInput'
+      responses:
+        '201':
+          description: Log a tennis session
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              description: API URI of the private session log.
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivitySession'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+  /sessions/{sessionId}:
+    get:
+      operationId: getActivitySession
+      tags: [Sessions]
+      summary: Read a personal session log
+      description: >-
+        Owner-only. Unknown and non-owned logs have the same response.
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Read a personal session log
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivitySession'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'SESSION_NOT_FOUND'
+  /feed:
+    get:
+      operationId: listFeedPosts
+      tags: [Feed]
+      summary: List visible feed posts
+      description: >-
+        Requires a player session. Newest first. Includes the caller’s private posts and visible community posts by eligible adults only. Apply privacy and blocks in either direction before pagination and counting; no minor identity or private session data is exposed to other users.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List visible feed posts
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedPostPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+    post:
+      operationId: createFeedPost
+      tags: [Feed]
+      summary: Create a feed post
+      description: >-
+        Requires a player session. Posts are private by default. Only screened adults can choose community visibility. A private post is not open to kudos or comments.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFeedPostInput'
+      responses:
+        '201':
+          description: Create a feed post
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              description: API URI of the feed post.
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedPost'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_SOCIAL_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /feed/posts/{postId}:
+    get:
+      operationId: getFeedPost
+      tags: [Feed]
+      summary: Read a visible feed post
+      description: >-
+        Private posts are visible only to their author. Unknown, blocked and other non-visible posts have the same response. Apply blocks before computing interaction counts.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: Read a visible feed post
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedPost'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'POST_NOT_FOUND'
+    delete:
+      operationId: deleteFeedPost
+      tags: [Feed]
+      summary: Delete an owned feed post
+      description: >-
+        Author-only. Removes the post and its kudos and comments from all reads. Unknown and non-owned posts have the same response.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Delete an owned feed post
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'POST_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /feed/posts/{postId}/kudos:
+    put:
+      operationId: giveFeedKudos
+      tags: [Feed]
+      summary: Give kudos to a community post
+      description: >-
+        Requires a screened adult player and a visible community post with no block between the caller and author. Each caller can give at most one kudos per post. Only aggregate counts and the caller’s own kudos state are exposed.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Give kudos to a community post
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_SOCIAL_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'POST_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: removeFeedKudos
+      tags: [Feed]
+      summary: Remove the caller’s kudos
+      description: >-
+        Clear the caller’s kudos on a visible community post with no block between the caller and author, even if it was already absent. Withdrawal does not require eligibility to add a new kudos.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Remove the caller’s kudos
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'POST_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /feed/posts/{postId}/comments:
+    get:
+      operationId: listFeedComments
+      tags: [Feed]
+      summary: List comments on a community post
+      description: >-
+        Returns comments on a visible community post, oldest first. Apply blocks in either direction and author privacy before pagination and counting. Private posts have no comment thread.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List comments on a community post
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedCommentPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'POST_NOT_FOUND'
+    post:
+      operationId: createFeedComment
+      tags: [Feed]
+      summary: Comment on a community post
+      description: >-
+        Requires a screened adult player and a visible community post with no block between the caller and author. The author is derived from the session.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFeedCommentInput'
+      responses:
+        '201':
+          description: Comment on a community post
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedComment'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_SOCIAL_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'POST_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /profiles/player/me/rating-history:
+    get:
+      operationId: listMyRatingHistory
+      tags: [Ratings]
+      summary: Read personal Courtside Singles Elo history
+      description: >-
+        Owner-only, most recent first. Shows applied played results only, not open disputes or forfeits. Returns the latest replayed history after authorized corrections. UTR and NTRP are not Elo and do not appear here.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Read personal Courtside Singles Elo history
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RatingHistoryPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+  /leaderboards:
+    get:
+      operationId: listLeaderboardEntries
+      tags: [Leaderboards]
+      summary: Read a city, club or court leaderboard
+      description: >-
+        Requires a player session. Supply city and state, clubId alone, or clubId and courtName. Only include screened adults who explicitly opted in; exclude minors, unknown ages, and accounts with a block in either direction before ranking and pagination. Rank by Courtside Singles Elo from verified play in the selected scope. Do not expose private logs, exact play times or home location.
+      parameters:
+        - $ref: '#/components/parameters/City'
+        - $ref: '#/components/parameters/State'
+        - $ref: '#/components/parameters/LeaderboardClubId'
+        - $ref: '#/components/parameters/LeaderboardCourtName'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Read a city, club or court leaderboard
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaderboardPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'LEADERBOARD_SCOPE_NOT_FOUND'
+  /leaderboards/me/visibility:
+    get:
+      operationId: getMyLeaderboardVisibility
+      tags: [Leaderboards]
+      summary: Read private leaderboard visibility
+      description: >-
+        Owner-only. The default is hidden for every player, including minors and accounts without screening evidence.
+      responses:
+        '200':
+          description: Read private leaderboard visibility
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaderboardVisibility'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+    put:
+      operationId: setMyLeaderboardVisibility
+      tags: [Leaderboards]
+      summary: Set private leaderboard visibility
+      description: >-
+        Owner-only. Only screened adults can opt in. Opting out takes effect before ranking and pagination and does not delete rating history.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LeaderboardVisibilityInput'
+      responses:
+        '200':
+          description: Set private leaderboard visibility
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaderboardVisibility'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_LEADERBOARD_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+  /safety/blocks:
+    get:
+      operationId: listMySafetyBlocks
+      tags: [Safety]
+      summary: List the caller’s active blocks
+      description: >-
+        Owner-only. Lists blocks created by the caller, newest first, including their IDs for unblocking. A display label is limited to a name the caller was entitled to see when creating the block and that is still permitted by non-block privacy rules; otherwise it is null. Never return the other account’s ID or contact, age or location data.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List the caller’s active blocks
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafetyBlockPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+    post:
+      operationId: createSafetyBlock
+      tags: [Safety]
+      summary: Block a user from a visible context
+      description: >-
+        For a new block, resolve the other user from a visible profile or feed post, a participant-visible match, or the caller’s assigned opponent in an owned Gauntlet run. Record the authorized context with the block. If the caller repeats that context, return their existing active block ID even if the block now hides the target. Do not look up or disclose the hidden resource, and do not bypass visibility for new blocks. Do not notify the other user.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SafetyTarget'
+      responses:
+        '200':
+          description: Block a user from a visible context
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafetyBlock'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'SAFETY_TARGET_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /safety/blocks/{blockId}:
+    delete:
+      operationId: deleteSafetyBlock
+      tags: [Safety]
+      summary: Remove an owned block
+      description: >-
+        Removes the caller’s block only; an independent block by the other user remains effective. Unknown and non-owned blocks return the same response.
+      parameters:
+        - $ref: '#/components/parameters/BlockId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Remove an owned block
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'BLOCK_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /safety/reports:
+    post:
+      operationId: createSafetyReport
+      tags: [Safety]
+      summary: Report a user or interaction
+      description: >-
+        Accepts a visible profile, feed post or feed comment, a participant match, or the caller’s owned Gauntlet run with an assigned opponent. Route reports to authorized moderation without disclosing the reporter to the subject. Existing participants can report a match or its Gauntlet assignment after a block. A caller can still report a feed post or comment by an author they blocked if it would otherwise be visible; enforce all other post and thread privacy checks. The exception applies only to creating a report and does not return the content or author data.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSafetyReportInput'
+      responses:
+        '201':
+          description: Report a user or interaction
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafetyReportReceipt'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'SAFETY_TARGET_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /ai-coach/consent:
+    put:
+      operationId: grantAiCoachConsent
+      tags: [AI Coach]
+      summary: Grant AI Coach clip analysis consent
+      description: >-
+        Requires a screened adult player. Accept an affirmative video and health grant for this analysis purpose only under the current approved consent policy version. The server records the grant. A replay of a prior grant must not restore revoked consent or restart old work.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantAiCoachConsentInput'
+      responses:
+        '204':
+          description: Grant AI Coach clip analysis consent
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'CONSENT_VERSION_MISMATCH, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: revokeAiCoachConsent
+      tags: [AI Coach]
+      summary: Revoke AI Coach clip analysis consent
+      description: >-
+        Owner-only, even after age eligibility or entitlement changes. Atomically revoke current consent and fence grants, dispatch, retries, playback and result publication for jobs bound to it. Return success if no active grant remains. Revocation does not delete stored clips; use the clip or job deletion operation.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Revoke AI Coach clip analysis consent
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+  /ai-coach/clips/uploads:
+    post:
+      operationId: createAiCoachClipUpload
+      tags: [AI Coach]
+      summary: Create an AI Coach clip upload
+      description: >-
+        Requires an eligible screened adult player with AI Coach access and current, purpose-specific video and health consent recorded server-side. Returns a short-lived HTTPS upload URL for a direct PUT with the returned Content-Type; do not send Courtside credentials to the upload host. Revocation invalidates the grant for analysis. Upload initiation does not admit analysis or consume an analysis quota. Reuse a valid grant on retry; an expired grant needs a new upload request and key.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClipUploadInput'
+      responses:
+        '201':
+          description: Create an AI Coach clip upload
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClipUpload'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, ENTITLEMENT_REQUIRED, CONSENT_REQUIRED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'CLIP_UPLOAD_UNAVAILABLE'
+  /ai-coach/clips/{uploadId}:
+    delete:
+      operationId: deleteAiCoachClip
+      tags: [AI Coach]
+      summary: Delete an owned AI Coach clip
+      description: >-
+        Owner-only; allowed without active consent or entitlement. Immediately hide the clip and its jobs and invalidate upload and playback access. Atomically commit a deletion marker and durable purge of source media, associated inputs, jobs and feedback. Queued and in-flight work cannot restore deleted data.
+      parameters:
+        - $ref: '#/components/parameters/UploadId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Delete an owned AI Coach clip
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'CLIP_UPLOAD_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_DELETION_UNAVAILABLE'
+  /ai-coach/jobs:
+    post:
+      operationId: createAiCoachClipJob
+      tags: [AI Coach]
+      summary: Admit an uploaded clip for analysis
+      description: >-
+        Requires an eligible screened adult player, current server-recorded video and health consent, and a completed owned upload. Verify actual clip type, byte size and duration before admission. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. Recheck consent before dispatch, each retry and result publication. Revocation suppresses in-flight results even if consent is later granted again. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. A limit rejection admits no job and consumes no quota or spend reservation. After the indicated delay, retry with the same key and upload if still valid; if the upload expired, start over with a new upload and key.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClipJobInput'
+      responses:
+        '202':
+          description: Clip job accepted; poll the status resource in Location.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              description: API URI of the private clip job status resource.
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClipJobAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, ENTITLEMENT_REQUIRED, CONSENT_REQUIRED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'CLIP_UPLOAD_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'CLIP_UPLOAD_INCOMPLETE, CLIP_UPLOAD_EXPIRED, CLIP_UPLOAD_CONSUMED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '422':
+          $ref: '#/components/responses/Error'
+          description: 'CLIP_INVALID'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+          description: >-
+            RATE_LIMITED for request throttling, AI_COACH_QUOTA_EXHAUSTED for the player's monthly analysis quota, or AI_COACH_USER_SPEND_CAP for the player's monthly spend cap. Do not retry before Retry-After. For exhausted analysis quota, Retry-After points to the next UTC month.
+        '503':
+          description: >-
+            AI_COACH_CAPACITY_UNAVAILABLE when the global daily or monthly spend ceiling prevents admission. Honor Retry-After if supplied; otherwise do not retry automatically.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Retry-After:
+              description: Seconds before trying again, if the server can provide a retry time without disclosing budget information.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /ai-coach/jobs/{jobId}:
+    get:
+      operationId: getAiCoachClipJob
+      tags: [AI Coach]
+      summary: Read AI Coach clip job status
+      description: >-
+        Owner-only. Postgres owns status. The admission-to-HUD target is under 120 seconds after upload completes, including queue time. Work expires at the deadline; the clip attempt limit is 90 seconds with at most one safe backoff retry if deadline, spend and consent allow it. Revoked in-flight work ends in failed with CONSENT_REVOKED and no feedback.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Read AI Coach clip job status
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClipJob'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_JOB_NOT_FOUND'
+    delete:
+      operationId: deleteAiCoachClipJob
+      tags: [AI Coach]
+      summary: Delete an owned AI Coach clip job
+      description: >-
+        Owner-only; allowed without active consent or entitlement. Immediately hide the job and feedback and invalidate its playback grants. Atomically mark the job deleted and queue purge of job-specific inputs and results. This does not delete the source clip; use the clip delete to purge it. Deletion does not let the same upload start another job.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Delete an owned AI Coach clip job
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_JOB_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_DELETION_UNAVAILABLE'
+  /ai-coach/jobs/{jobId}/feedback:
+    get:
+      operationId: getAiCoachClipFeedback
+      tags: [AI Coach]
+      summary: Read AI Coach clip feedback and HUD
+      description: >-
+        Owner-only. Requires current server-recorded video and health consent covering this job. Available only for a succeeded job. Validate text and HUD before persistence or display. Do not diagnose, prescribe, dismiss pain or advise playing through injury; use a safe referral to a qualified healthcare professional when appropriate. Reject unsafe output that cannot be safely replaced. URLs are short lived, private and no longer usable after revocation. Failed or expired jobs do not produce partial feedback; read status for a safe failure code.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Read AI Coach clip feedback and HUD
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClipFeedback'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, CONSENT_REQUIRED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_JOB_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'AI_COACH_FEEDBACK_UNAVAILABLE'
+  /classes/{classId}/roster:
+    get:
+      operationId: listCoachClassRoster
+      tags: [Coach Classes]
+      summary: Read an owned class roster
+      description: >-
+        Screened adult coach owner only. Lists confirmed enrollments only; pending payments are not seats on the roster. Never return contact information, age evidence, health data or payment credentials.
+      parameters:
+        - $ref: '#/components/parameters/ClassId'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Read an owned class roster
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassRosterPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COACH_CLASS_RESTRICTED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'CLASS_NOT_FOUND'
+  /coaches/me/classes:
+    get:
+      operationId: listMyCoachClasses
+      tags: [Coach Classes]
+      summary: List the current coach’s classes
+      description: >-
+        Screened adult coach only. Lists classes owned by the authenticated coach, including invite-only classes. Apply ownership before pagination. Use the session ID to read the roster; join codes and roster entries are not included.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List the current coach’s classes
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachClassPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COACH_CLASS_RESTRICTED'
+  /coaches/me/connect:
+    get:
+      operationId: getMyCoachConnectStatus
+      tags: [Coach Classes]
+      summary: Read sandbox Stripe Connect status
+      description: >-
+        Screened adult coach owner only. Projects the coach’s Stripe Connect Express onboarding and payout readiness. Provider account IDs and banking data stay server-side.
+      responses:
+        '200':
+          description: Read sandbox Stripe Connect status
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachConnectStatus'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COACH_PAYOUT_RESTRICTED'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+  /coaches/me/connect/onboarding:
+    post:
+      operationId: createMyCoachConnectOnboarding
+      tags: [Coach Classes]
+      summary: Start sandbox Stripe Connect Express onboarding
+      description: >-
+        Screened adult coach owner only. Create or resume the coach’s single sandbox Express account and return a short-lived Stripe-hosted link. Return and refresh URLs are server-configured. Returning from Stripe does not establish payout readiness; read status.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Start sandbox Stripe Connect Express onboarding
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachConnectOnboarding'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COACH_PAYOUT_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+  /coaches/me/payouts:
+    get:
+      operationId: listMyCoachPayouts
+      tags: [Coach Classes]
+      summary: List sandbox Stripe Connect payouts
+      description: >-
+        Screened adult coach owner only. Payouts are provider-managed and reconciled by signed, sandbox-only Stripe events, not triggered by a client request. Reconcile settled payout amounts and currency to the authoritative booking/payment ledger in integer minor units. Track player fees, coach commission and Stripe fees separately. Payouts to the connected account’s external destination are distinct from player charges, booking states and subscription invoices.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List sandbox Stripe Connect payouts
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachPayoutPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_COACH_PAYOUT_RESTRICTED'
 components:
   securitySchemes:
     sessionCookie:
@@ -932,6 +2634,70 @@ components:
       required: true
       description: Stripe signature for the raw webhook payload.
       schema: { type: string, minLength: 1 }
+    LeagueId:
+      name: leagueId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DivisionId:
+      name: divisionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    LeagueEnrollmentId:
+      name: leagueEnrollmentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MatchId:
+      name: matchId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    GauntletRunId:
+      name: gauntletRunId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PostId:
+      name: postId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    LeaderboardClubId:
+      name: clubId
+      in: query
+      schema: { type: string, format: uuid }
+    LeaderboardCourtName:
+      name: courtName
+      in: query
+      description: Configured court name as shown in club availability; requires clubId.
+      schema: { type: string, minLength: 1 }
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ClassId:
+      name: classId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    BlockId:
+      name: blockId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UploadId:
+      name: uploadId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
   responses:
     RateLimited:
       description: 'RATE_LIMITED'
@@ -1272,18 +3038,31 @@ components:
         priceCents: { type: integer, minimum: 0, description: Quoted lesson price in currency minor units. }
         currency: { $ref: '#/components/schemas/Currency' }
         bookable: { type: boolean, const: true, description: Bookable at discovery time; a quote is not a reservation. }
+    ClassVenue:
+      type: object
+      additionalProperties: false
+      description: Public-facing tennis facility details, never a coach or player home or another private location.
+      required: [name, address, city, state]
+      properties:
+        name: { type: string, minLength: 1 }
+        address: { type: string, minLength: 1, description: Published street address of the facility. }
+        city: { type: string, minLength: 1 }
+        state: { type: string, minLength: 1 }
     ClassSession:
       type: object
       required: [id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents]
       properties:
         id: { type: string, format: uuid }
         coachUserId: { type: string, format: uuid }
-        name: { type: string }
+        name: { type: string, maxLength: 120 }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         timezone: { $ref: '#/components/schemas/Timezone' }
         currency: { $ref: '#/components/schemas/Currency' }
         priceCents: { type: integer, minimum: 0, description: Class price in currency minor units. }
+        venue:
+          $ref: '#/components/schemas/ClassVenue'
+          description: Present for newly created classes. Omitted only for legacy sessions without venue data.
     JoinClassInput:
       type: object
       additionalProperties: false
@@ -1345,6 +3124,10 @@ components:
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         timezone: { $ref: '#/components/schemas/Timezone' }
+        classVenue:
+          $ref: '#/components/schemas/ClassVenue'
+          readOnly: true
+          description: Returned only to the booking owner for a confirmed class booking with venue data. Omitted for court and lesson bookings, unconfirmed class bookings, and legacy sessions without venue data.
         pricing: { $ref: '#/components/schemas/BookingPricing' }
         paymentState:
           type: string
@@ -1385,10 +3168,11 @@ components:
           description: Booking owner's Stripe PaymentIntent client secret, never a server API key.
     StripeEvent:
       type: object
-      required: [id, type]
+      required: [id, type, livemode]
       properties:
         id: { type: string, description: Stripe event ID used for durable deduplication. }
         type: { type: string }
+        livemode: { type: boolean, description: Verified Stripe event mode. Must be false in the isolated sandbox. }
       additionalProperties: true
     CoachPage:
       type: object
@@ -1445,3 +3229,497 @@ components:
           type: [string, 'null']
           minLength: 1
           description: Opaque token for the next page, or null when there are no more results.
+    PlayOverview:
+      type: object
+      required: [leagues, matches, gauntletRuns]
+      properties:
+        leagues: { type: string, format: uri-reference, pattern: "^/api/v1/" }
+        matches: { type: string, format: uri-reference, pattern: "^/api/v1/" }
+        gauntletRuns: { type: string, format: uri-reference, pattern: "^/api/v1/" }
+    League:
+      type: object
+      required: [id, name, city, state, startsAt, endsAt, currency, feeCents]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1 }
+        city: { type: string, minLength: 1 }
+        state: { type: string, minLength: 1 }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        currency: { $ref: '#/components/schemas/Currency' }
+        feeCents: { type: integer, minimum: 0 }
+    LeaguePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/League' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    LeagueDivision:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1 }
+    DivisionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/LeagueDivision' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    DivisionStanding:
+      type: object
+      required: [rank, displayName, wins, losses]
+      properties:
+        rank: { type: integer, minimum: 1 }
+        displayName: { type: string, minLength: 1 }
+        wins: { type: integer, minimum: 0 }
+        losses: { type: integer, minimum: 0 }
+    DivisionStandingPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/DivisionStanding' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    LeagueEnrollment:
+      type: object
+      required: [id, leagueId, divisionId, status, pricing, paymentState, failureReason, retryable, paymentAction]
+      properties:
+        id: { type: string, format: uuid }
+        leagueId: { type: string, format: uuid }
+        divisionId: { type: [string, 'null'], format: uuid }
+        status: { type: string, enum: [pending, confirmed, failed, cancelled] }
+        pricing: { $ref: '#/components/schemas/BookingPricing' }
+        paymentState: { $ref: '#/components/schemas/Booking/properties/paymentState' }
+        failureReason: { $ref: '#/components/schemas/Booking/properties/failureReason' }
+        retryable: { $ref: '#/components/schemas/Booking/properties/retryable' }
+        paymentAction: { $ref: '#/components/schemas/Booking/properties/paymentAction' }
+    MatchPlayer:
+      type: object
+      required: [userId, displayName]
+      properties:
+        userId: { type: string, format: uuid }
+        displayName: { type: string, minLength: 1 }
+    SinglesMatch:
+      type: object
+      required: [id, source, playerA, playerB, status, scheduledStartsAt, scheduledEndsAt, scheduleProposal, scoreReports, result]
+      properties:
+        id: { type: string, format: uuid }
+        source: { type: string, enum: [league, gauntlet] }
+        playerA: { $ref: '#/components/schemas/MatchPlayer' }
+        playerB: { $ref: '#/components/schemas/MatchPlayer' }
+        status: { type: string, enum: [unscheduled, scheduled, awaiting_confirmation, disputed, confirmed, forfeited] }
+        scheduledStartsAt: { type: [string, 'null'], format: date-time }
+        scheduledEndsAt: { type: [string, 'null'], format: date-time }
+        scheduleProposal:
+          oneOf:
+            - $ref: '#/components/schemas/MatchScheduleProposal'
+            - type: 'null'
+        scoreReports: { type: array, maxItems: 2, items: { $ref: '#/components/schemas/MatchScoreReport' } }
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/MatchResult'
+            - type: 'null'
+    SinglesMatchPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SinglesMatch' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    ProposeMatchScheduleInput:
+      type: object
+      additionalProperties: false
+      required: [startsAt, endsAt]
+      properties:
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: Strictly later than startsAt. }
+        bookingId: { type: string, format: uuid, description: Optional confirmed court booking owned by the proposer and covering the proposed time. Never exposed to the opponent. }
+    AcceptMatchScheduleInput:
+      type: object
+      additionalProperties: false
+      required: [proposalId]
+      properties:
+        proposalId: { type: string, format: uuid }
+    MatchScheduleProposal:
+      type: object
+      required: [id, proposedByUserId, startsAt, endsAt]
+      properties:
+        id: { type: string, format: uuid }
+        proposedByUserId: { type: string, format: uuid }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+    ReportMatchScoreInput:
+      type: object
+      additionalProperties: false
+      required: [sets]
+      properties:
+        sets: { type: array, minItems: 1, maxItems: 5, items: { $ref: '#/components/schemas/MatchSetScore' }, description: Ordered completed sets in player A and player B order. The API checks the configured match format and winner. }
+    MatchSetScore:
+      type: object
+      additionalProperties: false
+      required: [playerAGames, playerBGames]
+      properties:
+        playerAGames: { type: integer, minimum: 0 }
+        playerBGames: { type: integer, minimum: 0 }
+    MatchScoreReport:
+      type: object
+      required: [reportedByUserId, reportedAt, sets]
+      properties:
+        reportedByUserId: { type: string, format: uuid }
+        reportedAt: { type: string, format: date-time }
+        sets: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/MatchSetScore' } }
+    MatchResult:
+      type: object
+      required: [winnerUserId, resolution, resolvedAt, sets]
+      properties:
+        winnerUserId: { type: string, format: uuid }
+        resolution: { type: string, enum: [dual_confirmation, authorized_review, forfeit] }
+        resolvedAt: { type: string, format: date-time }
+        sets: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/MatchSetScore' }, description: Verified sets for a played result or an empty array for a forfeit. }
+    GauntletRun:
+      type: object
+      required: [id, status, currentMatchId, completedMatches, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [matching, in_progress, completed, cancelled] }
+        currentMatchId: { type: [string, 'null'], format: uuid }
+        completedMatches: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    GauntletRunPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/GauntletRun' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    CreateActivitySessionInput:
+      type: object
+      additionalProperties: false
+      required: [startsAt, endsAt]
+      properties:
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: Strictly later than startsAt. }
+        distanceMeters: { type: [integer, 'null'], minimum: 0 }
+        caloriesBurned: { type: [integer, 'null'], minimum: 0 }
+    ActivitySession:
+      type: object
+      required: [id, startsAt, endsAt, distanceMeters, caloriesBurned, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: Strictly later than startsAt. }
+        distanceMeters: { type: [integer, 'null'], minimum: 0 }
+        caloriesBurned: { type: [integer, 'null'], minimum: 0 }
+        createdAt: { type: string, format: date-time }
+    ActivitySessionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ActivitySession' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    CreateFeedPostInput:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 2000 }
+        visibility: { type: string, enum: [private, community], default: private }
+    FeedPost:
+      type: object
+      required: [id, authorDisplayName, text, visibility, kudosCount, viewerHasKudos, viewerIsAuthor, commentCount, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        authorDisplayName: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 2000 }
+        visibility: { type: string, enum: [private, community], default: private }
+        kudosCount: { type: integer, minimum: 0 }
+        viewerHasKudos: { type: boolean }
+        viewerIsAuthor: { type: boolean, description: Whether the authenticated viewer authored this post. The delete operation still checks ownership. }
+        commentCount: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+    FeedPostPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FeedPost' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    CreateFeedCommentInput:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 1000 }
+    FeedComment:
+      type: object
+      required: [id, authorDisplayName, text, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        authorDisplayName: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 1000 }
+        createdAt: { type: string, format: date-time }
+    FeedCommentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FeedComment' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    RatingHistoryEntry:
+      type: object
+      required: [matchId, algorithmVersion, appliedAt, ratingBefore, ratingAfter, ratedMatches, confidence]
+      properties:
+        matchId: { type: string, format: uuid }
+        algorithmVersion: { type: string, minLength: 1 }
+        appliedAt: { type: string, format: date-time }
+        ratingBefore: { type: number, description: Unrounded Courtside Singles Elo. Round only for display. }
+        ratingAfter: { type: number, description: Unrounded Courtside Singles Elo. Round only for display. }
+        ratedMatches: { type: integer, minimum: 0 }
+        confidence: { $ref: '#/components/schemas/PlayerProfile/properties/ratingConfidence' }
+    RatingHistoryPage:
+      type: object
+      required: [courtsideRating, ratingConfidence, items, nextCursor]
+      properties:
+        courtsideRating: { type: number, description: Unrounded Courtside Singles Elo. Round only for display. }
+        ratingConfidence: { $ref: '#/components/schemas/PlayerProfile/properties/ratingConfidence' }
+        items: { type: array, items: { $ref: '#/components/schemas/RatingHistoryEntry' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    LeaderboardEntry:
+      type: object
+      required: [rank, displayName, courtsideRating]
+      properties:
+        rank: { type: integer, minimum: 1 }
+        displayName: { type: string, minLength: 1, maxLength: 120 }
+        courtsideRating: { type: number, description: Unrounded Courtside Singles Elo. Round only for display. }
+    LeaderboardPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/LeaderboardEntry' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    LeaderboardVisibilityInput:
+      type: object
+      additionalProperties: false
+      required: [visible]
+      properties:
+        visible: { type: boolean }
+    LeaderboardVisibility:
+      type: object
+      required: [visible]
+      properties:
+        visible: { type: boolean, default: false }
+    SafetyTarget:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { type: string, enum: [profile, feed_post, gauntlet_run, match] }
+        id: { type: string, format: uuid, description: User ID for profile or resource ID for other targets. }
+    SafetyBlock:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+    SafetyBlockSummary:
+      type: object
+      required: [id, displayLabel, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        displayLabel: { type: [string, 'null'], minLength: 1, maxLength: 120 }
+        createdAt: { type: string, format: date-time }
+    SafetyBlockPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SafetyBlockSummary' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    CreateSafetyReportInput:
+      type: object
+      additionalProperties: false
+      required: [target, reason]
+      properties:
+        target:
+          oneOf:
+            - $ref: '#/components/schemas/SafetyTarget'
+            - $ref: '#/components/schemas/SafetyFeedCommentTarget'
+        reason: { type: string, enum: [harassment, unsafe_conduct, inappropriate_content, other] }
+        details: { type: string, minLength: 1, maxLength: 2000 }
+    SafetyFeedCommentTarget:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { type: string, const: feed_comment }
+        id: { type: string, format: uuid }
+    SafetyReportReceipt:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+    GrantAiCoachConsentInput:
+      type: object
+      additionalProperties: false
+      required: [policyVersion, video, health]
+      properties:
+        policyVersion: { type: string, minLength: 1, maxLength: 64, description: Version of the approved consent notice presented to the player. }
+        video: { type: boolean, const: true, description: Affirmative consent to video processing for AI Coach clip analysis. }
+        health: { type: boolean, const: true, description: Affirmative consent to health data processing for AI Coach clip analysis only. }
+    CreateClipUploadInput:
+      type: object
+      additionalProperties: false
+      required: [contentType, sizeBytes]
+      properties:
+        contentType: { type: string, minLength: 1, description: Video MIME type accepted by the configured upload policy. }
+        sizeBytes: { type: integer, minimum: 1, description: Declared byte length; actual size is verified against the configured clip limit. }
+    ClipUpload:
+      type: object
+      required: [id, uploadUrl, contentType, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        uploadUrl: { type: string, format: uri, pattern: "^https://" }
+        contentType: { type: string, minLength: 1 }
+        expiresAt: { type: string, format: date-time }
+    CreateClipJobInput:
+      type: object
+      additionalProperties: false
+      required: [uploadId]
+      properties:
+        uploadId: { type: string, format: uuid }
+    ClipJobAccepted:
+      type: object
+      required: [jobId]
+      properties:
+        jobId: { type: string, format: uuid }
+    ClipJob:
+      type: object
+      required: [id, uploadId, status, admittedAt, deadlineAt, finishedAt, failureCode]
+      properties:
+        id: { type: string, format: uuid }
+        uploadId: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running, succeeded, failed, expired] }
+        admittedAt: { type: string, format: date-time }
+        deadlineAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        failureCode: { type: [string, 'null'], enum: [ANALYSIS_FAILED, DEADLINE_EXCEEDED, CONSENT_REVOKED, null], description: Safe terminal code or null. No provider error or prompt is exposed. }
+    ClipFeedback:
+      type: object
+      required: [jobId, summary, recommendations, playbackUrl, playbackExpiresAt, hud]
+      properties:
+        jobId: { type: string, format: uuid }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+        recommendations: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 400 } }
+        playbackUrl: { type: string, format: uri, pattern: "^https://" }
+        playbackExpiresAt: { type: string, format: date-time }
+        hud: { $ref: '#/components/schemas/ClipHud' }
+    ClipHud:
+      type: object
+      description: Validate all measurements as finite and physically plausible. Frame and marker offsets must be less than the verified clip duration.
+      required: [durationMs, frames, markers]
+      properties:
+        durationMs: { type: integer, minimum: 1 }
+        frames: { type: array, maxItems: 3600, items: { $ref: '#/components/schemas/ClipHudFrame' } }
+        markers: { type: array, maxItems: 256, items: { $ref: '#/components/schemas/ClipStrokeMarker' } }
+    ClipHudFrame:
+      type: object
+      required: [offsetMs, points, angles, racketHeadSpeedMps]
+      properties:
+        offsetMs: { type: integer, minimum: 0, description: Offset from the beginning of the analyzed clip. Frames are in increasing offset order. }
+        points: { type: array, maxItems: 64, items: { $ref: '#/components/schemas/ClipHudPoint' } }
+        angles: { type: array, maxItems: 32, items: { $ref: '#/components/schemas/ClipHudAngle' } }
+        racketHeadSpeedMps: { type: [number, 'null'], minimum: 0, description: Estimated metres per second when available. }
+    ClipHudPoint:
+      type: object
+      required: [landmark, x, y]
+      properties:
+        landmark: { type: string, minLength: 1 }
+        x: { type: number, minimum: 0, maximum: 1, description: Normalized video x from the left. }
+        y: { type: number, minimum: 0, maximum: 1, description: Normalized video y from the top. }
+    ClipHudAngle:
+      type: object
+      required: [joint, degrees]
+      properties:
+        joint: { type: string, minLength: 1 }
+        degrees: { type: number, minimum: 0, maximum: 360 }
+    ClipStrokeMarker:
+      type: object
+      required: [offsetMs, phase]
+      properties:
+        offsetMs: { type: integer, minimum: 0 }
+        phase: { type: string, enum: [unit_turn, contact, follow_through] }
+    CreateCoachClassInput:
+      type: object
+      additionalProperties: false
+      required: [name, startsAt, endsAt, timezone, currency, priceCents, capacity, venue]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: Strictly later than startsAt. }
+        timezone: { $ref: '#/components/schemas/Timezone' }
+        currency: { $ref: '#/components/schemas/Currency' }
+        priceCents: { type: integer, minimum: 0 }
+        capacity: { type: integer, minimum: 1 }
+        venue: { $ref: '#/components/schemas/ClassVenue' }
+        visibility: { type: string, enum: [invite_only, discoverable], default: invite_only }
+    CreatedCoachClass:
+      type: object
+      required: [session, capacity, visibility, joinCode]
+      properties:
+        session:
+          allOf:
+            - $ref: '#/components/schemas/ClassSession'
+            - type: object
+              required: [venue]
+        capacity: { type: integer, minimum: 1 }
+        visibility: { type: string, enum: [invite_only, discoverable] }
+        joinCode: { type: [string, 'null'], minLength: 1, description: Private code for invite-only enrollment or null for discoverable classes. }
+    CoachClassSummary:
+      type: object
+      required: [session, visibility]
+      properties:
+        session: { $ref: '#/components/schemas/ClassSession' }
+        visibility: { type: string, enum: [invite_only, discoverable] }
+    CoachClassPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CoachClassSummary' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    ClassRosterEntry:
+      type: object
+      required: [displayName, enrolledAt]
+      properties:
+        displayName: { type: string, minLength: 1 }
+        enrolledAt: { type: string, format: date-time }
+    ClassRosterPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ClassRosterEntry' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }
+    CoachConnectStatus:
+      type: object
+      required: [mode, onboardingState, chargesEnabled, payoutsEnabled]
+      properties:
+        mode: { type: string, const: sandbox }
+        onboardingState: { type: string, enum: [not_started, pending, complete] }
+        chargesEnabled: { type: boolean }
+        payoutsEnabled: { type: boolean }
+    CoachConnectOnboarding:
+      type: object
+      required: [url, expiresAt]
+      properties:
+        url: { type: string, format: uri, pattern: "^https://" }
+        expiresAt: { type: string, format: date-time }
+    CoachPayout:
+      type: object
+      required: [id, currency, amountCents, status, createdAt, estimatedArrivalAt]
+      properties:
+        id: { type: string, format: uuid }
+        currency: { $ref: '#/components/schemas/Currency' }
+        amountCents: { type: integer, minimum: 0 }
+        status: { type: string, enum: [pending, in_transit, paid, failed, canceled] }
+        createdAt: { type: string, format: date-time }
+        estimatedArrivalAt: { type: [string, 'null'], format: date-time }
+    CoachPayoutPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CoachPayout' } }
+        nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token for the next page or null when there are no more results. }

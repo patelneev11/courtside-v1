@@ -4,6 +4,7 @@
     "lib": ["ES2022", "ESNext.Disposable", "DOM", "DOM.Iterable"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "paths": { "react-native": ["./src/native/react-native.d.ts"] },
     "jsx": "react-jsx",
     "strict": true,
     "declaration": true,

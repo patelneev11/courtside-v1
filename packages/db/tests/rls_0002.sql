@@ -644,11 +644,10 @@ INSERT INTO app.coach_lessons (coach_id, player_id, starts_at, ends_at, notes)
 VALUES ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001',
   now() + interval '1 day', now() + interval '1 day 1 hour', 'Participant cancellation');
 SET LOCAL ROLE courtside_app;
-SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000004';
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000005';
 DO $$
 BEGIN
-  PERFORM pg_temp.expect_rows('UPDATE app.coach_lessons SET status = ''cancelled''
-    WHERE notes = ''Participant cancellation''', 0);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_lessons SET status = ''cancelled''', 0);
 END;
 $$;
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';

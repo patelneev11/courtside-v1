@@ -40,6 +40,9 @@ export function createDeepLinkClubAdapter(
     async hold() {
       return { status: "unsupported" };
     },
+    async releaseHold() {
+      return { status: "unsupported" };
+    },
     async book() {
       return { status: "unsupported" };
     },

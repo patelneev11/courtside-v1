@@ -9,8 +9,8 @@ const exec = promisify(execFile);
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   key !== 'NODE_TEST_CONTEXT' && !key.startsWith('E2E_')));
 
-function runSmoke(overrides = {}) {
-  return exec(process.execPath, [process.env.npm_execpath, 'test'], {
+function runSmoke(overrides = {}, args = ['test']) {
+  return exec(process.execPath, [process.env.npm_execpath, ...args], {
     cwd: new URL('../', import.meta.url),
     env: { ...cleanEnv, ...overrides },
     timeout: 60_000,
@@ -133,6 +133,16 @@ test('the full smoke suite exercises working web and touch-mobile sign-up and re
     ['/mobile/submit', true, true],
   ]);
 
+  await t.test('npm test -- <target> runs only that target with only its URL set', async () => {
+    for (const target of ['web', 'mobile']) {
+      const prefix = `E2E_${target.toUpperCase()}_`;
+      const only = Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith(prefix)));
+      const { stdout } = await runSmoke(only, ['test', '--', target]);
+      assert.match(stdout, /# tests 4\b/);
+      assert.match(stdout, /# pass 4\b/);
+    }
+  });
+
   await t.test('fails when the UI hides the injected server error', async () => {
     await assert.rejects(runSmoke({
       ...env,
@@ -164,8 +174,8 @@ test('the full smoke suite exercises working web and touch-mobile sign-up and re
   });
 });
 
-test('npm test fails loudly when both target URLs are absent', async () => {
-  await assert.rejects(runSmoke(), (error) => {
+test('test:live fails loudly when both target URLs are absent', async () => {
+  await assert.rejects(runSmoke({}, ['run', 'test:live']), (error) => {
     assert.equal(error.code, 1);
     assert.match(error.stderr, /E2E configuration error: set E2E_WEB_BASE_URL and E2E_MOBILE_BASE_URL/);
     return true;
@@ -182,3 +192,39 @@ test('npm test rejects an invalid target URL before launching Chromium', async (
     return true;
   });
 });
+
+for (const [set, unset] of [['WEB', 'MOBILE'], ['MOBILE', 'WEB']]) {
+  test(`npm test fails loudly when only the ${set.toLowerCase()} target URL is set`, async () => {
+    await assert.rejects(runSmoke({ [`E2E_${set}_BASE_URL`]: 'http://localhost:3000' }), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, new RegExp(`E2E configuration error: set E2E_${unset}_BASE_URL to`));
+      assert.doesNotMatch(error.stdout, /offline self-tests/);
+      return true;
+    });
+  });
+}
+
+test('npm test runs both live suites when all target URLs are set and fails if either fails', async () => {
+  await assert.rejects(runSmoke({
+    E2E_WEB_BASE_URL: 'file:///signup',
+    E2E_MOBILE_BASE_URL: 'http://localhost:8081',
+    E2E_API_BASE_URL: 'file:///api',
+  }), (error) => {
+    const output = error.stdout + error.stderr;
+    assert.equal(error.code, 1);
+    assert.match(output, /E2E_WEB_BASE_URL must be an HTTP\(S\) origin/);
+    assert.match(output, /Phase 2 E2E configuration error: /);
+    return true;
+  });
+});
+
+for (const target of ['web', 'mobile']) {
+  test(`npm test -- ${target} fails loudly when its target URL is absent`, async () => {
+    await assert.rejects(runSmoke({}, ['test', '--', target]), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, new RegExp(`E2E configuration error: set E2E_${target.toUpperCase()}_BASE_URL to`));
+      assert.doesNotMatch(error.stdout, /offline self-tests/);
+      return true;
+    });
+  });
+}

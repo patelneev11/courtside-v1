@@ -13,9 +13,11 @@ npm run build
 
 Use `npm run start -- --web` for browser preview, or `npx expo run:android` /
 `npx expo run:ios` for native development builds. Set `EXPO_PUBLIC_API_URL`
-to the base URL of the sandbox/staging API (default: `http://localhost:4000`;
-use a device-reachable address when developing off-host). Never put secrets in
-an `EXPO_PUBLIC_*` value.
+to a device-reachable HTTPS URL for a remote sandbox or staging API. HTTP
+is allowed only for local development hosts. If unset, the API defaults to
+`http://10.0.2.2:4000` on Android (the emulator's host alias) and
+`http://localhost:4000` on other platforms. Never put secrets in an
+`EXPO_PUBLIC_*` value.
 
 The auth adapter expects the Foundation `/api/v1/auth` sign-up, sign-in,
 session and sign-out routes to be backed by Auth.js. Sign-up and sign-in return

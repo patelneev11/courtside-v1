@@ -1,5 +1,8 @@
+import { Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, getSession, signIn, signOut, signUp } from "../api/auth";
+
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 
 const credentials = { email: "casey@example.com", password: "tennis-password" };
 const details = { ...credentials, name: "Casey Lee", role: "coach" } as const;
@@ -8,6 +11,7 @@ const session = { user, token: "test-session" };
 const fetchMock = vi.fn<typeof fetch>();
 
 beforeEach(() => {
+  vi.mocked(Platform).OS = "ios";
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("EXPO_PUBLIC_API_URL", "");
 });
@@ -29,6 +33,7 @@ describe("Foundation auth API", () => {
   });
 
   it("posts sign-in credentials to the configured API host", async () => {
+    vi.mocked(Platform).OS = "android";
     vi.stubEnv("EXPO_PUBLIC_API_URL", "https://sandbox.example.com/");
     fetchMock.mockResolvedValue(Response.json(session));
     await expect(signIn(credentials)).resolves.toEqual(session);
@@ -37,6 +42,18 @@ describe("Foundation auth API", () => {
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify(credentials),
     });
+  });
+
+  it.each([
+    ["android", "10.0.2.2"],
+    ["ios", "localhost"],
+    ["web", "localhost"],
+  ] as const)("defaults to %s's local API host", async (platform, host) => {
+    vi.mocked(Platform).OS = platform;
+    vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
+    fetchMock.mockResolvedValue(Response.json(session));
+    await expect(signIn(credentials)).resolves.toEqual(session);
+    expect(fetchMock).toHaveBeenCalledWith(`http://${host}:4000/api/v1/auth/sign-in`, expect.anything());
   });
 
   it("looks up the session with Bearer auth and keeps the existing token if omitted", async () => {

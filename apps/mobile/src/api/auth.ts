@@ -1,3 +1,5 @@
+import { Platform } from "react-native";
+
 export type SignUpRole = "player" | "coach";
 
 export type AuthUser = {
@@ -42,7 +44,8 @@ async function request(
   method: "GET" | "POST",
   { body, token }: { body?: SignUpInput | SignInInput; token?: string } = {},
 ) {
-  const baseUrl = authBaseUrl(process.env.EXPO_PUBLIC_API_URL || "http://localhost:4000");
+  const defaultHost = Platform.OS === "android" ? "10.0.2.2" : "localhost";
+  const baseUrl = authBaseUrl(process.env.EXPO_PUBLIC_API_URL || `http://${defaultHost}:4000`);
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/v1/auth/${route}`, {

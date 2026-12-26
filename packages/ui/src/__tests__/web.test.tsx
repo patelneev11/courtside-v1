@@ -39,6 +39,9 @@ describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) =>
     const disabled = screen.getByRole("button", { name: "Unavailable" });
     expect(selected).toHaveStyle({ minWidth: "44px", minHeight: "44px", color: theme.onPrimary, backgroundColor: theme.primary });
     expect(screen.getByText("Singles")).toHaveStyle({ color: theme.onPrimary });
+    expect(screen.getByText("✓")).toHaveAttribute("aria-hidden", "true");
+    expect(selected).toHaveTextContent("✓");
+    expect(inactive).not.toHaveTextContent("✓");
     expect(inactive).toHaveStyle({ color: theme.text, backgroundColor: theme.surface, borderColor: theme.border });
     expect(disabled).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Indoor" })).toBeNull();
@@ -59,6 +62,8 @@ describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) =>
     const [play, bookings, profile] = screen.getAllByRole("tab");
     expect(play).toHaveAttribute("tabindex", "0");
     expect(play).toHaveStyle({ minWidth: "44px", minHeight: "44px", color: theme.onPrimary, backgroundColor: theme.primary });
+    expect(screen.getByText("Play")).toHaveStyle({ textDecoration: "underline" });
+    expect(screen.getByText("Bookings")).not.toHaveStyle({ textDecoration: "underline" });
     expect(bookings).toHaveAccessibleName("Bookings 2");
     expect(bookings).toHaveAttribute("tabindex", "-1");
     expect(bookings).toHaveStyle({ color: theme.text, backgroundColor: theme.surface });
@@ -72,6 +77,32 @@ describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) =>
     }
     fireEvent.click(bookings);
     expect(bookings).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Bookings")).toHaveStyle({ textDecoration: "underline" });
+    expect(screen.getByText("Play")).not.toHaveStyle({ textDecoration: "underline" });
+  });
+
+  it("associates tabs with panels and generates stable, distinct default IDs", () => {
+    const items = [{ id: "play", label: "Play" }, { id: "book", label: "Bookings", panelId: "existing-panel" }];
+    const onChange = vi.fn();
+    const fixture = (value: string) => <ThemeProvider mode={mode}>
+      <Tabs items={items} value={value} onChange={onChange} idPrefix="club" accessibilityLabel="Club" />
+      <div role="tabpanel" id="club-panel-play" aria-labelledby="club-tab-play" />
+      <div role="tabpanel" id="existing-panel" aria-labelledby="club-tab-book" />
+      <Tabs items={[items[0]]} value="play" onChange={onChange} accessibilityLabel="First default" />
+      <Tabs items={[items[0]]} value="play" onChange={onChange} accessibilityLabel="Second default" />
+    </ThemeProvider>;
+    const { rerender } = render(fixture("play"));
+    const [play, bookings, firstDefault, secondDefault] = screen.getAllByRole("tab");
+    expect(play.id).toBe("club-tab-play");
+    expect(play).toHaveAttribute("aria-controls", screen.getByRole("tabpanel", { name: "Play" }).id);
+    expect(bookings.id).toBe("club-tab-book");
+    expect(bookings).toHaveAttribute("aria-controls", screen.getByRole("tabpanel", { name: "Bookings" }).id);
+    expect(firstDefault.id).toMatch(/.+-tab-play$/);
+    expect(secondDefault.id).not.toBe(firstDefault.id);
+    const firstId = firstDefault.id;
+    rerender(fixture("book"));
+    expect(firstDefault.id).toBe(firstId);
+    expect(firstDefault).toHaveAttribute("aria-controls", firstId.replace(/-tab-play$/, "-panel-play"));
   });
 
   it("handles empty tabs and preserves a keyboard entry point for an unknown value", () => {

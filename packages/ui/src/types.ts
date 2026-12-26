@@ -43,10 +43,11 @@ export type PillProps = ContentProps & {
 };
 
 export type TabsProps = {
-  items: readonly { id: string; label: string; badge?: string }[];
+  items: readonly { id: string; label: string; badge?: string; panelId?: string }[];
   value: string;
   onChange: (id: string) => void;
   accessibilityLabel?: string;
+  idPrefix?: string;
 };
 
 export type ModalProps = ContentProps & {

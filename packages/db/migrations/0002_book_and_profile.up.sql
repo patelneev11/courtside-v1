@@ -318,7 +318,6 @@ CREATE TABLE app.player_bag_items (
 CREATE TABLE app.reservation_guards (
   resource_type text NOT NULL CHECK (resource_type IN ('court', 'coach', 'class', 'payment')),
   resource_id uuid NOT NULL,
-  touched boolean NOT NULL DEFAULT false,
   PRIMARY KEY (resource_type, resource_id)
 );
 
@@ -347,13 +346,17 @@ CREATE TABLE app.payment_events (
 );
 
 CREATE TABLE app.booking_confirmation_outbox (
-  booking_id uuid NOT NULL REFERENCES app.court_bookings(id) ON DELETE CASCADE,
+  court_booking_id uuid REFERENCES app.court_bookings(id) ON DELETE CASCADE,
+  lesson_id uuid REFERENCES app.coach_lessons(id) ON DELETE CASCADE,
+  roster_id uuid REFERENCES app.class_rosters(id) ON DELETE CASCADE,
+  booking_id uuid GENERATED ALWAYS AS (coalesce(court_booking_id, lesson_id, roster_id)) STORED,
   channel text NOT NULL CHECK (channel IN ('push', 'email')),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'skipped', 'failed')),
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (booking_id, channel)
+  PRIMARY KEY (booking_id, channel),
+  CHECK (num_nonnulls(court_booking_id, lesson_id, roster_id) = 1)
 );
 
 CREATE INDEX court_availability_club_time_idx ON app.court_availability (club_id, starts_at, ends_at);
@@ -423,7 +426,8 @@ SET search_path = pg_catalog
 AS $$
   INSERT INTO app.reservation_guards AS g (resource_type, resource_id)
   VALUES (kind, resource)
-  ON CONFLICT (resource_type, resource_id) DO UPDATE SET touched = NOT g.touched;
+  -- Write a row version without changing the guard's logical contents.
+  ON CONFLICT (resource_type, resource_id) DO UPDATE SET resource_id = g.resource_id;
 $$;
 
 CREATE POLICY court_bookings_internal_read ON app.court_bookings FOR SELECT TO CURRENT_USER USING (true);
@@ -560,9 +564,13 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 BEGIN
-  IF NEW.status = 'confirmed' AND (TG_OP = 'INSERT' OR OLD.status <> 'confirmed') THEN
-    INSERT INTO app.booking_confirmation_outbox (booking_id, channel)
-    VALUES (NEW.id, 'push'), (NEW.id, 'email')
+  IF NEW.status = TG_ARGV[0] AND (TG_OP = 'INSERT' OR OLD.status <> NEW.status) THEN
+    INSERT INTO app.booking_confirmation_outbox (court_booking_id, lesson_id, roster_id, channel)
+    SELECT CASE WHEN TG_TABLE_NAME = 'court_bookings' THEN NEW.id END,
+      CASE WHEN TG_TABLE_NAME = 'coach_lessons' THEN NEW.id END,
+      CASE WHEN TG_TABLE_NAME = 'class_rosters' THEN NEW.id END,
+      channel
+    FROM (VALUES ('push'), ('email')) AS channels(channel)
     ON CONFLICT (booking_id, channel) DO NOTHING;
   END IF;
   RETURN NULL;
@@ -570,7 +578,11 @@ END;
 $$;
 
 CREATE TRIGGER court_bookings_enqueue_confirmation AFTER INSERT OR UPDATE OF status
-  ON app.court_bookings FOR EACH ROW EXECUTE FUNCTION app.enqueue_booking_confirmation();
+  ON app.court_bookings FOR EACH ROW EXECUTE FUNCTION app.enqueue_booking_confirmation('confirmed');
+CREATE TRIGGER coach_lessons_enqueue_confirmation AFTER INSERT OR UPDATE OF status
+  ON app.coach_lessons FOR EACH ROW EXECUTE FUNCTION app.enqueue_booking_confirmation('confirmed');
+CREATE TRIGGER class_rosters_enqueue_confirmation AFTER INSERT OR UPDATE OF status
+  ON app.class_rosters FOR EACH ROW EXECUTE FUNCTION app.enqueue_booking_confirmation('enrolled');
 
 REVOKE ALL ON FUNCTION app.lock_booking_resource(text, uuid), app.enforce_booking_reservation(),
   app.enforce_refund_total(), app.enqueue_booking_confirmation() FROM PUBLIC;

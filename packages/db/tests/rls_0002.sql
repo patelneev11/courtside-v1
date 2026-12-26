@@ -87,7 +87,8 @@ BEGIN
     (''reservation_guards'', ''idempotency_keys'', ''payment_events'', ''booking_confirmation_outbox'')', 4);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.idempotency_keys', 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.payment_events', 1);
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.booking_confirmation_outbox', 4);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.booking_confirmation_outbox WHERE court_booking_id IS NOT NULL', 4);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.booking_confirmation_outbox WHERE roster_id IS NOT NULL', 4);
 END;
 $$;
 \echo 'PASS: all nineteen Phase 2 tables force RLS; pilot fixture counts and sensitive grants'
@@ -641,6 +642,8 @@ BEGIN
     (club_id, court_id, starts_at, ends_at, price_cents)
     VALUES (%L, %L, ''2030-06-15 09:30-05'', ''2030-06-15 10:30-05'', 100)', club, court), '23P01');
   PERFORM pg_temp.expect_error(format(hold_slot, player, 'clock_timestamp() - interval ''1 minute''', held_slot), '23514');
+  PERFORM pg_temp.expect_error(format('UPDATE app.court_holds SET expires_at = clock_timestamp()
+    WHERE availability_id = %L AND status = ''active''', held_slot), '23514');
   PERFORM pg_temp.expect_error(format(hold_slot, player, 'starts_at - interval ''1 hour''', held_slot), '23P01');
   PERFORM pg_temp.expect_error(format(hold_slot, player, 'starts_at - interval ''1 hour''', booked_slot), '23P01');
   PERFORM pg_temp.expect_error(format(book_slot, player, held_slot), '23P01');
@@ -686,6 +689,33 @@ VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000
 INSERT INTO app.coach_classes (id, coach_id, title, starts_at, ends_at, max_players, status, age_eligibility)
 VALUES ('25000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000003',
   'Invite-only adults', '2030-06-20 13:00-05', '2030-06-20 14:00-05', 5, 'published', 'adult');
+
+DO $$
+DECLARE
+  player constant uuid := '00000000-0000-4000-8000-000000000001';
+  coach constant uuid := '00000000-0000-4000-8000-000000000003';
+  class constant uuid := '25000000-0000-4000-8000-000000000004';
+  lesson uuid;
+  roster uuid;
+BEGIN
+  INSERT INTO app.coach_lessons (player_id, coach_id, starts_at, ends_at)
+  VALUES (player, coach, '2030-06-20 15:00-05', '2030-06-20 16:00-05') RETURNING id INTO lesson;
+  INSERT INTO app.class_rosters (class_id, player_id) VALUES (class, player) RETURNING id INTO roster;
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.booking_confirmation_outbox
+    WHERE booking_id IN (%L, %L)', lesson, roster), 0);
+
+  UPDATE app.coach_lessons SET status = 'confirmed' WHERE id = lesson;
+  UPDATE app.class_rosters SET status = 'enrolled', enrolled_at = now() WHERE id = roster;
+  UPDATE app.coach_lessons SET status = 'confirmed' WHERE id = lesson;
+  UPDATE app.class_rosters SET status = 'enrolled' WHERE id = roster;
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.booking_confirmation_outbox
+    WHERE booking_id = %L AND lesson_id = %L AND status = ''pending''', lesson, lesson), 2);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.booking_confirmation_outbox
+    WHERE booking_id = %L AND roster_id = %L AND status = ''pending''', roster, roster), 2);
+END;
+$$;
+\echo 'PASS: lessons and class enrollments enqueue each confirmation channel once and only after confirmation'
+
 DO $$
 BEGIN
   PERFORM pg_temp.expect_denied('INSERT INTO app.class_rosters (class_id, player_id)

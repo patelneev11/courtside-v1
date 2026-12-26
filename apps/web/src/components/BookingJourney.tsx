@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api, type Booking, type BookingInput } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { bookingRefusal, finishAttempt, isAmbiguous, isOngoing, isWriteLocked, reconcileAttempts, setWriteLock, slotLost, startAttempt, useAttempts, useBookingCooldown } from "@/lib/bookingAttempts";
+import { bookingRefusal, finishAttempt, isAgeRefusal, isAmbiguous, isOngoing, isWriteLocked, reconcileAttempts, setWriteLock, slotLost, startAttempt, useAttempts, useBookingCooldown } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Locked, money, Panel, planName, readTier, StepTitle, time, useResource } from "./Phase2";
 import { StripeCheckout } from "./StripeCheckout";
@@ -28,10 +28,11 @@ export function BookingPrice({ booking }: { booking: Booking }) {
   </dl>;
 }
 
-export function Recovery({ bookingId }: { bookingId?: string }) {
+export function Recovery({ bookingId, otherAttempt = false }: { bookingId?: string; otherAttempt?: boolean }) {
   return <>
     <StepTitle>Check your booking</StepTitle>
-    <Text>{bookingId ? "This booking is already in progress. Check its status before booking again." :
+    <Text>{bookingId ? "This booking is already in progress. Check its status before booking again." : otherAttempt ?
+      "Resolve your previous booking attempt before starting a new booking." :
       "We couldn’t confirm whether this booking was started. Retry this attempt to check the same reservation, or check My bookings."}</Text>
     <div className="cs-cta"><Link className="cs-link cs-action" href={bookingId ? `/bookings?booking=${encodeURIComponent(bookingId)}` : "/bookings"}>{bookingId ? "Check booking status" : "View my bookings"}</Link></div>
   </>;
@@ -50,7 +51,7 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
   const [hasSubmitted, setHasSubmitted] = useState(submitted);
   const requestInFlight = useRef(false);
   const [priceNotice, setPriceNotice] = useState(displayedPrice &&
-    (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.subtotalCents));
+    (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.totalCents));
 
   useEffect(() => {
     reconcileAttempts(accountId, [booking]);
@@ -150,25 +151,32 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
   </Panel>;
 }
 
-export function BookingJourney({ selection, onBack, onSlotLost }: { selection: Selection; onBack: () => void; onSlotLost?: () => void }) {
+export function BookingJourney({ selection, onBack, onSlotLost, coachesHref }: { selection: Selection; onBack: () => void; onSlotLost?: () => void; coachesHref?: string }) {
   const accountId = useAccount()?.id ?? "";
   const target = JSON.stringify(selection.input);
   const attempts = useAttempts(accountId);
   const existing = attempts?.find((item) => item.target === target);
+  const blocking = existing ?? attempts?.[0];
   const cooldown = useBookingCooldown(accountId, "booking");
   const [booking, setBooking] = useState<Booking>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [locked, setLocked] = useState(false);
   const [lost, setLost] = useState(false);
+  const [ageRefused, setAgeRefused] = useState(false);
 
   async function reserve() {
-    if (busy || locked || lost || existing?.bookingId || cooldown.active()) return;
+    if (busy || locked || lost || ageRefused || (blocking && (!existing || existing.bookingId)) || cooldown.active()) return;
     let key: string | undefined;
     setBusy(true);
     setError("");
     try {
-      const next = await api.createBooking(selection.input, () => key = startAttempt(accountId, target));
+      if (!navigator.onLine) throw new TypeError("Offline");
+      let next = await api.createBooking(selection.input, () => key = startAttempt(accountId, target));
+      if (existing) {
+        try { next = await api.booking(next.id); }
+        catch { setError("We couldn’t verify this booking. Retry the attempt or check My bookings."); return; }
+      }
       if (key) finishAttempt(accountId, key, next);
       setBooking(next);
     } catch (error) {
@@ -178,7 +186,12 @@ export function BookingJourney({ selection, onBack, onSlotLost }: { selection: S
       if (key && !(existing && code === "RATE_LIMITED")) finishAttempt(accountId, key);
       if (key && slotLost(code)) { setLost(true); onSlotLost?.(); }
       if (code === "ENTITLEMENT_REQUIRED") setLocked(true);
-      else setError(bookingRefusal(error, selection.input.kind === "class") ?? "We couldn’t start your booking. Try again.");
+      else {
+        setAgeRefused(isAgeRefusal(code) && selection.input.kind !== "court");
+        setError(!key && error instanceof TypeError
+          ? "You appear to be offline. Reconnect and try again. No booking was submitted."
+          : bookingRefusal(error, selection.input.kind) ?? "We couldn’t start your booking. Try again.");
+      }
     } finally {
       setBusy(false);
     }
@@ -199,13 +212,17 @@ export function BookingJourney({ selection, onBack, onSlotLost }: { selection: S
       </div>}
     </div> : <Panel>
       {locked ? <Locked name={selection.label} /> : <>
-        {!busy && existing ? <Recovery bookingId={existing.bookingId} /> :
+        {!busy && blocking ? <Recovery bookingId={blocking.bookingId} otherAttempt={!existing} /> :
           <Text>Review the server’s total before paying. Availability isn’t guaranteed until confirmed.</Text>}
-        {!existing?.bookingId && !lost && <div className="cs-cta"><Button loading={busy} disabled={cooldown.remaining > 0} onPress={reserve}>
+        {(!blocking || (existing && !existing.bookingId)) && !lost && !ageRefused && <div className="cs-cta"><Button loading={busy} disabled={cooldown.remaining > 0} onPress={reserve}>
           {cooldown.remaining ? `Try again in ${cooldown.remaining}s` : existing ? "Retry booking attempt" : selection.input.kind === "class" ? "Join class" : "Continue to payment"}
         </Button></div>}
       </>}
       <Feedback loading={busy ? "Checking availability…" : undefined} error={error} />
+      {ageRefused && <div className="cs-cta">{selection.input.kind === "lesson" ?
+        <Link className="cs-link cs-action" href={coachesHref ?? "/book?tab=coaches"}>Back to coaches</Link> :
+        <Button variant="secondary" onPress={onBack}>Back to classes</Button>}
+      </div>}
     </Panel>}
   </div>;
 }

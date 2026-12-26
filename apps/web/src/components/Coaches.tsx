@@ -81,7 +81,7 @@ export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilte
     {review && slot ? <BookingJourney selection={{
       ...slot, timezone, label: `Lesson with ${nameOf(coach.data)}`, place: cityOf(coach.data),
       input: { kind: "lesson", coachUserId: id, startsAt: slot.startsAt, endsAt: slot.endsAt, slotRef: slot.slotRef },
-    }} onBack={() => { setReview(false); setSlot(undefined); }} onSlotLost={availability.retry} /> : <div className="cs-stack cs-detail-layout">
+    }} onBack={() => { setReview(false); setSlot(undefined); }} onSlotLost={availability.retry} coachesHref={backHref} /> : <div className="cs-stack cs-detail-layout">
       <div className="cs-stack">
         <Panel>
           {cityOf(coach.data) && <Text>{cityOf(coach.data)}</Text>}

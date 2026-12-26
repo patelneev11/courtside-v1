@@ -3,7 +3,9 @@
 import { Badge, Button, Input, Text } from "@courtside/ui/web";
 import { useState, type FormEvent } from "react";
 import { api, type Club } from "@/lib/api";
-import { BookingJourney, type Selection } from "./BookingJourney";
+import { useAttempts } from "@/lib/bookingAttempts";
+import { useAccount } from "./AppShell";
+import { BookingJourney, Recovery, type Selection } from "./BookingJourney";
 import { collect, localDate, money, Panel, ResourceNotice, SelectField, time, useResource } from "./Phase2";
 
 function clubMidnight(date: string, timezone: string) {
@@ -23,8 +25,8 @@ function courtWindow(date: string, timezone: string) {
   return { startsAt: clubMidnight(date, timezone), endsAt: clubMidnight(next.toISOString().slice(0, 10), timezone) };
 }
 
-function IntegratedClub({ club, date, part, refresh, onChoose }: {
-  club: Club; date: string; part: string; refresh: number; onChoose: (selection: Selection) => void;
+function IntegratedClub({ club, date, part, refresh, blocking, onChoose }: {
+  club: Club; date: string; part: string; refresh: number; blocking?: string; onChoose: (selection: Selection) => void;
 }) {
   const result = useResource(
     () => collect((cursor) => api.clubAvailability(club.id, { ...courtWindow(date, club.timezone), cursor })),
@@ -42,9 +44,10 @@ function IntegratedClub({ club, date, part, refresh, onChoose }: {
       {slots.map((slot) => {
         const label = time(slot.startsAt, slot.timezone);
         const price = money(slot.priceCents, slot.currency);
-        return <Button key={slot.slotRef} variant="secondary" aria-label={`${label} · ${price}, ${slot.courtName}, ${club.name}`} onPress={() => onChoose({
+        const input = { kind: "court", clubId: club.id, slotRef: slot.slotRef } as const;
+        return <Button key={slot.slotRef} variant="secondary" disabled={!!blocking && blocking !== JSON.stringify(input)} aria-label={`${label} · ${price}, ${slot.courtName}, ${club.name}`} onPress={() => onChoose({
           ...slot, label: `${club.name} · ${slot.courtName}`, place: `${club.city}, ${club.state}`,
-          input: { kind: "court", clubId: club.id, slotRef: slot.slotRef },
+          input,
         })}>{label} · {price}</Button>;
       })}
     </div>}
@@ -52,6 +55,7 @@ function IntegratedClub({ club, date, part, refresh, onChoose }: {
 }
 
 export function Courts({ city = "", state }: { city?: string; state?: string }) {
+  const blocking = useAttempts(useAccount()?.id ?? "")?.[0];
   const today = localDate(new Date());
   const [location, setLocation] = useState({ city, state: state ?? "" });
   const [filter, setFilter] = useState(location);
@@ -82,6 +86,7 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
         </form>
       </Panel>
       <ResourceNotice resource={results} loading="Loading courts…" error="We couldn’t load courts. Try again." status={results.data && `${results.data.length} clubs found`} />
+      {blocking && <Panel><Recovery bookingId={blocking.bookingId} otherAttempt /></Panel>}
       {results.data?.length === 0 && <Panel>
         <Text>No courts match. Try another city or date.</Text>
         <div className="cs-cta"><Button variant="secondary" onPress={() => { const empty = { city: "", state: "" }; setLocation(empty); setFilter(empty); setDate(today); setPart("any"); }}>Clear filters</Button></div>
@@ -91,9 +96,12 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
         <Text>{club.city}, {club.state}</Text>
         {club.bookingMode === "external_link" ? <>
           <div><Badge>Books on club site</Badge></div>
-          {club.externalBookingUrl?.startsWith("https://") && <div className="cs-cta"><a className="cs-link cs-action" target="_blank" rel="noopener noreferrer" href={club.externalBookingUrl}>Book on {club.name} site</a></div>}
+          {club.externalBookingUrl?.startsWith("https://") && <div className="cs-cta">{blocking ?
+            <Button disabled>Book on {club.name} site</Button> :
+            <a className="cs-link cs-action" target="_blank" rel="noopener noreferrer" href={club.externalBookingUrl}>Book on {club.name} site</a>}
+          </div>}
           <Text>Courtside doesn’t take payment or confirm this booking.</Text>
-        </> : <IntegratedClub club={club} date={date} part={part} refresh={refresh} onChoose={setSelection} />}
+        </> : <IntegratedClub club={club} date={date} part={part} refresh={refresh} blocking={blocking?.target} onChoose={setSelection} />}
       </Panel>)}
     </div>
     {selection && <BookingJourney selection={selection} onBack={() => setSelection(undefined)} onSlotLost={() => setRefresh((n) => n + 1)} />}

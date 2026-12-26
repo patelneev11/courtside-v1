@@ -35,6 +35,15 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const locked = useWriteLock(lockKey);
   const [checking, setChecking] = useState(false);
 
+  const status = booking?.status;
+  useEffect(() => {
+    if (status !== "cancelled" && status !== "failed") return;
+    try {
+      sessionStorage.removeItem(attemptKey);
+      if (isWriteLocked(lockKey)) setWriteLock(lockKey, false);
+    } catch {}
+  }, [attemptKey, lockKey, status]);
+
   function clearCancellation() {
     sessionStorage.removeItem(attemptKey);
     setWriteLock(lockKey, false);
@@ -89,7 +98,7 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
       if (next.status === "cancelled" || next.status === "failed") {
         setMessage(next.status === "cancelled" ? "Booking cancelled." : "");
       } else if (next.status === "confirmed" || next.status === "pending") {
-        clearCancellation();
+        setWriteLock(lockKey, false);
         setMessage(canCancel(next, capability.data)
           ? "This booking is still active. You can try cancelling it again." : "This booking is still active.");
       }

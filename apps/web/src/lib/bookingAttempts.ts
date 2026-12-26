@@ -39,6 +39,7 @@ export function startAttempt(accountId: string, target: string) {
   const existing = current.find((item) => item.target === target);
   if (existing?.bookingId) throw new Error("This booking is already in progress");
   if (existing) return existing.key;
+  if (current.length) throw new Error("Another booking is still in progress");
   const attempt = { target, key: crypto.randomUUID(), startedAt: Date.now() };
   save(key, [...current, attempt]);
   return attempt.key;
@@ -131,6 +132,7 @@ export function useBookingCooldown(accountId: string, bucket: "booking" | "class
         try { sessionStorage.setItem(key, String(Math.max(until, Number(snapshot(key)) || 0))); }
         catch { return; }
         window.dispatchEvent(new Event(eventName));
+        return true;
       }
     },
   };
@@ -140,8 +142,13 @@ export function slotLost(code: string) {
   return code === "BOOKING_UNAVAILABLE" || code === "BOOKING_CONFLICT" || code === "CLASS_FULL";
 }
 
-export function bookingRefusal(error: unknown, isClass = false) {
+export function isAgeRefusal(code: string) {
+  return code === "AGE_INELIGIBLE" || code === "MINOR_BOOKING_RESTRICTED";
+}
+
+export function bookingRefusal(error: unknown, kind?: BookingInput["kind"]) {
   if (!(error instanceof AuthError)) return undefined;
+  const activity = kind === "class" ? "class" : kind === "lesson" ? "lesson" : "booking";
   switch (error.code) {
     case "RATE_LIMITED": {
       const value = error.retryAfter;
@@ -151,13 +158,13 @@ export function bookingRefusal(error: unknown, isClass = false) {
       return Number.isNaN(date.getTime()) ? "Too many attempts. Try again later." :
         `Too many attempts. Try again after ${date.toLocaleString()}.`;
     }
-    case "AGE_INELIGIBLE": return "We couldn’t verify your age for this booking. Contact support to check your account.";
-    case "MINOR_BOOKING_RESTRICTED": return "This booking isn’t available to minors. Choose an activity that accepts your age group.";
+    case "AGE_INELIGIBLE": return `We couldn’t verify your age for this ${activity}. Contact support to check your account.`;
+    case "MINOR_BOOKING_RESTRICTED": return `This ${activity} isn’t available to minors. Choose an activity that accepts your age group.`;
     case "ROLE_INELIGIBLE":
     case "FORBIDDEN": return "This account’s role can’t make this booking.";
     case "CLASS_FULL": return "This class is full.";
     case "BOOKING_UNAVAILABLE":
-    case "BOOKING_CONFLICT": return isClass ? "This class no longer has a spot available." : "That time is no longer available. Choose another.";
+    case "BOOKING_CONFLICT": return kind === "class" ? "This class no longer has a spot available." : "That time is no longer available. Choose another.";
   }
 }
 

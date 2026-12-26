@@ -43,7 +43,9 @@ export interface JobStore {
    * 'consent_withdrawn' without counting a call if it no longer matches.
    */
   startAttempt(jobId: string, owner: string, now: number): Promise<ClipAnalysisJob | 'consent_withdrawn' | null>;
-  /** Settle once, recording actual spend even for an overrun. False for duplicate or stale settlement. */
+  /** Settle once, recording actual spend even for an overrun. False for duplicate or stale settlement.
+   * Throws SpendOverflowError after recording the call if its job total cannot be represented safely.
+   */
   settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number): Promise<boolean>;
   /**
    * Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks.

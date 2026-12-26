@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  admissionTermsSchema,
   checkCapacity,
   checkConsent,
   checkUpload,
@@ -7,6 +8,7 @@ import {
   validateRequest,
   type AdmissionTerms,
 } from '../admission.js';
+import { SpendOverflowError } from '../ledger-math.js';
 import { CLIP_DEADLINE_MS, MAX_ATTEMPTS } from '../limits.js';
 import type { AdmissionOutcome, JobOutcome, JobStore } from '../ports.js';
 import type { AdmissionRecords } from '../records.js';
@@ -30,7 +32,10 @@ export class InMemoryJobStore implements JobStore {
     subject: (userId: string) => Record<string, unknown> | null | undefined;
   }, private readonly newJobId: () => string = randomUUID) {}
 
-  async admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
+  async admit(userId: string, input: unknown, suppliedTerms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
+    const parsed = admissionTermsSchema.safeParse(suppliedTerms);
+    if (!parsed.success) return { ok: false, reason: 'invalid_terms' };
+    const terms = parsed.data;
     const validated = validateRequest(input, terms);
     if (!validated.ok) return validated;
     const { uploadId, ...request } = validated.request;
@@ -55,8 +60,13 @@ export class InMemoryJobStore implements JobStore {
     const checked = checkUpload(upload, userId, uploadId, terms, now);
     if (!checked.ok) return checked;
 
-    const reason = checkCapacity(this.ledger.usage(this.jobs.values(), userId, now), terms);
-    if (reason) return { ok: false, reason };
+    try {
+      const reason = checkCapacity(this.ledger.usage(this.jobs.values(), userId, now), terms);
+      if (reason) return { ok: false, reason };
+    } catch (error) {
+      if (!(error instanceof SpendOverflowError)) throw error;
+      return { ok: false, reason: 'ledger_overflow' };
+    }
 
     const job: ClipAnalysisJob = {
       ...request,
@@ -104,8 +114,9 @@ export class InMemoryJobStore implements JobStore {
     if (!holdsLease(job, owner, now) || now >= job.deadlineAt || job.attempts >= MAX_ATTEMPTS) return null;
     const consent = checkConsent(this.records.subject(job.userId));
     if (!consent.ok || consent.consentVersion !== job.consentVersion) return 'consent_withdrawn' as const;
-    job.attempts += 1;
-    this.ledger.commit(job, now);
+    const attempt = job.attempts + 1;
+    this.ledger.commit(job, attempt, now);
+    job.attempts = attempt;
     return structuredClone(job);
   }
 

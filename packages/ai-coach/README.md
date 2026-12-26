@@ -37,7 +37,7 @@ Wire `createClipApi` to the authenticated server session and server-owned `terms
 
 The adapter returns `{ ok, value }` or `{ ok, code }`, not HTTP responses. In `services/api`, map `VALIDATION_ERROR` to 400, `UNAUTHENTICATED` to 401, `FORBIDDEN`, `AGE_INELIGIBLE` and `MINOR_AI_COACH_RESTRICTED` to 403, `CLIP_UPLOAD_NOT_FOUND` and `AI_COACH_JOB_NOT_FOUND` to 404, `CLIP_UPLOAD_INCOMPLETE`, `IDEMPOTENCY_CONFLICT` and `AI_COACH_FEEDBACK_UNAVAILABLE` to 409, `CLIP_INVALID` to 422, `RATE_LIMITED` (per-account monthly quota or spend) to 429 with `Retry-After`, and `CLIP_UPLOAD_UNAVAILABLE` and `AI_COACH_CAPACITY_UNAVAILABLE` (global spend) to 503. Apply the contract's session, adult eligibility, entitlement, CSRF and cache-control rules in the service.
 
-The in-memory reservation ledger reconciles model and video cost once per call, by the UTC date of the call. Unknown costs stay charged at worst case. Overruns are flagged and fail the job while retaining the incurred spend. Unused reservations are released on completion or expiry; quota and incurred spend survive job data erasure.
+The in-memory reservation ledger reconciles model and video cost once per call, by the UTC date of the call. Unknown costs stay charged at worst case. Overruns are flagged and fail the job while retaining the incurred spend. Invalid server terms or a ledger total outside the safe integer range block new admissions with `AI_COACH_CAPACITY_UNAVAILABLE`. Unused reservations are released on completion or expiry; quota and incurred spend survive job data erasure.
 
 ## Not built yet
 

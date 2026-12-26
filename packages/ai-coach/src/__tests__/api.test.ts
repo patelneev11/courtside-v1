@@ -80,6 +80,15 @@ describe('sandbox clip API', () => {
     expect(await api.admit(owner, { uploadId: grant.value.id }, 'job')).toEqual({ ok: false, code });
   });
 
+  it('fails closed on invalid server terms in both API entry points', async () => {
+    const { api, uploads } = setup(terms({ maxClipBytes: NaN }));
+    const presign = vi.spyOn(uploads, 'presign');
+    expect(await api.presign(owner, file, 'upload')).toEqual({ ok: false, code: 'CLIP_UPLOAD_UNAVAILABLE' });
+    expect(presign).not.toHaveBeenCalled();
+    expect(await api.admit(owner, { uploadId: '0bc41cb0-918c-4ef0-be4f-73fcac6e7d55' }, 'job'))
+      .toEqual({ ok: false, code: 'AI_COACH_CAPACITY_UNAVAILABLE' });
+  });
+
   it('reuses an upload grant only for the same account, key, and input before expiry', async () => {
     const { api, uploads } = setup();
     const presign = vi.spyOn(uploads, 'presign');

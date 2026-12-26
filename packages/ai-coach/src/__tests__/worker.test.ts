@@ -394,6 +394,24 @@ describe('worker', () => {
     expect(await job(context)).toMatchObject({ committedMicroUsd: 120 });
   });
 
+  it('fails a retry whose actual cost overflows the job total without dropping its ledger entry', async () => {
+    let calls = 0;
+    const context = await admitted(provider(async (input) => {
+      if (calls++ === 0) throw new ProviderError('unavailable', true);
+      return { ...(await mock.analyze(input)), usage: { ...usage, modelCostMicroUsd: Number.MAX_SAFE_INTEGER, videoCostMicroUsd: 0 } };
+    }));
+    await deliver(context);
+    await vi.advanceTimersByTimeAsync(context.deps.retryBackoffMs);
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'cost_overrun', attempts: 2 });
+    expect(context.events).toContainEqual(expect.objectContaining({
+      type: 'model_call', costMicroUsd: Number.MAX_SAFE_INTEGER, overrun: true,
+    }));
+    expect(await context.store.admit('user-2', request({ uploadId: 'upload-2' }), terms(), Date.now()))
+      .toEqual({ ok: false, reason: 'ledger_overflow' });
+  });
+
   it.each<[string, (r: ProviderResult) => void]>([
     ['100,000 strokes', (r: ProviderResult) => { r.strokes = Array(100_000).fill(r.strokes[0]); }],
     ['too many strokes within the byte limit', (r: ProviderResult) => { r.strokes = Array(MAX_HUD_STROKES + 1).fill(r.strokes[0]); }],

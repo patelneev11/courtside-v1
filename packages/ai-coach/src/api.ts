@@ -1,4 +1,4 @@
-import { checkConsent, type AdmissionTerms, type RejectionReason } from './admission.js';
+import { admissionTermsSchema, checkConsent, type AdmissionTerms, type RejectionReason } from './admission.js';
 import type { JobStore } from './ports.js';
 import type { AdmissionRecords } from './records.js';
 import { createClipJobInputSchema, idempotencyKeySchema, type ClipAnalysisJob, type JobStatus } from './schema.js';
@@ -44,6 +44,8 @@ function reject(reason: RejectionReason) {
     case 'input_too_long': return fail('CLIP_INVALID');
     case 'quota_exhausted':
     case 'user_spend_cap': return fail('RATE_LIMITED');
+    case 'invalid_terms':
+    case 'ledger_overflow':
     case 'global_daily_cap':
     case 'global_monthly_cap': return fail('AI_COACH_CAPACITY_UNAVAILABLE');
   }
@@ -79,7 +81,9 @@ export function createClipApi(deps: {
       const consent = checkConsent(await deps.subjects.subject(session.userId));
       if (!consent.ok) return reject(consent.reason);
       const key = JSON.stringify([session.userId, idempotencyKey]);
-      const { limits } = await deps.termsFor(session.userId);
+      const terms = admissionTermsSchema.safeParse(await deps.termsFor(session.userId));
+      if (!terms.success) return fail('CLIP_UPLOAD_UNAVAILABLE');
+      const { limits } = terms.data;
       if (expiredKeys.has(key)) return fail('IDEMPOTENCY_CONFLICT');
       const existing = grants.get(key);
       if (existing) {
@@ -121,9 +125,10 @@ export function createClipApi(deps: {
       const parsed = createClipJobInputSchema.safeParse(input);
       const key = idempotencyKeySchema.safeParse(idempotencyKey);
       if (!parsed.success || !key.success) return fail('VALIDATION_ERROR');
-      const terms = await deps.termsFor(session.userId);
+      const terms = admissionTermsSchema.safeParse(await deps.termsFor(session.userId));
+      if (!terms.success) return reject('invalid_terms');
       const outcome = await deps.store.admit(
-        session.userId, { ...parsed.data, idempotencyKey: key.data, statedInjuries: [] }, terms, Date.now(),
+        session.userId, { ...parsed.data, idempotencyKey: key.data, statedInjuries: [] }, terms.data, Date.now(),
       );
       if (!outcome.ok) return reject(outcome.reason);
       const jobId = outcome.job.id;

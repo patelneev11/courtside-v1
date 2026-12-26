@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { SpendOverflowError } from './ledger-math.js';
 import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, MAX_PROVIDER_RESULT_BYTES } from './limits.js';
 import {
   ProviderError,
@@ -138,7 +139,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
       error.retryable &&
       job.attempts < MAX_ATTEMPTS &&
       job.deadlineAt - Date.now() > deps.retryBackoffMs &&
-      job.committedMicroUsd + job.worstCaseCallMicroUsd <= job.reservedMicroUsd;
+      job.worstCaseCallMicroUsd <= job.reservedMicroUsd - job.committedMicroUsd;
     if (canRetry) {
       const now = Date.now();
       if (!(await store.release(job.id, owner, now + deps.retryBackoffMs, now))) return;
@@ -153,8 +154,14 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   if (usage.success) {
     const costMicroUsd = usage.data.modelCostMicroUsd + usage.data.videoCostMicroUsd;
     overrun = costMicroUsd > job.worstCaseCallMicroUsd ||
-      job.committedMicroUsd - job.worstCaseCallMicroUsd + costMicroUsd > job.reservedMicroUsd;
-    settled = await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
+      costMicroUsd > job.reservedMicroUsd - (job.committedMicroUsd - job.worstCaseCallMicroUsd);
+    try {
+      settled = await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
+    } catch (error) {
+      if (!(error instanceof SpendOverflowError)) throw error;
+      overrun = true;
+      settled = true;
+    }
     deps.onEvent({ ...call, ...usage.data, estimated: false, costMicroUsd, ...(overrun && { overrun: true }) });
   } else {
     deps.onEvent({ ...call, estimated: true, costMicroUsd: job.worstCaseCallMicroUsd });

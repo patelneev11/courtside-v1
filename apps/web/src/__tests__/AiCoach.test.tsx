@@ -155,6 +155,46 @@ it("finishes an incomplete transfer with the same grant and admission key before
   expect(admit.mock.calls[1]).toEqual(admit.mock.calls[0]);
 });
 
+it("retains a resumed admission key when the upload is incomplete and no local file is available", async () => {
+  const pending = { uploadId: "upload", jobKey: "saved-admission-key" };
+  sessionStorage.setItem("courtside:ai-coach:adult", JSON.stringify({ uploadId: pending.uploadId, pending }));
+  const admit = vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  click("Start analysis");
+  await screen.findByText("The upload isn't complete.");
+  expect(JSON.parse(sessionStorage.getItem("courtside:ai-coach:adult") ?? "{}").pending).toEqual(pending);
+  click("Try again");
+  await screen.findByText("Analyzing your clip");
+  expect(admit.mock.calls).toEqual([
+    [{ uploadId: pending.uploadId }, pending.jobKey],
+    [{ uploadId: pending.uploadId }, pending.jobKey],
+  ]);
+  expect(uploadAiCoachClip).not.toHaveBeenCalled();
+});
+
+it("uses a new upload and admission key if an incomplete upload expires before retry", async () => {
+  const expiresAt = Date.now() + 60_000;
+  const replacement = { ...grant, id: "replacement" };
+  const presign = vi.mocked(api.createAiCoachClipUpload)
+    .mockResolvedValueOnce({ ...grant, expiresAt: new Date(expiresAt).toISOString() })
+    .mockResolvedValueOnce(replacement);
+  const admit = vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("The upload isn't complete.");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAt + 1);
+  click("Try again");
+  clock.mockRestore();
+  await screen.findByText("Analyzing your clip");
+  expect(presign).toHaveBeenCalledTimes(2);
+  expect(presign.mock.calls[1][1]).not.toBe(presign.mock.calls[0][1]);
+  expect(admit).toHaveBeenCalledTimes(2);
+  expect(admit.mock.calls[1][0]).toEqual({ uploadId: replacement.id });
+  expect(admit.mock.calls[1][1]).not.toBe(admit.mock.calls[0][1]);
+});
+
 it.each([
   ["CLIP_UPLOAD_CONSUMED", "This upload was already used."],
   ["CLIP_UPLOAD_NOT_FOUND", "This clip is unavailable."],
@@ -401,6 +441,23 @@ it("refreshes expired playback without losing text, but clears results if consen
   await screen.findByText("Feedback is no longer available without consent for this clip.");
   expect(screen.queryByText("Rotate earlier.")).toBeNull();
   expect(screen.queryByRole("list", { name: "Movement callouts" })).toBeNull();
+});
+
+it("reloads failed playback after refreshing an unchanged grant", async () => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  const feedback = vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue(result);
+  render(<AiCoach policy={policy} />);
+  await screen.findByRole("button", { name: "View feedback" });
+  click("View feedback");
+  const before = await screen.findByLabelText("Analyzed clip");
+  fireEvent.error(before);
+  click("Refresh playback");
+  const after = await screen.findByLabelText("Analyzed clip");
+  expect(after).not.toBe(before);
+  expect(after.getAttribute("src")).toBe(result.playbackUrl);
+  expect(screen.queryByText("We couldn't play your clip.")).toBeNull();
+  expect(feedback).toHaveBeenCalledTimes(2);
 });
 
 it("deletes the job separately from its source clip, and retries deletion failures", async () => {

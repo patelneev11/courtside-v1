@@ -129,6 +129,7 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
   const [denial, setDenial] = useState<AuthError>();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
+  const [playbackRevision, setPlaybackRevision] = useState(0);
   const result = denial ? undefined : fresh ?? resource.data;
   const error = denial ?? resource.error;
   const code = error instanceof AuthError ? error.code : undefined;
@@ -143,6 +144,7 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
     setRefreshFailed(false);
     try {
       setFresh(await api.getAiCoachClipFeedback(jobId));
+      setPlaybackRevision((revision) => revision + 1);
     } catch (failure) {
       if (failure instanceof AuthError && [401, 403, 404, 409].includes(failure.status ?? 0)) {
         setFresh(undefined);
@@ -159,7 +161,7 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
         <Text>Coaching guidance</Text>
         <ul className="cs-clip-takeaways">{result.summary.split(/\n+/).map((item) => item.trim()).filter(Boolean).map((item, index) => <li key={index}>{item}</li>)}</ul>
       </Panel>
-      <ClipMovement key={`${result.playbackUrl}-${result.playbackExpiresAt}`} result={result}
+      <ClipMovement key={playbackRevision} result={result}
         refreshPlayback={refreshPlayback} refreshing={refreshing} refreshFailed={refreshFailed} />
       <Panel>
         <Text variant="subheading">Drill recommendations</Text>

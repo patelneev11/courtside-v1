@@ -202,6 +202,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
         if (submission.upload && Date.parse(submission.upload.expiresAt) <= Date.now()) {
           submission.upload = undefined;
           submission.uploadKey = crypto.randomUUID();
+          submission.jobKey = crypto.randomUUID();
           setPendingUploadId(undefined);
         }
         submission.upload ??= await api.createAiCoachClipUpload({ contentType: selection.file.type, sizeBytes: selection.file.size }, submission.uploadKey);
@@ -230,7 +231,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
           remember({ uploadId: pending?.uploadId });
           setPendingUploadId(undefined);
         } else if (next.code === "CLIP_UPLOAD_INCOMPLETE") {
-          remember({ uploadId: pending?.uploadId });
+          if (selection) remember({ uploadId: pending?.uploadId });
         } else if (next.code === "CLIP_UPLOAD_CONSUMED" || next.code === "CLIP_UPLOAD_NOT_FOUND") {
           remember(next.code === "CLIP_UPLOAD_CONSUMED" ? { uploadId: pending?.uploadId } : {});
           attempt.current = null;

@@ -2,22 +2,23 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
-const tabs = ["Book", "Profile"] as const;
+type Extra = { name: string; render: (active: boolean, go: (tab: string) => void) => ReactNode };
 
-export function AppShell({ header, book, profile, justSetUp }: {
-  header: ReactNode; book: (seePlans: () => void) => ReactNode; profile: ReactNode; justSetUp?: boolean;
+export function AppShell({ header, book, profile, justSetUp, extra = [] }: {
+  header: ReactNode; book: (seePlans: () => void) => ReactNode; profile: ReactNode; justSetUp?: boolean; extra?: Extra[];
 }) {
   const theme = useTheme();
-  const [tab, setTab] = useState<(typeof tabs)[number]>("Book");
-  const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
+  const tabs = ["Book", ...extra.map((item) => item.name), "Profile"];
+  const [tab, setTab] = useState("Book");
+  const [opened, setOpened] = useState<string[]>([]);
   const scroll = useRef<ScrollView>(null);
   const tabRefs = useRef<(View | null)[]>([]);
 
-  function selectTab(name: (typeof tabs)[number]) {
+  function selectTab(name: string) {
     if (name === tab) return;
     scroll.current?.scrollTo({ y: 0, animated: false });
     setTab(name);
-    if (name === "Profile") setHasOpenedProfile(true);
+    setOpened((current) => current.includes(name) ? current : [...current, name]);
   }
 
   function navigateTabs(event: KeyboardEvent, index: number) {
@@ -37,7 +38,10 @@ export function AppShell({ header, book, profile, justSetUp }: {
           <View style={{ gap: spacing.xl, width: "100%", maxWidth: 480, alignSelf: "center" }}>
             {header}
             {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
-            {hasOpenedProfile && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}
+            {opened.includes("Profile") && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}
+            {extra.map((item) => opened.includes(item.name) && (
+              <View key={item.name} style={{ display: tab === item.name ? "flex" : "none" }}>{item.render(tab === item.name, selectTab)}</View>
+            ))}
             <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
           </View>
         </ScreenContainer>

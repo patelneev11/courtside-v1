@@ -8,9 +8,12 @@ import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
+import { AiCoachScreen } from "./src/screens/AiCoachScreen";
 import { AppShell } from "./src/screens/AppShell";
 import { BookScreen } from "./src/screens/BookScreen";
 import { ChooseRoleScreen } from "./src/screens/ChooseRoleScreen";
+import { CoachClassesScreen } from "./src/screens/CoachClassesScreen";
+import { EarningsScreen } from "./src/screens/EarningsScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
 import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
 import { SignInScreen } from "./src/screens/SignInScreen";
@@ -128,6 +131,23 @@ export default function App() {
           <StatusBar style={mode === "dark" ? "light" : "dark"} />
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
             <AppShell header={header} justSetUp={justSetUp}
+              extra={[
+                ...(session.session.account.roles.includes("player") ? [{
+                  name: "AI Coach",
+                  render: (active: boolean, go: (tab: string) => void) => <AiCoachScreen token={session.accessToken}
+                    userId={session.session.account.id} isMinor={session.session.account.isMinor} active={active}
+                    onSeePlans={() => go("Profile")} />,
+                }] : []),
+                ...(session.session.account.roles.includes("coach") ? [{
+                  name: "Schedule",
+                  render: (_active: boolean, go: (tab: string) => void) => <CoachClassesScreen token={session.accessToken}
+                    isMinor={session.session.account.isMinor} onSetUpPayouts={() => go("Earnings")} />,
+                }, {
+                  name: "Earnings",
+                  render: (active: boolean) => <EarningsScreen token={session.accessToken}
+                    isMinor={session.session.account.isMinor} active={active} />,
+                }] : []),
+              ]}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
               profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}

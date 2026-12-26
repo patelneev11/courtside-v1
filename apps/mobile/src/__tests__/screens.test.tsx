@@ -455,19 +455,28 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
-  it("starts on Book for a completed profile and navigates the two shipped tabs", async () => {
+  it("offers coaches their classes and earnings tabs, not AI Coach", async () => {
+    restoreAccount({ roles: ["coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(coachProfile));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
+      .toEqual(["Book", "Schedule", "Earnings", "Profile"]);
+  });
+
+  it("starts on Book for a completed profile and navigates the player tabs", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Profile"]);
+      .toEqual(["Book", "AI Coach", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    for (const name of ["Play", "Feed", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
+    for (const name of ["Play", "Feed", "Earnings"]) expect(screen.queryByRole("tab", { name })).toBeNull();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
     fireEvent.keyDown(tab("Book"), { key: "End" });
     expect(tab("Profile").getAttribute("aria-selected")).toBe("true");

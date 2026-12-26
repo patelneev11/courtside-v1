@@ -15,7 +15,7 @@ export const clipAnalysisRequestSchema = z.strictObject({
   idempotencyKey: id,
   clip: clipSchema,
   /** Untrusted user text. */
-  statedInjuries: z.array(z.string().min(1).max(500)),
+  statedInjuries: z.array(z.string().min(1).max(500)).max(10),
 });
 
 const count = z.number().int().nonnegative();
@@ -49,9 +49,9 @@ export const strokeSchema = z.strictObject({
 
 export const clipAnalysisResultSchema = z.strictObject({
   strokes: z.array(strokeSchema).min(1),
-  feedback: z.array(z.string().min(1)).min(1),
+  feedback: z.array(z.string().min(1).max(300)).min(1).max(10),
   safety: z.strictObject({
-    acknowledgedInjuries: z.array(z.string()),
+    acknowledgedInjuries: z.array(z.string().max(500)).max(10),
     professionalReferral: z.boolean(),
   }),
 });

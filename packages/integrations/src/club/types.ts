@@ -28,13 +28,14 @@ export interface ClubDeepLink {
 export type ClubAvailability = { status: "available"; slots: readonly ClubSlot[] } | ClubDeepLink;
 
 export type ClubHeld = { status: "held"; holdRef: string };
+export type ClubHoldReleased = { status: "released"; holdRef: string };
 export type ClubBooked = { status: "booked"; bookingRef: string };
 export type ClubCancelled = { status: "cancelled"; bookingRef: string };
 export type ClubWriteFailure = { status: "unsupported" } | { status: "unavailable" };
 export type ClubAmbiguous = { status: "ambiguous"; reconciliationRequired: true };
 export type ClubWriteOutcome<T> = T | ClubWriteFailure | ClubAmbiguous;
 export type ClubReconciliationRef = { requestId: string } | { bookingRef: string };
-export type ClubReconciliationResult = ClubWriteOutcome<ClubHeld | ClubBooked | ClubCancelled>
+export type ClubReconciliationResult = ClubWriteOutcome<ClubHeld | ClubHoldReleased | ClubBooked | ClubCancelled>
   | { status: "not_found" };
 
 export interface ClubAdapter {
@@ -43,6 +44,7 @@ export interface ClubAdapter {
   readonly capabilities: ClubCapabilities;
   getAvailability(window: ClubAvailabilityWindow): Promise<ClubAvailability>;
   hold(slotRef: string, requestId: string): Promise<ClubWriteOutcome<ClubHeld>>;
+  releaseHold(holdRef: string, requestId?: string): Promise<ClubWriteOutcome<ClubHoldReleased>>;
   book(slotOrHoldRef: string, requestId: string): Promise<ClubWriteOutcome<ClubBooked>>;
   cancel(bookingRef: string, requestId: string): Promise<ClubWriteOutcome<ClubCancelled>>;
   reconcileOperation(ref: ClubReconciliationRef): Promise<ClubReconciliationResult>;

@@ -22,6 +22,8 @@ resource "aws_lb" "app" {
   subnets                    = [for subnet in aws_subnet.public : subnet.id]
   security_groups            = [aws_security_group.alb.id]
   drop_invalid_header_fields = true
+
+  depends_on = [aws_internet_gateway.main]
 }
 
 resource "aws_lb_target_group" "http" {

@@ -31,8 +31,13 @@ resource "aws_subnet" "private" {
   cidr_block        = cidrsubnet(var.vpc_cidr, 4, each.value + 2)
 }
 
-resource "aws_internet_gateway" "app" {
+resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.app.id
+}
+
+moved {
+  from = aws_internet_gateway.app
+  to   = aws_internet_gateway.main
 }
 
 resource "aws_route_table" "public" {
@@ -42,7 +47,7 @@ resource "aws_route_table" "public" {
 resource "aws_route" "internet" {
   route_table_id         = aws_route_table.public.id
   destination_cidr_block = "0.0.0.0/0"
-  gateway_id             = aws_internet_gateway.app.id
+  gateway_id             = aws_internet_gateway.main.id
 }
 
 resource "aws_route_table_association" "public" {

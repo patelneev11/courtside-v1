@@ -100,13 +100,14 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const consentKey = useRef<string>(undefined);
   const actionKeys = useRef<Record<string, string>>({});
   const history = useRef<OwnedClip[]>([]);
+  const names = useRef<Record<string, string>>({});
   const latestRecord = useRef<ClipRecord>({});
   const foreground = useForeground();
   const submitWaiting = useCooldown(record?.retryAt);
   const pollWaiting = useCooldown(pollError?.retryAt);
 
   const remember = useCallback((next: ClipRecord) => {
-    const updated = { ...next, history: history.current };
+    const updated = { ...next, history: history.current, names: names.current };
     latestRecord.current = updated;
     setRecord(updated);
     return writeClipRecord(userId, updated);
@@ -117,6 +118,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     void readClipRecord(userId).then((stored) => {
       if (!mounted) return;
       history.current = stored.history ?? [];
+      names.current = stored.names ?? {};
       latestRecord.current = stored;
       setRecord(stored);
     });
@@ -156,6 +158,11 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const blocked = isMinor || !!restricted;
   const currentJob = job && job.id === jobId ? job : undefined;
   const missingJob = pollError?.code === "AI_COACH_JOB_NOT_FOUND";
+
+  function clipLabel(uploadId: string) {
+    const name = record?.names?.[uploadId];
+    return `${name ? `${name}, ` : ""}ID ${uploadId.slice(-6)}`;
+  }
 
   function archiveClip() {
     const { uploadId, jobId } = latestRecord.current;
@@ -290,6 +297,8 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       }
       setWork("preparing");
       current.upload ??= await createClipUpload(token, { contentType: clip.type, sizeBytes: clip.size }, current.uploadKey);
+      // Kept short because the record shares SecureStore's small value size.
+      names.current = { ...names.current, [current.upload.id]: clip.name.slice(0, 40) };
       if (canceled()) {
         if (latestRecord.current.uploadId !== current.upload.id
           && !history.current.some((item) => item.uploadId === current.upload!.id)) {
@@ -371,6 +380,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
         setPollRevision((value) => value + 1);
       } else if (kind === "deleteClip") {
         await deleteClip(token, actionTarget!.uploadId, key);
+        delete names.current[actionTarget!.uploadId];
         if (actionTarget!.uploadId === record?.uploadId) {
           attempt.current = undefined;
           setClip(undefined);
@@ -528,21 +538,23 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
             </View>
             <Text>Withdrawing consent doesn't delete your media. Delete a clip separately.</Text>
             <Button variant="secondary" onPress={() => openAction("withdraw")}>Withdraw consent</Button>
+            {record.uploadId && <Text variant="label">Latest clip: {clipLabel(record.uploadId)}</Text>}
             {record.uploadId && <Button variant="secondary" disabled={!!work}
               onPress={() => openAction("deleteClip", { uploadId: record.uploadId!, jobId })}>Delete clip</Button>}
             {record.uploadId && jobId && !missingJob && <Button variant="secondary"
               onPress={() => openAction("deleteJob", { uploadId: record.uploadId!, jobId })}>Delete analysis</Button>}
             {record.history?.map((item, index) => <View key={item.uploadId} style={{ gap: spacing.sm }}>
-              <Text variant="label">Earlier clip {index + 1}</Text>
-              <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete clip (earlier clip ${index + 1})`}
+              <Text variant="label">Earlier clip {index + 1}: {clipLabel(item.uploadId)}</Text>
+              <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete clip (earlier clip ${index + 1}, ${clipLabel(item.uploadId)})`}
                 onPress={() => openAction("deleteClip", item)}>Delete clip</Button>
-              {item.jobId && <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete analysis (earlier clip ${index + 1})`}
+              {item.jobId && <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete analysis (earlier clip ${index + 1}, ${clipLabel(item.uploadId)})`}
                 onPress={() => openAction("deleteJob", item)}>Delete analysis</Button>}
             </View>)}
           </View>
         </Card>
       )}
-      <Confirm open={!!action} title={actions[action ?? "withdraw"].title} body={actions[action ?? "withdraw"].body}
+      <Confirm open={!!action} title={actions[action ?? "withdraw"].title} body={actions[action ?? "withdraw"].body
+        + (action && action !== "withdraw" && actionTarget ? ` Clip: ${clipLabel(actionTarget.uploadId)}.` : "")}
         confirm={actions[action ?? "withdraw"].confirm} busyLabel={actions[action ?? "withdraw"].busy} busy={actionBusy}
         error={actionError} returnFocusRef={privacyHeading} onConfirm={() => { void runAction(); }} onClose={() => setAction(undefined)} />
     </View>

@@ -3,7 +3,7 @@ import * as SecureStore from "expo-secure-store";
 
 /** IDs and submission keys needed to recover an upload or job. Never URLs. */
 export type OwnedClip = { uploadId: string; jobId?: string };
-export type ClipRecord = { uploadId?: string; jobKey?: string; jobId?: string; retryAt?: number; refusal?: string; history?: OwnedClip[] };
+export type ClipRecord = { uploadId?: string; jobKey?: string; jobId?: string; retryAt?: number; refusal?: string; history?: OwnedClip[]; names?: Record<string, string> };
 
 const storeKey = (userId: string) => `courtside.clip.${userId.replace(/[^\w.-]/g, "_")}`;
 

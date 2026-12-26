@@ -448,8 +448,8 @@ describe("AI Coach job status", () => {
     await choose();
     expect(sessionStorage.getItem("courtside.clip.user-1")).toContain("job-1");
     expect(screen.queryByRole("button", { name: "View feedback" })).toBeNull();
-    expect(button("Delete analysis (earlier clip 1)")).toBeTruthy();
-    expect(button("Delete clip (earlier clip 1)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Delete analysis \(earlier clip 1,/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Delete clip \(earlier clip 1,/ })).toBeTruthy();
   });
 
   it("keeps earlier clips and analyses deletable after opening another analysis and remounting", async () => {
@@ -471,11 +471,11 @@ describe("AI Coach job status", () => {
     current.unmount();
     view();
     await screen.findByText("Analysis ready");
-    click("Delete analysis (earlier clip 1)");
+    fireEvent.click(screen.getByRole("button", { name: /^Delete analysis \(earlier clip 1,/ }));
     fireEvent.click(screen.getAllByRole("button", { name: "Delete analysis" }).at(-1)!);
     await screen.findByText("Analysis deleted.");
     expect(calls("DELETE", "/ai-coach/jobs/job-1")).toHaveLength(1);
-    click("Delete clip (earlier clip 1)");
+    fireEvent.click(screen.getByRole("button", { name: /^Delete clip \(earlier clip 1,/ }));
     fireEvent.click(screen.getAllByRole("button", { name: "Delete clip" }).at(-1)!);
     await screen.findByText("Clip deleted.");
     expect(calls("DELETE", "/ai-coach/clips/upload-1")).toHaveLength(1);
@@ -505,6 +505,27 @@ describe("AI Coach job status", () => {
     await screen.findByText("Clip deleted.");
     const [first, second] = keys("DELETE", "/ai-coach/clips/upload-1");
     expect(second).toBe(first);
+  });
+});
+
+describe("deletion history", () => {
+  it("names the clip on each entry and in the confirmation", async () => {
+    sessionStorage.setItem("courtside.clip.user-1", JSON.stringify({
+      uploadId: "upload-new111", history: [{ uploadId: "upload-old222" }, { uploadId: "upload-old333" }],
+      names: { "upload-old222": "serve.mp4" },
+    }));
+    view();
+    await screen.findByText("Latest clip: ID new111");
+    expect(screen.getByText("Earlier clip 1: serve.mp4, ID old222")).toBeTruthy();
+    expect(screen.getByText("Earlier clip 2: ID old333")).toBeTruthy();
+    click("Delete clip (earlier clip 1, serve.mp4, ID old222)");
+    expect(screen.getByText(/Clip: serve\.mp4, ID old222\./)).toBeTruthy();
+  });
+
+  it("records the chosen file's name with the upload", async () => {
+    view();
+    await startUpload();
+    expect(screen.getByText("Latest clip: serve.mp4, ID load-1")).toBeTruthy();
   });
 });
 

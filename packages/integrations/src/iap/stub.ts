@@ -28,10 +28,14 @@ function isNonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function effectiveStatus({ status, expiresAt }: NativeSubscription): NativeSubscription["status"] {
+  return (status === "active" || status === "grace_period") && Date.parse(expiresAt) <= Date.now() ? "expired" : status;
+}
+
 function snapshot<T extends NativeSubscription>(subscription: T): T {
   const result = structuredClone(subscription);
-  if ((result.status === "active" || result.status === "grace_period") && Date.parse(result.expiresAt) <= Date.now()) {
-    result.status = "expired";
+  result.status = effectiveStatus(subscription);
+  if (result.status !== subscription.status) {
     result.autoRenewing = false;
   }
   return result;
@@ -140,6 +144,13 @@ function createFixtureStore<T extends NativeSubscription>(
     const subscription = purchases.get(key) ?? fail("purchase_not_found", "No sandbox purchase was found.");
     if (seenEvents.has(eventId)) fail("notification_replayed", "The sandbox event was already processed.");
     if (version <= (versions.get(key) ?? 0)) fail("notification_out_of_order", "A newer sandbox event was already processed.");
+    const currentStatus = effectiveStatus(subscription);
+    if (currentStatus === "refunded" || currentStatus === "revoked") {
+      fail("invalid_subscription_state", "A refunded or revoked sandbox purchase cannot change state.");
+    }
+    if (eventType === "canceled" && currentStatus !== "active" && currentStatus !== "grace_period") {
+      fail("invalid_subscription_state", "Only active or grace-period sandbox purchases can stop auto-renewing.");
+    }
     if (eventType === "renewed") {
       const { expiresAt } = event;
       const expiry = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
@@ -149,7 +160,7 @@ function createFixtureStore<T extends NativeSubscription>(
       }
       subscription.expiresAt = expiresAt;
     }
-    subscription.status = statuses[eventType];
+    if (eventType !== "canceled") subscription.status = statuses[eventType];
     subscription.autoRenewing = eventType === "renewed";
     seenEvents.add(eventId);
     versions.set(key, version);

@@ -145,9 +145,55 @@ describe("sandbox native tiers", () => {
       : { type: "canceled", status: "active" };
     for (const [index, change] of [providerOnlyEvent, { type: "refunded", status: "refunded" },
       { type: "expired", status: "expired" }].entries()) {
-      await expect(parse({ ...event, ...change, eventId: change.type, version: index + 3 }))
-        .resolves.toMatchObject({ type: change.type, subscription: { ...subscription, status: change.status, autoRenewing: false } });
+      const next = { ...event, ...change, eventId: change.type, version: index + 3 };
+      const result = provider === "apple" ? apple().verifyAndParseServerNotification(applePush(next))
+        : google().verifyAndParseRtdnNotification(googlePush(next));
+      const original = provider === "apple" ? appleSubscription : googleSubscription;
+      await expect(result)
+        .resolves.toMatchObject({ type: change.type, subscription: { ...original, status: change.status, autoRenewing: false } });
     }
+  });
+
+  it.each(["active", "grace_period"] as const)("keeps a canceled %s Google purchase in its current state", async (status) => {
+    const subscription = { ...googleSubscription, status };
+    const adapter = createGooglePlayBillingTestStub({ ...options, purchases: [subscription] });
+    const event = { eventId: "cancel", type: "canceled", status: "active", signedAt: Date.now(), version: 1 };
+    await expect(adapter.verifyAndParseRtdnNotification(googlePush(event)))
+      .resolves.toMatchObject({ subscription: { ...subscription, autoRenewing: false } });
+    await expect(adapter.restorePurchases(accountId)).resolves.toEqual([{ ...subscription, autoRenewing: false }]);
+  });
+
+  it.each([
+    ["refunded", googleSubscription.expiresAt],
+    ["revoked", googleSubscription.expiresAt],
+    ["expired", googleSubscription.expiresAt],
+    ["active", "2000-01-01T00:00:00Z"],
+  ] as const)("rejects Google cancellation from %s with expiration %s", async (status, expiresAt) => {
+    const subscription = { ...googleSubscription, status, expiresAt, autoRenewing: false };
+    const adapter = createGooglePlayBillingTestStub({ ...options, purchases: [subscription] });
+    const event = { eventId: "cancel", type: "canceled", status: "active", signedAt: Date.now(), version: 1 };
+    await expect(adapter.verifyAndParseRtdnNotification(googlePush(event)))
+      .rejects.toMatchObject({ code: "invalid_subscription_state" });
+    await expect(adapter.restorePurchases(accountId)).resolves.toEqual([
+      { ...subscription, status: status === "active" ? "expired" : status },
+    ]);
+  });
+
+  it.each(["refunded", "revoked"] as const)("rejects later notifications for a %s purchase across both stores", async (status) => {
+    const signedAt = Date.now();
+    const appleAdapter = createAppleIapTestStub({ ...options, purchases: [{ ...appleSubscription, status, autoRenewing: false }] });
+    const googleAdapter = createGooglePlayBillingTestStub({ ...options, purchases: [{ ...googleSubscription, status, autoRenewing: false }] });
+    const renewal = { eventId: "renew", type: "renewed", status: "active", signedAt, version: 1,
+      expiresAt: "2030-02-01T00:00:00Z" };
+    const expiration = { eventId: "expire", type: "expired", status: "expired", signedAt, version: 2 };
+    for (const event of [renewal, expiration]) {
+      await expect(appleAdapter.verifyAndParseServerNotification(applePush(event)))
+        .rejects.toMatchObject({ code: "invalid_subscription_state" });
+      await expect(googleAdapter.verifyAndParseRtdnNotification(googlePush(event)))
+        .rejects.toMatchObject({ code: "invalid_subscription_state" });
+    }
+    await expect(appleAdapter.restorePurchases(accountId)).resolves.toMatchObject([{ status, autoRenewing: false }]);
+    await expect(googleAdapter.restorePurchases(accountId)).resolves.toMatchObject([{ status, autoRenewing: false }]);
   });
 
   it.each(["apple", "google"] as const)("renews a lapsed %s purchase only with a future expiration", async (provider) => {
@@ -161,7 +207,7 @@ describe("sandbox native tiers", () => {
       : googleAdapter.verifyAndParseRtdnNotification(googlePush(value));
 
     await expect(adapter.restorePurchases(accountId)).resolves.toMatchObject([expired]);
-    for (const expiresAt of [undefined, "not a date", expired.expiresAt]) {
+    for (const expiresAt of [undefined, "not a date", expired.expiresAt, new Date(event.signedAt).toISOString()]) {
       await expect(parse({ ...event, expiresAt })).rejects.toMatchObject({ code: "invalid_notification" });
     }
     const renewed = { status: "active", autoRenewing: true, expiresAt: common.expiresAt };

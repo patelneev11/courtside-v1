@@ -9,5 +9,6 @@
 | [0005](0005-club-adapter.md) | Capability-aware club adapters with deep-link fallback | Proposed — founder gate |
 | [0006](0006-ai-coach-jobs.md) | Bounded asynchronous AI Coach jobs | Proposed — founder gate |
 | [0007](0007-courtside-rating.md) | Courtside Elo for competition, separate from UTR and NTRP | Proposed — founder gate |
+| [0008](0008-cloud-infra-and-edge.md) | AWS Terraform, ECS Fargate, ALB, CloudFront and WAFv2 | Accepted |
 
 See [Architecture](../architecture.md) for repository boundaries and build order.

@@ -1,0 +1,22 @@
+{
+  "projects": [
+    {"slug": "courtside-web", "platform": "javascript-nextjs", "idEnv": "SENTRY_PROJECT_ID_WEB"},
+    {"slug": "courtside-api", "platform": "node", "idEnv": "SENTRY_PROJECT_ID_API"},
+    {"slug": "courtside-mobile", "platform": "react-native", "idEnv": "SENTRY_PROJECT_ID_MOBILE"}
+  ],
+  "environments": ["staging", "production"],
+  "alerts": [
+    {"environment": "staging", "metric": "error_count", "threshold": 10, "windowMinutes": 5, "severity": "P2"},
+    {"environment": "production", "metric": "error_count", "threshold": 10, "windowMinutes": 5, "severity": "P1"},
+    {"environment": "production", "metric": "error_count", "threshold": 50, "windowMinutes": 5, "severity": "P0"}
+  ],
+  "relay": {
+    "from": "Sentry",
+    "to": "CEO",
+    "phase": "Phase 1 — Foundation",
+    "dedupeBy": ["environment", "project", "issueId"],
+    "path": "/webhooks/sentry",
+    "destinationUrlEnv": "SENTRY_CEO_WEBHOOK_URL",
+    "destinationTokenEnv": "SENTRY_CEO_WEBHOOK_TOKEN"
+  }
+}

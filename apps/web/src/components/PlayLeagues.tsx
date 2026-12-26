@@ -84,10 +84,11 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
   const lookup = useResource(() => api.leagueEnrollment(league.id, storedId!), storedId ?? null);
   const divisions = useResource(() => collect((cursor) => api.leagueDivisions(league.id, { cursor })), league.id);
   const entry = lookup.data ?? created;
+  const canJoin = entry ? entry.status === "failed" && entry.retryable : !storedId;
   const divisionId = selectedDivisionId ?? (entry?.status === "confirmed" ? entry.divisionId : null);
 
   async function join() {
-    if (entry || storedId || locked || refused || account?.isMinor || write.busy) return;
+    if (!canJoin || locked || refused || account?.isMinor || write.busy) return;
     setError("");
     let submitted = false;
     try {
@@ -99,6 +100,7 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
       }));
       if (!next) return;
       setCreated(next);
+      setStoredId(undefined);
       try {
         sessionStorage.setItem(enrollmentKey, next.id);
         sessionStorage.removeItem(attemptKey);
@@ -126,14 +128,14 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
       <Text>Entry fee: {league.feeCents ? money(league.feeCents, league.currency) : "Free"}</Text>
       <Text>Your Courtside rating helps place you in a division.</Text>
       {account?.isMinor && <Text>This account isn’t eligible to join this league.</Text>}
-      {!account?.isMinor && !entry && !storedId && !locked && !refused && <div className="cs-cta">
+      {!account?.isMinor && canJoin && !locked && !refused && <div className="cs-cta">
         <Button loading={write.busy} onPress={join}>{write.busy ? "Joining" : "Join league"}</Button>
       </div>}
       {locked && <Locked name={league.name} plan={null} message="Your current plan doesn’t include entry to this league." />}
       <Feedback error={error} />
     </Panel>
     <PlayNotice resource={lookup} loading="Checking entry status…" error="We couldn’t check your entry status." />
-    {entry && <EnrollmentStatus entry={entry} checkedEntry={lookup.data} league={league} checking={lookup.loading}
+    {entry && <EnrollmentStatus key={entry.id} entry={entry} checkedEntry={lookup.data} league={league} checking={lookup.loading}
       onCheck={() => { if (storedId === entry.id) lookup.retry(); else setStoredId(entry.id); }} />}
     <Panel>
       <Text variant="heading">Divisions</Text>

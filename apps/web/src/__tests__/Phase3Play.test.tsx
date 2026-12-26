@@ -215,6 +215,34 @@ it("unlocks checkout after a declined league payment only when status confirms i
   expect(read).toHaveBeenCalledOnce();
 });
 
+it.each([true, false])("only starts a fresh enrollment after a failed entry when retryable is %s", async (retryable) => {
+  const pending = { ...confirmedEntry, status: "pending", paymentState: "processing" };
+  const create = vi.fn<Routes[string]>().mockReturnValueOnce(pending)
+    .mockReturnValue({ ...confirmedEntry, id: "replacement" });
+  backend({
+    "POST /leagues/league/enrollments": create,
+    "/leagues/league/enrollments/entry": () => ({ ...pending, status: "failed", paymentState: "failed", retryable }),
+  });
+  openPlay();
+  await selectLeague();
+  await userEvent.click(screen.getByRole("button", { name: "Join league" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Check status" }));
+  await screen.findByText("Entry failed.");
+  if (!retryable) {
+    expect(screen.queryByRole("button", { name: "Join league" })).toBeNull();
+    expect(create).toHaveBeenCalledOnce();
+    return;
+  }
+  await userEvent.click(screen.getByRole("button", { name: "Join league" }));
+  await screen.findByText("You’re in Summer League.");
+  expect(screen.queryByText("Entry failed.")).toBeNull();
+  const keys = create.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(2);
+  expect(keys.every(Boolean)).toBe(true);
+  expect(keys[0]).not.toBe(keys[1]);
+  expect(sessionStorage.getItem("courtside:league:self:league")).toBe("replacement");
+});
+
 it.each([
   ["LEAGUE_ENROLLMENT_UNAVAILABLE", 409, "This league is full."],
   ["ENTITLEMENT_REQUIRED", 403, "Your current plan doesn’t include entry to this league."],

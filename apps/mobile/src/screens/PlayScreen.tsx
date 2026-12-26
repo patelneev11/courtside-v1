@@ -14,6 +14,8 @@ import { RouteHeading } from "./RouteHeading";
 
 type Route = { name: "Play" | "Leagues" | "Matches" | "Gauntlet" | "Leaderboards" } | { name: "Run" | "Match"; id: string };
 
+const isUpcoming = (match: SinglesMatch) => match.status === "scheduled" || match.status === "unscheduled";
+
 function MatchCard({ match, userId, onOpen }: { match: SinglesMatch; userId: string; onOpen: () => void }) {
   const name = opponent(match, userId);
   return <Card><PlayColumn>
@@ -63,7 +65,8 @@ export function PlayScreen({ token, account, active, safetyRevision, onBlocked, 
   }, [active, routes.length, back]);
 
   const next = matches.data?.items.filter((item) => item.status !== "confirmed" && item.status !== "forfeited")
-    .sort((a, b) => (a.scheduledStartsAt ? Date.parse(a.scheduledStartsAt) : Number.MAX_VALUE) -
+    .sort((a, b) => Number(isUpcoming(b)) - Number(isUpcoming(a)) ||
+      (a.scheduledStartsAt ? Date.parse(a.scheduledStartsAt) : Number.MAX_VALUE) -
       (b.scheduledStartsAt ? Date.parse(b.scheduledStartsAt) : Number.MAX_VALUE))[0];
   const matchesError = matches.error && !denied;
   const openMatch = (id: string) => go({ name: "Match", id });

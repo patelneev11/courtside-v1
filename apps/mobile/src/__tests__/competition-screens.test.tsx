@@ -73,6 +73,18 @@ it("retries only the failed overview read and keeps matches independently availa
   expect(requested().filter(([path]) => path.startsWith("/matches"))).toHaveLength(1);
 });
 
+it.each(["scheduled", "unscheduled"] as const)("shows a %s fixture before older disputed or unconfirmed scores", async (status) => {
+  routes((path) => path === "/play" ? overview() : page([
+    { ...match, status: "disputed", scheduledStartsAt: time },
+    { ...match, id: "m2", status: "awaiting_confirmation", scheduledStartsAt: time },
+    { ...match, id: "m3", status, scheduledStartsAt: status === "scheduled" ? "2099-01-01T12:00:00Z" : null,
+      playerB: { userId: "p3", displayName: "Upcoming opponent" } },
+  ]));
+  play();
+  expect(await screen.findByRole("button", { name: "View match with Upcoming opponent" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View match with Player two" })).toBeNull();
+});
+
 it.each([true, false])("keeps discovery and league filters without private controls (minor: %s)", async (minor) => {
   routes((path) => path === "/play" ? overview() : path.startsWith("/matches") ? apiError("AGE_INELIGIBLE", 403)
     : path.endsWith("/divisions") ? page([{ id: "d1", name: "First division" }]) : page([league]));

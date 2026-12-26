@@ -70,6 +70,10 @@ export function normalizeSentryEvent(payload, env = process.env) {
   url.hash = '';
   const [, organization, id] = match;
 
+  if (isMetricAlert && payload.action === 'resolved') {
+    return { ignored: true, reason: 'metric_alert_resolved' };
+  }
+
   const descriptionCount = isMetricAlert && typeof data.description_text === 'string'
     ? data.description_text.match(/^\s*(\d{1,3}(?:,\d{3})+|\d+)\s+(?:events?|errors?)\b/i)?.[1]?.replaceAll(',', '')
     : undefined;
@@ -89,6 +93,7 @@ export function normalizeSentryEvent(payload, env = process.env) {
 }
 
 export function buildCeoBugTicket(event) {
+  if (event.ignored) return event;
   const matched = config.alerts.filter((rule) => rule.environment === event.environment && event.errorCount >= rule.threshold);
   const severity = matched.sort((a, b) => b.threshold - a.threshold)[0]?.severity ?? 'P2';
   return {
@@ -190,6 +195,7 @@ export function createWebhookServer(env = process.env) {
       return response.writeHead(400).end();
     }
     if (!ticket) return response.writeHead(401).end();
+    if (ticket.ignored) return response.writeHead(204).end();
     try {
       await deliver(ticket);
       response.writeHead(204).end();
@@ -231,7 +237,9 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    if (values['dry-run']) {
+    if (ticket.ignored) {
+      console.log(JSON.stringify(ticket));
+    } else if (values['dry-run']) {
       console.log(values.format === 'json' ? JSON.stringify(ticket, null, 2) : renderMarkdown(ticket));
     } else {
       await createDelivery(process.env)(ticket);

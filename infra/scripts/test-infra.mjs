@@ -198,6 +198,12 @@ const metricAlert = {
   }
 };
 
+const resolvedMetricAlert = {
+  ...metricAlert,
+  action: 'resolved',
+  data: { ...metricAlert.data, description_title: 'Resolved: Too many errors', description_text: '0 events in the last 5 minutes' }
+};
+
 test('Sentry metric webhooks normalize documented metadata and deduplicate separately from issues', () => {
   const event = normalizeSentryEvent(metricAlert);
   assert.equal(event.environment, 'production');
@@ -212,11 +218,17 @@ test('Sentry metric webhooks normalize documented metadata and deduplicate separ
   assert.match(renderTicket(ticket), /Sentry alert: <https:\/\/sentry.io\/organizations\/courtside\/alerts\/4242\/>/);
   const updated = buildCeoBugTicket(normalizeSentryEvent({
     ...metricAlert,
-    action: 'resolved',
-    data: { ...metricAlert.data, description_title: 'Resolved: Too many errors', description_text: '45 events in the last 5 minutes' }
+    action: 'warning',
+    data: { ...metricAlert.data, description_title: 'Warning: Too many errors', description_text: '45 events in the last 5 minutes' }
   }));
   assert.equal(updated.dedupeKey, ticket.dedupeKey);
   assert.notEqual(buildCeoBugTicket(normalizeSentryEvent(alert)).dedupeKey, ticket.dedupeKey);
+});
+
+test('Sentry treats resolved metric alerts as ignored outcomes, not tickets', () => {
+  const event = normalizeSentryEvent(resolvedMetricAlert);
+  assert.deepEqual(event, { ignored: true, reason: 'metric_alert_resolved' });
+  assert.deepEqual(buildCeoBugTicket(event), event);
 });
 
 test('Sentry rejects empty, unscoped and unsafe metric alerts', () => {
@@ -249,6 +261,17 @@ test('Sentry CLI formats signed dry runs and fails without a valid required sign
   assert.equal(unsigned.status, 1);
   assert.match(unsigned.stderr, /SENTRY_CLIENT_SECRET is required/);
   assert.equal(unsigned.stdout, '');
+});
+
+test('Sentry CLI ignores signed metric resolutions without configuring delivery', () => {
+  const input = JSON.stringify(resolvedMetricAlert);
+  const signature = createHmac('sha256', fakeKey).update(input).digest('hex');
+  const env = { SENTRY_CLIENT_SECRET: fakeKey, SENTRY_CEO_WEBHOOK_URL: 'not-a-url' };
+  for (const flags of [[], ['--dry-run']]) {
+    const result = cli('sentry/relay-ceo-ticket.mjs', ['--signature', signature, ...flags], { input, env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { ignored: true, reason: 'metric_alert_resolved' });
+  }
 });
 
 test('Sentry HTTP receiver fails closed and delivers signed alerts for idempotent creation', async (t) => {
@@ -296,6 +319,10 @@ test('Sentry HTTP receiver fails closed and delivers signed alerts for idempoten
   assert.equal(posts, 3);
   assert.equal(tickets.size, 1);
   assert.equal(tickets.get('staging:courtside-api:4242').issueUrl, documentedIssueAlert.data.event.web_url);
+  const resolved = JSON.stringify(resolvedMetricAlert);
+  assert.equal((await post(resolved, sign(raw))).status, 401);
+  assert.equal((await post(resolved, sign(resolved))).status, 204);
+  assert.equal(posts, 3);
 });
 
 const stagingOptions = { env: 'staging', service: 'api', revision: '12', dryRun: true };

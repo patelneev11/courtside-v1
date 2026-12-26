@@ -138,6 +138,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   const storageKey = `courtside:ai-coach:${accountId}`;
   const [current, setCurrent] = useState<Current>(() => accountId ? storedCurrent(storageKey) : {});
   const [selection, setSelection] = useState<Selection>();
+  const [validating, setValidating] = useState(false);
   const [work, setWork] = useState<Work>(null);
   const [percent, setPercent] = useState<number>();
   const [notice, setNotice] = useState<Notice>(current.limit ?? {});
@@ -224,6 +225,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
     };
     let error = validateClip(file, null, policy);
     let durationMs: number | null = null;
+    setValidating(retryable && !error);
     if (!retryable) {
       replace();
       setSelection({ file, durationMs, error, checking: !error });
@@ -231,6 +233,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
     if (!error) {
       durationMs = await readClipDuration(file, reader.signal).catch(() => null);
       if (reader.signal.aborted) return;
+      setValidating(false);
       error = validateClip(file, durationMs, policy);
     }
     if (retryable) {
@@ -242,8 +245,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
 
   async function submit() {
     let pending = current.pending;
-    if (work || transfer.current || cooldown || (!pending && (!selection || selection.error || selection.checking))) return;
-    metadata.current?.abort();
+    if (work || validating || transfer.current || cooldown || (!pending && (!selection || selection.error || selection.checking))) return;
     const submission = pending ? attempt.current : attempt.current ??= { uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() };
     setNotice({});
     setPercent(undefined);
@@ -341,7 +343,10 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   }
 
   function openAction(next: Action) {
-    metadata.current?.abort();
+    if (validating) {
+      metadata.current?.abort();
+      setValidating(false);
+    }
     actionKey.current = crypto.randomUUID();
     setActionError(undefined);
     setAction(next);
@@ -430,12 +435,13 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
                 {policy && <Button variant={selection ? "secondary" : undefined} disabled={!!work || (awaitingAdmission && !incomplete)} onPress={() => fileInput.current?.click()}>
                   {selection ? "Choose another clip" : incomplete ? "Choose a file to re-upload" : "Choose a clip"}
                 </Button>}
-                {(selection || awaitingAdmission) && !work && !selection?.error && <Button disabled={selection?.checking || !!cooldown || notice.code === "CLIP_INVALID" || (consentRequired && !policy)} onPress={submit}>
+                {(selection || awaitingAdmission) && !work && !selection?.error && <Button disabled={validating || selection?.checking || !!cooldown || notice.code === "CLIP_INVALID" || (consentRequired && !policy)} onPress={submit}>
                   {notice.retry ? "Try again" : awaitingAdmission ? "Start analysis" : "Upload clip"}
                 </Button>}
                 {work === "upload" && <Button variant="secondary" onPress={() => transfer.current?.abort()}>Cancel upload</Button>}
               </div>
               {work === "upload" && percent !== undefined && <progress className="cs-clip-progress" max={100} value={percent} aria-label={`Uploading clip, ${percent}%`} />}
+              {validating && <Text>Checking duration…</Text>}
               <Feedback error={selection?.error ?? notice.message} />
               {notice.code === "AI_COACH_QUOTA_EXHAUSTED" && notice.retryAt && <Text>Resets {new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeZone: "UTC" }).format(notice.retryAt)}.</Text>}
             </>}

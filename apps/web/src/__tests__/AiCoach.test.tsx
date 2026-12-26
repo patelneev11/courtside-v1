@@ -609,3 +609,42 @@ it("keeps the selected file and upload grant when a replacement for a failed tra
   expect(await screen.findByText("Analyzing your clip")).toBeTruthy();
   expect(api.createAiCoachClipUpload).toHaveBeenCalledOnce();
 });
+
+it("blocks retry until a replacement clip's duration is checked", async () => {
+  vi.mocked(uploadAiCoachClip).mockRejectedValueOnce(new Error("network"));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("We couldn't upload your clip.");
+  let finish!: (durationMs: number) => void;
+  vi.mocked(readClipDuration).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  select(new File(["next"], "volley.mp4", { type: "video/mp4" }));
+  expect(screen.getByText("Checking duration…")).toBeTruthy();
+  expect(disabled("Try again")).toBe(true);
+  click("Try again");
+  expect(uploadAiCoachClip).toHaveBeenCalledOnce();
+  await act(async () => { finish(3_000); });
+  expect(screen.getByText("volley.mp4")).toBeTruthy();
+  click("Upload clip");
+  expect(await screen.findByText("Analyzing your clip")).toBeTruthy();
+  expect(vi.mocked(uploadAiCoachClip).mock.calls[1]![1]).toHaveProperty("name", "volley.mp4");
+});
+
+it("drops a replacement still being checked when a delete dialog opens, and re-enables retry", async () => {
+  vi.mocked(uploadAiCoachClip).mockRejectedValueOnce(new Error("network"));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("We couldn't upload your clip.");
+  let finish!: (durationMs: number) => void;
+  vi.mocked(readClipDuration).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  select(new File(["next"], "volley.mp4", { type: "video/mp4" }));
+  click("Delete clip");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Go back" }));
+  await act(async () => { finish(3_000); });
+  expect(screen.queryByText("volley.mp4")).toBeNull();
+  expect(screen.queryByText("Checking duration…")).toBeNull();
+  expect(disabled("Try again")).toBe(false);
+});

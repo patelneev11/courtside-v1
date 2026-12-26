@@ -75,7 +75,7 @@ export function createClipApi(deps: {
         if (replay.ok && Date.parse(replay.value.expiresAt) <= Date.now()) return fail('IDEMPOTENCY_CONFLICT');
         return replay.ok ? success({ ...replay.value }) : replay;
       }
-      if (parsed.data.sizeBytes > limits.maxClipBytes) return fail('CLIP_UPLOAD_UNAVAILABLE');
+      if (parsed.data.sizeBytes > limits.maxClipBytes) return fail('CLIP_INVALID');
       const issued = Promise.resolve().then(async () => {
         const issuedAt = Date.now();
         const grant = await deps.uploads.presign(session.userId, { ...parsed.data }, issuedAt);

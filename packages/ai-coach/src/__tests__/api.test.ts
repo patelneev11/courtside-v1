@@ -107,7 +107,9 @@ describe('sandbox clip API', () => {
     expect(await api.poll(null, 'job-1')).toEqual(auth);
     expect(await api.presign(owner, { ...file, ownerUserId: other.userId }, 'key')).toEqual({ ok: false, code: 'VALIDATION_ERROR' });
     expect(await api.presign(owner, { ...file, contentType: 'text/plain' }, 'key')).toEqual({ ok: false, code: 'VALIDATION_ERROR' });
-    expect(await api.presign(owner, { ...file, sizeBytes: 10_001 }, 'key')).toEqual({ ok: false, code: 'CLIP_UPLOAD_UNAVAILABLE' });
+    const presign = vi.spyOn(uploads, 'presign');
+    expect(await api.presign(owner, { ...file, sizeBytes: 10_001 }, 'key')).toEqual({ ok: false, code: 'CLIP_INVALID' });
+    expect(presign).not.toHaveBeenCalled();
     const grant = await api.presign(owner, file, 'key');
     if (!grant.ok) throw new Error(grant.code);
     expect(uploads.complete(grant.value.uploadUrl, measured, Date.parse(grant.value.expiresAt))).toBe(false);

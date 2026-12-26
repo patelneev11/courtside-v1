@@ -1,0 +1,123 @@
+name: Sentry staging release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+      release_version:
+        type: string
+        default: ""
+      projects:
+        description: Comma-separated Sentry project slugs for the deployed components
+        type: string
+        required: true
+      skip_commits:
+        type: boolean
+        default: false
+      sourcemaps_artifact:
+        description: Name of the sourcemaps artifact published by the build
+        type: string
+      sourcemaps_run_id:
+        description: GitHub Actions run ID that published the artifact
+        type: string
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+      release_version:
+        type: string
+        default: ""
+      projects:
+        type: string
+        required: true
+      skip_commits:
+        type: boolean
+        default: false
+      sourcemaps_artifact:
+        type: string
+        default: ""
+      sourcemaps_run_id:
+        type: string
+        default: ""
+      environment:
+        type: string
+        default: staging
+    secrets:
+      SENTRY_AUTH_TOKEN:
+        required: false
+      SENTRY_ORG:
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Validate Sentry workflow inputs
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ENV: ${{ inputs.environment || 'staging' }}
+          SOURCEMAPS_ARTIFACT: ${{ inputs.sourcemaps_artifact }}
+          SOURCEMAPS_RUN_ID: ${{ inputs.sourcemaps_run_id }}
+        run: |
+          if [[ "$RELEASE_ENV" != "staging" ]]; then
+            echo "::error::This workflow only supports staging Sentry releases."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then exit 0; fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Live staging releases must run from main."
+            exit 1
+          fi
+          if [[ -z "$SOURCEMAPS_ARTIFACT" || ! "$SOURCEMAPS_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Live Sentry releases require a sourcemaps artifact and its build run ID."
+            exit 1
+          fi
+      - name: Download the selected build's sourcemaps
+        if: ${{ !inputs.dry_run }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.sourcemaps_artifact }}
+          run-id: ${{ inputs.sourcemaps_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sentry-sourcemaps
+      - name: Plan or create Sentry release
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ENV: ${{ inputs.environment || 'staging' }}
+          RELEASE_VERSION: ${{ inputs.release_version || github.sha }}
+          SENTRY_PROJECTS: ${{ inputs.projects }}
+          SKIP_COMMITS: ${{ inputs.skip_commits }}
+          SENTRY_AUTH_TOKEN: ${{ !inputs.dry_run && secrets.SENTRY_AUTH_TOKEN || '' }}
+          SENTRY_ORG: ${{ !inputs.dry_run && (vars.SENTRY_ORG || secrets.SENTRY_ORG) || '' }}
+        run: |
+          args=(--env "$RELEASE_ENV" --version "$RELEASE_VERSION" --projects "$SENTRY_PROJECTS")
+          if [[ "$SKIP_COMMITS" == "true" ]]; then
+            args+=(--skip-commits)
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            node infra/sentry/release.mjs "${args[@]}" --dry-run
+            exit
+          fi
+          if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_ORG" ]]; then
+            echo "::error::Live Sentry releases require SENTRY_AUTH_TOKEN and SENTRY_ORG."
+            exit 1
+          fi
+          env -u SENTRY_AUTH_TOKEN -u SENTRY_ORG npm install --global @sentry/cli@2
+          node infra/sentry/release.mjs "${args[@]}" --sourcemaps-root "$RUNNER_TEMP/sentry-sourcemaps"

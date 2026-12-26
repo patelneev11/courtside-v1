@@ -74,6 +74,10 @@ test('Terraform plugs the HTTPS edge into ECS web/API and protects queue, storag
   }
   assert.match(storage, /sse_algorithm\s*=\s*"AES256"/);
   assert.match(storage, /repo:patelneev11\/courtside-v1:environment:staging/);
+  const deployPolicy = storage.match(/^resource "aws_iam_role_policy" "github_deploy" \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(deployPolicy);
+  assert.match(deployPolicy, /Action\s*=\s*\["ecr:DescribeImages"\]\s*Resource\s*=\s*\[\s*for name in keys\(local\.deployables\)/);
+  assert.match(deployPolicy, /ecr:\$\{var\.aws_region\}:\$\{var\.staging_account_id\}:repository\/\$\{var\.project\}-\$\{name\}/);
   for (const file of readdirSync(new URL('aws/', infra)).filter((name) => name.endsWith('.tf'))) {
     assert.doesNotMatch(read(`aws/${file}`), /aws_secretsmanager_secret_version|secret_string\s*=|\b(?:AKIA[A-Z0-9]{16}|sk_live_[A-Za-z0-9]+|sk-ant-[A-Za-z0-9]+)\b/);
   }

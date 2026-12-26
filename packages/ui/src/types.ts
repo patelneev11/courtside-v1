@@ -1,9 +1,27 @@
 import type { ReactNode } from "react";
 import type { ThemeMode, typeScale } from "./tokens/index.js";
+import type { IconName, iconSizes } from "./tokens/icons.js";
+import type { logoSizes } from "./logo.js";
+
+export type { IconName } from "./tokens/icons.js";
 
 export type ContentProps = { children?: ReactNode };
 export type ThemeProviderProps = ContentProps & { mode: ThemeMode };
 export type TextProps = ContentProps & { variant?: keyof typeof typeScale };
+
+export type LogoProps = {
+  variant?: "full" | "emblem" | "wordmark" | "lockup";
+  size?: keyof typeof logoSizes;
+  accessibilityLabel?: string;
+};
+
+export type IconProps = {
+  name: IconName;
+  size?: keyof typeof iconSizes | number;
+  color?: string;
+  strokeWidth?: number;
+  accessibilityLabel?: string;
+};
 
 export type ButtonProps = ContentProps & {
   variant?: "primary" | "secondary" | "ghost";

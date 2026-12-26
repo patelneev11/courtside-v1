@@ -1,21 +1,24 @@
+import { z } from 'zod';
 import { MAX_ATTEMPTS } from './limits.js';
 import { delimitUntrusted } from './boundary.js';
 import { subjectRecordSchema, uploadRecordSchema } from './records.js';
 import { clipAnalysisRequestSchema, type Clip, type ClipAnalysisRequest } from './schema.js';
 
-export interface AdmissionTerms {
-  limits: {
-    maxClipBytes: number;
-    maxClipDurationMs: number;
-    maxInputTokens: number;
-    maxOutputTokens: number;
-    worstCaseCallMicroUsd: number;
-    globalDailyCapMicroUsd: number;
-    globalMonthlyCapMicroUsd: number;
-  };
+const count = z.number().int().nonnegative();
+export const admissionTermsSchema = z.object({
+  limits: z.object({
+    maxClipBytes: count,
+    maxClipDurationMs: count,
+    maxInputTokens: count,
+    maxOutputTokens: count,
+    worstCaseCallMicroUsd: count.max(Math.floor(Number.MAX_SAFE_INTEGER / MAX_ATTEMPTS)),
+    globalDailyCapMicroUsd: count,
+    globalMonthlyCapMicroUsd: count,
+  }),
   /** Per-user tier caps, supplied by the API. Periods are UTC calendar months. */
-  userAllowance: { monthlyAnalyses: number; monthlySpendCapMicroUsd: number };
-}
+  userAllowance: z.object({ monthlyAnalyses: count, monthlySpendCapMicroUsd: count }),
+});
+export type AdmissionTerms = z.infer<typeof admissionTermsSchema>;
 
 export interface Usage {
   userAnalysesThisMonth: number;
@@ -26,6 +29,8 @@ export interface Usage {
 
 export type RejectionReason =
   | 'invalid_request'
+  | 'invalid_terms'
+  | 'ledger_overflow'
   | 'age_unverified'
   | 'parental_consent_required'
   | 'consent_required'
@@ -35,13 +40,15 @@ export type RejectionReason =
   | 'clip_too_large'
   | 'clip_too_long'
   | 'input_too_long'
+  | 'idempotency_conflict'
   | 'quota_exhausted'
   | 'user_spend_cap'
   | 'global_daily_cap'
   | 'global_monthly_cap';
 
 export function reservationMicroUsd(terms: AdmissionTerms): number {
-  return terms.limits.worstCaseCallMicroUsd * MAX_ATTEMPTS;
+  const cost = admissionTermsSchema.shape.limits.shape.worstCaseCallMicroUsd.parse(terms.limits.worstCaseCallMicroUsd);
+  return cost * MAX_ATTEMPTS;
 }
 
 export function validateRequest(
@@ -82,6 +89,7 @@ export function checkUpload(
 ): { ok: true; clip: Clip } | { ok: false; reason: RejectionReason } {
   const owner = record as { ownerUserId?: unknown; uploadId?: unknown } | undefined;
   if (owner?.ownerUserId !== userId || owner.uploadId !== uploadId) return { ok: false, reason: 'upload_not_found' };
+  if ((record as { pending?: unknown }).pending === true) return { ok: false, reason: 'upload_incomplete' };
   const parsed = uploadRecordSchema.safeParse(record);
   if (!parsed.success) return { ok: false, reason: 'invalid_upload' };
   const { ownerUserId: _, ...clip } = parsed.data;
@@ -93,11 +101,13 @@ export function checkUpload(
 
 /** Must be evaluated in the same transaction that records the reservation, job and outbox entry. */
 export function checkCapacity(usage: Usage, terms: AdmissionTerms): RejectionReason | null {
-  const { limits, userAllowance } = terms;
-  const reserve = reservationMicroUsd(terms);
+  const parsed = admissionTermsSchema.safeParse(terms);
+  if (!parsed.success) return 'invalid_terms';
+  const { limits, userAllowance } = parsed.data;
+  const reserve = reservationMicroUsd(parsed.data);
   if (usage.userAnalysesThisMonth >= userAllowance.monthlyAnalyses) return 'quota_exhausted';
-  if (usage.userSpendThisMonthMicroUsd + reserve > userAllowance.monthlySpendCapMicroUsd) return 'user_spend_cap';
-  if (usage.globalSpendTodayMicroUsd + reserve > limits.globalDailyCapMicroUsd) return 'global_daily_cap';
-  if (usage.globalSpendThisMonthMicroUsd + reserve > limits.globalMonthlyCapMicroUsd) return 'global_monthly_cap';
+  if (reserve > userAllowance.monthlySpendCapMicroUsd - usage.userSpendThisMonthMicroUsd) return 'user_spend_cap';
+  if (reserve > limits.globalDailyCapMicroUsd - usage.globalSpendTodayMicroUsd) return 'global_daily_cap';
+  if (reserve > limits.globalMonthlyCapMicroUsd - usage.globalSpendThisMonthMicroUsd) return 'global_monthly_cap';
   return null;
 }

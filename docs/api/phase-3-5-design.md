@@ -66,6 +66,13 @@ line-calling features do not change the architecture's v1 boundaries.
   job IDs only; workers lease jobs, honor the deadline including queue time,
   and persist one terminal result. Release or reconcile reservations against
   actual model and video spend. Exact media limits and quotas remain server-owned.
+- Clip admission returns `429 AI_COACH_QUOTA_EXHAUSTED` for the player's monthly
+  analysis quota, `429 AI_COACH_USER_SPEND_CAP` for the player's monthly spend
+  cap, and `503 AI_COACH_CAPACITY_UNAVAILABLE` for either global spend ceiling.
+  `429 RATE_LIMITED` is request throttling, not an allowance decision. No job or
+  reservation is created on these rejections; do not persist them as completed
+  idempotency outcomes. Honor `Retry-After` (the next UTC month for analysis
+  quota); do not retry automatically after a capacity response without it.
 - Record video and health consent server-side with purpose, scope, version,
   grant time and revocation time. Grant via `PUT /ai-coach/consent` after
   displaying the approved versioned notice; reject stale versions. Allow

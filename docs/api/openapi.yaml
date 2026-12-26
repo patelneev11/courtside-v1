@@ -2240,7 +2240,7 @@ paths:
       tags: [AI Coach]
       summary: Admit an uploaded clip for analysis
       description: >-
-        Requires an eligible screened adult player, current server-recorded video and health consent, and a completed owned upload. Verify actual clip type, byte size and duration before admission. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. Recheck consent before dispatch, each retry and result publication. Revocation suppresses in-flight results even if consent is later granted again. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. Admission stops when tier quota or configured spend capacity is exhausted.
+        Requires an eligible screened adult player, current server-recorded video and health consent, and a completed owned upload. Verify actual clip type, byte size and duration before admission. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. Recheck consent before dispatch, each retry and result publication. Revocation suppresses in-flight results even if consent is later granted again. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. A limit rejection admits no job and consumes no quota or spend reservation. After the indicated delay, retry with the same key and upload if still valid; if the upload expired, start over with a new upload and key.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2284,9 +2284,21 @@ paths:
           description: 'CLIP_INVALID'
         '429':
           $ref: '#/components/responses/RateLimited'
+          description: >-
+            RATE_LIMITED for request throttling, AI_COACH_QUOTA_EXHAUSTED for the player's monthly analysis quota, or AI_COACH_USER_SPEND_CAP for the player's monthly spend cap. Do not retry before Retry-After. For exhausted analysis quota, Retry-After points to the next UTC month.
         '503':
-          $ref: '#/components/responses/Error'
-          description: 'AI_COACH_CAPACITY_UNAVAILABLE'
+          description: >-
+            AI_COACH_CAPACITY_UNAVAILABLE when the global daily or monthly spend ceiling prevents admission. Honor Retry-After if supplied; otherwise do not retry automatically.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Retry-After:
+              description: Seconds before trying again, if the server can provide a retry time without disclosing budget information.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /ai-coach/jobs/{jobId}:
     get:
       operationId: getAiCoachClipJob

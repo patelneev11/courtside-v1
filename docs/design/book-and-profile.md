@@ -141,13 +141,13 @@ Used by courts, lessons and classes for a pending booking with `requires_action`
 4. Payment: new card in **Stripe Payment Element** (web) / **Stripe PaymentSheet** (mobile) using the returned intent, themed with the `packages/ui` colors. Card data never touches Courtside fields. Saved-card selection and "Save this card" need a supported Stripe/API integration; hide them until then.
 5. `Button primary lg` "Pay {total}".
 
-Optional for courts, once open decision 5 is settled: "Split with partners" adds partner email fields and shows each share and the total before paying; success lists "Paid" or "Waiting" per person as text.
+Optional for courts, once open decision 5 is settled and a Phase 2 API supports it (hidden until then): "Split with partners" adds partner email fields and shows each share and the total before paying; success lists "Paid" or "Waiting" per person as text.
 
 Coach commission (Starter 10%, Tour Pro 0% platform commission; Stripe fees still apply) is taken from the coach's side and is not a line on the player's bill. Never calculate fees in the client. Store billing is not used for court time, lessons or classes.
 
 | State | Behavior |
 | --- | --- |
-| Empty | No saved card: show the new-card form directly. |
+| Empty | N/A. Show the new-card form directly. |
 | Loading | "Loading price…"; Pay disabled. After tapping Pay: "Processing payment"; block double submit. |
 | Error | Use Payment and booking recovery below. If the booking total differs from the listed price: "The price changed to {total}. Review before paying." No charge until tapped. |
 | Success | Route by the authoritative booking status, not the Stripe SDK result alone. |
@@ -217,13 +217,13 @@ Connected apps (Apple Health, Health Connect) are added with the phase that buil
 
 | State | Behavior |
 | --- | --- |
-| Empty | Missing player card value: "Not set". Bag: "No rackets yet. Add one to track your strings." Cards: "No saved cards." |
+| Empty | Missing player card value: "Not set". Bag (once shipped): "No rackets yet. Add one to track your strings." |
 | Loading | Per section: "Loading…"; one failing section does not block others. Saving: "Saving". |
-| Error | "We couldn't load this section. Try again." / "We couldn't save. Try again." / "We couldn't remove this card. Try again." Field errors as in setup. |
-| Success | "Profile saved." / "Racket saved." / "Card removed." |
-| Locked by tier | Nothing on this screen is locked for Qualis. Features from higher tiers appear only on Plans. |
+| Error | "We couldn't load this section. Try again." / "We couldn't save. Try again." Field errors as in setup. |
+| Success | "Profile saved." / "Racket saved." (once the bag ships) |
+| Locked by tier | Nothing on this screen is locked for Qualis. Plan comparison stays hidden until the catalog ships. |
 
-Accessibility: each section has a heading. Action names include their object: "Edit player card", "Remove Visa ending 4242". "UTR" is labelled "Self-reported UTR", and values read with their label.
+Accessibility: each section has a heading. Action names include their object: "Edit player card", "View current plan". "UTR" is labelled "Self-reported UTR", and values read with their label.
 
 ## Acceptance checks
 

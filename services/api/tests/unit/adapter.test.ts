@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createCourtsideAuthAdapter } from "../../src/db/adapter.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
@@ -32,17 +33,24 @@ describe("Auth.js adapter", () => {
   });
 
   it("creates, reads, updates, and deletes database sessions", async () => {
-    const adapter = createCourtsideAuthAdapter(new MemoryAuthStore());
+    const store = new MemoryAuthStore();
+    const adapter = createCourtsideAuthAdapter(store);
     const user = await adapter.createUser({
       id: "7bc178d8-79ea-447d-ba32-751e62bbaf1b", email: "ada@example.test",
       emailVerified: null,
     });
     const session = { sessionToken: "test-token", userId: user.id, expires: new Date(Date.now() + 30_000) };
     expect(await adapter.createSession(session)).toEqual(session);
+    const digest = createHash("sha256").update(session.sessionToken).digest("hex");
+    expect([...store["sessions"].keys()]).toEqual([digest]);
+    expect(store["sessions"].get(digest)).not.toHaveProperty("sessionToken");
     expect(await adapter.getSessionAndUser(session.sessionToken)).toEqual({ session, user });
+    expect(await adapter.getSessionAndUser(digest)).toBeNull();
     const expires = new Date(Date.now() + 60_000);
     expect(await adapter.updateSession({ sessionToken: session.sessionToken, expires }))
       .toEqual({ ...session, expires });
+    expect([...store["sessions"].keys()]).toEqual([digest]);
+    expect(store["sessions"].get(digest)).not.toHaveProperty("sessionToken");
     expect(await adapter.updateSession({ sessionToken: "missing", expires })).toBeNull();
     await adapter.deleteSession(session.sessionToken);
     expect(await adapter.getSessionAndUser(session.sessionToken)).toBeNull();

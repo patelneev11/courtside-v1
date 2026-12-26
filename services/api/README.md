@@ -40,6 +40,11 @@ transport uses `__Secure-authjs.session-token`; cookie login and cookie-bearing
 POSTs require matching `Origin` and `Sec-Fetch-Site: same-origin` or return
 `403 CSRF_FAILED`. Host browser clients on the API's HTTPS origin.
 
+Session storage keeps only SHA-256 digests of session tokens. When upgrading
+from a version that stored plaintext session tokens, revoke the legacy
+sessions during rollout so those rows no longer retain raw credentials.
+Clients with legacy sessions will need to sign in again.
+
 Signup and login share per-IP and normalized-email attempt budgets. A rejected
 request returns `429 RATE_LIMITED` with `Retry-After`. Budgets are per process;
 deploy an ingress limit for multiple replicas. The API uses the socket peer

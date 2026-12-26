@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { Pool } from "pg";
 import { afterAll, expect, it, describe } from "vitest";
 import { createApiServer } from "../../src/app.js";
+import { createCourtsideAuthAdapter } from "../../src/db/adapter.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import { EmailAlreadyExists } from "../../src/db/types.js";
 
@@ -15,11 +16,12 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
   const suffix = randomUUID();
   const email = `player-${suffix}@example.test`;
   const otherEmail = `Other-${suffix}@Example.test`;
+  const sessionEmail = `session-${suffix}@example.test`;
   const rejectedEmail = `rejected-${suffix}@example.test`;
 
   afterAll(async () => {
     try {
-      await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [[email, otherEmail.toLowerCase(), rejectedEmail]]);
+      await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [[email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail]]);
     } finally {
       await Promise.all([auth.end(), app.end()]);
     }
@@ -57,6 +59,32 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("stores only the SHA-256 digest while Auth.js uses the original session token", async () => {
+    const adapter = createCourtsideAuthAdapter(store);
+    const user = await adapter.createUser({ id: randomUUID(), email: sessionEmail, emailVerified: null });
+    const sessionToken = randomBytes(32).toString("base64url");
+    const digest = createHash("sha256").update(sessionToken).digest("hex");
+    const session = { sessionToken, userId: user.id, expires: new Date(Date.now() + 60_000) };
+    const stored = async () => (await auth.query(
+      "SELECT session_token, expires FROM app.sessions WHERE user_id = $1", [user.id],
+    )).rows;
+
+    expect(await adapter.createSession(session)).toEqual(session);
+    expect(await stored()).toEqual([{ session_token: digest, expires: session.expires }]);
+    expect(digest).not.toBe(sessionToken);
+    expect(await adapter.getSessionAndUser(sessionToken)).toEqual({ session, user });
+    expect(await adapter.getSessionAndUser(digest)).toBeNull();
+    const expires = new Date(Date.now() + 120_000);
+    expect(await adapter.updateSession({ sessionToken: digest, expires })).toBeNull();
+    expect(await adapter.updateSession({ sessionToken, expires })).toEqual({ ...session, expires });
+    expect(await stored()).toEqual([{ session_token: digest, expires }]);
+    await adapter.deleteSession(digest);
+    expect(await stored()).toEqual([{ session_token: digest, expires }]);
+    await adapter.deleteSession(sessionToken);
+    expect(await adapter.getSessionAndUser(sessionToken)).toBeNull();
+    expect(await stored()).toEqual([]);
   });
 
   it("uses isolated database principals and scopes account reads without exposing auth columns", async () => {

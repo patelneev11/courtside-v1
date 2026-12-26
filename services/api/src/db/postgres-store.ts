@@ -1,10 +1,12 @@
 import type { AdapterAccount, AdapterSession, AdapterUser, VerificationToken } from "@auth/core/adapters";
 import type { Pool, PoolClient } from "pg";
+import { hashSessionToken } from "../auth/session.js";
 import { accountRecord, adapterUser, EmailAlreadyExists, type AuthStore, type Registration, type Role, type SessionUpdate, type UserRecord, type UserUpdate } from "./types.js";
 
 const userColumns = 'u.id, u.name, u.email, u.email_verified AS "emailVerified", u.image';
 const accountColumns = `${userColumns}, u.is_minor AS "isMinor", u.created_at AS "createdAt", u.updated_at AS "updatedAt"`;
-const sessionColumns = 'session_token AS "sessionToken", user_id AS "userId", expires';
+const sessionColumns = 'user_id AS "userId", expires';
+type StoredSession = Pick<AdapterSession, "userId" | "expires">;
 
 export class PostgresAuthStore implements AuthStore {
   constructor(private readonly authPool: Pool, private readonly appPool: Pool) {}
@@ -129,44 +131,42 @@ export class PostgresAuthStore implements AuthStore {
     }, this.appPool);
   }
 
-  private async insertSession(client: PoolClient, session: AdapterSession) {
-    const { rows } = await client.query<AdapterSession>(
-      `INSERT INTO app.sessions (session_token, user_id, expires) VALUES ($1, $2, $3) RETURNING ${sessionColumns}`,
-      [session.sessionToken, session.userId, session.expires],
-    );
-    return rows[0];
-  }
-
-  async createSession(session: AdapterSession) {
-    return this.transaction((client) => this.insertSession(client, session));
-  }
-
-  async getSessionAndUser(token: string) {
+  async createSession({ sessionToken, userId, expires }: AdapterSession) {
     return this.transaction(async (client) => {
-      const { rows: [row] } = await client.query<AdapterSession & AdapterUser>(
+      const { rows: [row] } = await client.query<StoredSession>(
+        `INSERT INTO app.sessions (session_token, user_id, expires) VALUES ($1, $2, $3) RETURNING ${sessionColumns}`,
+        [hashSessionToken(sessionToken), userId, expires],
+      );
+      return { ...row, sessionToken };
+    });
+  }
+
+  async getSessionAndUser(sessionToken: string) {
+    return this.transaction(async (client) => {
+      const { rows: [row] } = await client.query<StoredSession & AdapterUser>(
         `SELECT ${sessionColumns}, ${userColumns} FROM app.sessions AS s
-         JOIN app.users AS u ON u.id = s.user_id WHERE s.session_token = $1`, [token],
+         JOIN app.users AS u ON u.id = s.user_id WHERE s.session_token = $1`, [hashSessionToken(sessionToken)],
       );
       if (!row) return null;
-      const { sessionToken, userId, expires } = row;
+      const { userId, expires } = row;
       return { session: { sessionToken, userId, expires }, user: adapterUser(row) };
     });
   }
 
-  async updateSession(session: SessionUpdate) {
+  async updateSession({ sessionToken, userId, expires }: SessionUpdate) {
     return this.transaction(async (client) => {
-      const { rows } = await client.query<AdapterSession>(
+      const { rows: [row] } = await client.query<StoredSession>(
         `UPDATE app.sessions SET user_id = COALESCE($2, user_id), expires = COALESCE($3, expires)
          WHERE session_token = $1 RETURNING ${sessionColumns}`,
-        [session.sessionToken, session.userId, session.expires],
+        [hashSessionToken(sessionToken), userId, expires],
       );
-      return rows[0] ?? null;
+      return row ? { ...row, sessionToken } : null;
     });
   }
 
   async deleteSession(token: string) {
     await this.transaction(async (client) => {
-      await client.query("DELETE FROM app.sessions WHERE session_token = $1", [token]);
+      await client.query("DELETE FROM app.sessions WHERE session_token = $1", [hashSessionToken(token)]);
     });
   }
 

@@ -11,6 +11,7 @@ import {
   sessionCookieName, sessionCsrfToken, sessionMaxAge,
 } from "./auth/session.js";
 import { BookingService } from "./booking.js";
+import { identifyCompete, parseAction, type CompeteStore } from "./compete/routes.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import { MemoryActivityStore, type ActivityStore, type PhaseReceipts } from "./db/activity-store.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
@@ -28,6 +29,7 @@ import {
 
 type ApiOptions = {
   store: AuthStore;
+  compete?: CompeteStore;
   origin: string;
   authSecret: string;
   rateLimit?: AuthRateLimitOptions;
@@ -69,7 +71,7 @@ async function readJson(request: IncomingMessage) {
 }
 
 export function createApiServer({
-  store, origin, authSecret, rateLimit, trustProxy = false, booking, activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach,
+  store, compete, origin, authSecret, rateLimit, trustProxy = false, booking, activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
 }: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
@@ -77,6 +79,7 @@ export function createApiServer({
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
+  const limitCompete = createAuthRateLimiter({ perIp: 60, perEmail: 60, windowMs: 60_000, ...rateLimit });
   const activityBudget = {
     perIp: activityRateLimit.perActor, perEmail: activityRateLimit.perActor, windowMs: activityRateLimit.windowMs,
   };
@@ -347,6 +350,22 @@ export function createApiServer({
           const result = await bookingService.cancel(user.id, id, key);
           return json(response, result.status, result.body);
         }
+      }
+
+      const competeRoute = identifyCompete(method, path);
+      if (compete && competeRoute) {
+        const { user, session } = await requireSession(request, adapter);
+        if (method !== "GET") {
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          else rejectForeignOrigin(request);
+          enforceRateLimit(response, limitCompete(clientIp(request), user.id));
+        }
+        const account = await getAccount(user.id);
+        const action = await parseAction(competeRoute, url, request, user.id, authSecret, () => readJson(request));
+        const result = await compete.execute(account, action);
+        if (result.location) response.setHeader("Location", result.location);
+        if (result.status === 204) return void response.writeHead(204).end();
+        return json(response, result.status, result.body);
       }
 
       for (const route of routes) {

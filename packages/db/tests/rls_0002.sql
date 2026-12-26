@@ -951,14 +951,23 @@ END;
 $$;
 
 SET LOCAL ROLE courtside_service;
+UPDATE app.users SET is_minor = true WHERE id = '00000000-0000-4000-8000-000000000003';
 UPDATE app.class_rosters SET status = 'attended' WHERE class_id = '25000000-0000-4000-8000-000000000005';
 SET LOCAL ROLE courtside_app;
 INSERT INTO app.coach_reviews (player_id, coach_id, class_id, rating)
 VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003',
   '25000000-0000-4000-8000-000000000005', 5);
-\echo 'PASS: invite-only class reviews are denied until attendance is recorded'
-
 SET LOCAL ROLE courtside_service;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_reviews
+    WHERE class_id = ''25000000-0000-4000-8000-000000000005'' AND is_verified', 1);
+END;
+$$;
+\echo 'PASS: invite-only class reviews are denied until attendance is recorded'
+\echo 'PASS: enrolled players can earn verified reviews after their coach loses age eligibility'
+
+UPDATE app.users SET is_minor = false WHERE id = '00000000-0000-4000-8000-000000000003';
 UPDATE app.class_rosters SET status = 'cancelled'
 WHERE class_id = '25000000-0000-4000-8000-000000000003' AND status = 'enrolled';
 UPDATE app.class_waitlists SET status = 'expired'

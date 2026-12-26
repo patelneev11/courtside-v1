@@ -754,7 +754,12 @@ BEGIN
   END IF;
   PERFORM app.lock_booking_resource('class', NEW.class_id);
   SELECT * INTO target FROM app.coach_classes WHERE id = NEW.class_id;
-  IF NOT FOUND OR target.status <> 'published' OR NOT app.is_screened_adult(target.coach_id) OR (
+  IF NOT FOUND OR target.status <> 'published' OR (
+    NOT app.is_screened_adult(target.coach_id)
+    AND NOT (TG_TABLE_NAME = 'class_rosters' AND TG_OP = 'UPDATE'
+      AND OLD.status = 'enrolled' AND NEW.status = 'attended'
+      AND (OLD.class_id, OLD.player_id) = (NEW.class_id, NEW.player_id))
+  ) OR (
     target.club_id IS NOT NULL AND NOT EXISTS (SELECT FROM app.clubs WHERE id = target.club_id AND is_active)
   ) OR (
     target.court_id IS NOT NULL AND NOT EXISTS (SELECT FROM app.courts WHERE id = target.court_id AND is_active)

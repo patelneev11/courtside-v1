@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS } from './limits.js';
 import {
@@ -68,7 +69,9 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   }
 
   const leaseMs = CLIP_ATTEMPT_TIMEOUT_MS + LEASE_GRACE_MS;
-  const claim = await store.claim(jobId, workerId, Date.now(), leaseMs);
+  // Unique per claim, so an earlier claim by this worker cannot act on a later lease.
+  const owner = `${workerId}:${randomUUID()}`;
+  const claim = await store.claim(jobId, owner, Date.now(), leaseMs);
   if (claim.kind === 'leased') return;
   if (claim.kind === 'done') return queue.delete(delivery.receiptHandle);
   if (claim.kind === 'backoff') {
@@ -78,7 +81,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
 
   const finish = async (outcome: JobOutcome) => {
     const now = Date.now();
-    if (await store.finish(job.id, workerId, outcome, now)) {
+    if (await store.finish(job.id, owner, outcome, now)) {
       emitFinished(deps, job, outcome, now);
       await queue.delete(delivery.receiptHandle);
     }
@@ -89,7 +92,10 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   if (job.attempts >= MAX_ATTEMPTS) return finish({ status: 'failed', reason: 'attempts_exhausted' });
 
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
-  job = await store.startAttempt(job.id, Date.now());
+  const started = await store.startAttempt(job.id, owner, Date.now());
+  // Left on the queue: redelivery resolves whatever state the job is now in.
+  if (!started) return;
+  job = started;
   const call = { type: 'model_call', jobId: job.id, attempt: job.attempts, mode: provider.mode } as const;
 
   let response;
@@ -112,14 +118,14 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
       job.deadlineAt - Date.now() > deps.retryBackoffMs &&
       job.committedMicroUsd + job.worstCaseCallMicroUsd <= job.reservedMicroUsd;
     if (canRetry) {
-      await store.release(job.id, workerId, Date.now() + deps.retryBackoffMs);
+      await store.release(job.id, owner, Date.now() + deps.retryBackoffMs);
       return queue.changeVisibility(delivery.receiptHandle, Math.ceil(deps.retryBackoffMs / 1000));
     }
     return finish({ status: 'failed', reason: timedOut ? 'provider_timeout' : 'provider_error' });
   }
 
   const costMicroUsd = response.usage.modelCostMicroUsd + response.usage.videoCostMicroUsd;
-  await store.settleCall(job.id, job.attempts, costMicroUsd);
+  await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
   deps.onEvent({ ...call, ...response.usage, estimated: false, costMicroUsd });
 
   if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });

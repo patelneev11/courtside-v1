@@ -78,8 +78,8 @@ describe('admission', () => {
     const before = midnight - 1_000;
     await store.admit(request({ clip: { ...clip, uploadCompletedAt: before } }), capped, before);
     await store.claim('job-1', 'worker-1', midnight, 1_000);
-    await store.startAttempt('job-1', midnight);
-    await store.settleCall('job-1', 1, 80);
+    await store.startAttempt('job-1', 'worker-1', midnight);
+    await store.settleCall('job-1', 'worker-1', 1, 80, midnight);
     await store.finish('job-1', 'worker-1', { status: 'failed', reason: 'provider_error' }, midnight);
     const next = request({ idempotencyKey: 'key-2', clip: { ...clip, uploadCompletedAt: before } });
 

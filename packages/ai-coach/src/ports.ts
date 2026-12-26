@@ -32,13 +32,15 @@ export interface JobStore {
   >;
   /**
    * Counts a provider call and commits its worst-case cost until settled. Spend caps count the cost
-   * in the day and month of `now`, not of admission.
+   * in the day and month of `now`, not of admission. Atomically returns null, counting nothing, unless
+   * `owner` holds an unexpired lease and the job is within its deadline and attempt limit.
    */
-  startAttempt(jobId: string, now: number): Promise<ClipAnalysisJob>;
-  settleCall(jobId: string, attempt: number, actualCostMicroUsd: number): Promise<void>;
+  startAttempt(jobId: string, owner: string, now: number): Promise<ClipAnalysisJob | null>;
+  /** False, leaving the worst case committed, if `owner` no longer holds an unexpired lease. */
+  settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number): Promise<boolean>;
   /** Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks. */
   release(jobId: string, owner: string, retryAt: number): Promise<void>;
-  /** Persists the single terminal result. False if the job is already terminal or the lease was lost. */
+  /** Persists the single terminal result. False if the job is already terminal or the lease was lost or expired. */
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
   expireOverdue(now: number): Promise<ClipAnalysisJob[]>;
   /** Authorized status poll: undefined unless the job belongs to userId. */

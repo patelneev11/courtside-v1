@@ -1,9 +1,13 @@
 import { checkCapacity, reservationMicroUsd, validateRequest, type AdmissionTerms, type Usage } from '../admission.js';
-import { CLIP_DEADLINE_MS } from '../limits.js';
+import { CLIP_DEADLINE_MS, MAX_ATTEMPTS } from '../limits.js';
 import type { AdmissionOutcome, JobOutcome, JobStore } from '../ports.js';
 import type { ClipAnalysisJob } from '../schema.js';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'expired']);
+
+function holdsLease(job: ClipAnalysisJob, owner: string, now: number): boolean {
+  return !TERMINAL.has(job.status) && job.lease?.owner === owner && job.lease.expiresAt > now;
+}
 
 /** In-memory fake of the Postgres job store. Not durable. */
 export class InMemoryJobStore implements JobStore {
@@ -92,20 +96,23 @@ export class InMemoryJobStore implements JobStore {
     return { kind: 'claimed' as const, job: structuredClone(job) };
   }
 
-  async startAttempt(jobId: string, now: number) {
+  async startAttempt(jobId: string, owner: string, now: number) {
     const job = this.require(jobId);
+    if (!holdsLease(job, owner, now) || now >= job.deadlineAt || job.attempts >= MAX_ATTEMPTS) return null;
     job.attempts += 1;
     job.committedMicroUsd += job.worstCaseCallMicroUsd;
     this.calls.set(`${jobId}:${job.attempts}`, { recordedAt: now, costMicroUsd: job.worstCaseCallMicroUsd });
     return structuredClone(job);
   }
 
-  async settleCall(jobId: string, attempt: number, actualCostMicroUsd: number) {
+  async settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number) {
     const job = this.require(jobId);
+    if (!holdsLease(job, owner, now)) return false;
     const call = this.calls.get(`${jobId}:${attempt}`);
     if (!call) throw new Error(`Unknown call ${jobId}:${attempt}`);
     job.committedMicroUsd += actualCostMicroUsd - call.costMicroUsd;
     call.costMicroUsd = actualCostMicroUsd;
+    return true;
   }
 
   async release(jobId: string, owner: string, retryAt: number) {
@@ -118,7 +125,7 @@ export class InMemoryJobStore implements JobStore {
 
   async finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {
     const job = this.require(jobId);
-    if (TERMINAL.has(job.status) || job.lease?.owner !== owner) return false;
+    if (!holdsLease(job, owner, now)) return false;
     job.status = outcome.status;
     if (outcome.status === 'succeeded') job.result = outcome.result;
     else job.failureReason = outcome.reason;

@@ -71,6 +71,50 @@ describe('worker', () => {
     expect(await context.store.finish('job-1', 'worker-1', { status: 'failed', reason: 'provider_error' }, NOW)).toBe(false);
   });
 
+  it('rejects attempt start and settlement on an expired or reclaimed lease', async () => {
+    const context = await admitted();
+    const { store } = context;
+    await store.claim('job-1', 'stale', NOW, 1_000);
+    await store.startAttempt('job-1', 'stale', NOW);
+
+    expect(await store.settleCall('job-1', 'stale', 1, 40, NOW + 1_000)).toBe(false);
+    expect(await store.startAttempt('job-1', 'stale', NOW + 1_000)).toBeNull();
+    await store.claim('job-1', 'fresh', NOW + 1_000, 1_000);
+    expect(await store.settleCall('job-1', 'stale', 1, 40, NOW + 1_500)).toBe(false);
+    expect(await store.startAttempt('job-1', 'stale', NOW + 1_500)).toBeNull();
+    expect(await job(context)).toMatchObject({ attempts: 1, committedMicroUsd: 100 });
+    expect(await store.startAttempt('job-1', 'fresh', NOW + 1_500)).toMatchObject({ attempts: 2 });
+  });
+
+  it('does not call the provider when the lease is lost before the attempt starts', async () => {
+    const analyze = vi.fn(mock.analyze.bind(mock));
+    const context = await admitted(provider(analyze));
+    vi.spyOn(context.queue, 'changeVisibility').mockImplementationOnce(async () => {
+      vi.setSystemTime(NOW + 95_000);
+      await context.store.claim('job-1', 'worker-2', Date.now(), 1_000);
+    });
+    await deliver(context);
+
+    expect(analyze).not.toHaveBeenCalled();
+    expect(await job(context)).toMatchObject({ attempts: 0, lease: { owner: 'worker-2' } });
+    expect(context.queue.size).toBe(1);
+  });
+
+  it('cannot settle or finish a call whose job was reclaimed while in flight', async () => {
+    const context = await admitted(
+      provider(async (input) => {
+        vi.setSystemTime(NOW + 95_000);
+        await context.store.claim('job-1', 'worker-2', Date.now(), 1_000);
+        return mock.analyze(input);
+      }),
+    );
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'running', committedMicroUsd: 100, lease: { owner: 'worker-2' } });
+    expect(context.events).toEqual([expect.objectContaining({ type: 'model_call', costMicroUsd: 40 })]);
+    expect(context.queue.size).toBe(1);
+  });
+
   it('times out an attempt at 90 s and aborts the provider', async () => {
     let signal: AbortSignal | undefined;
     const context = await admitted(
@@ -201,8 +245,8 @@ describe('worker', () => {
   it('fails a job whose lease lapsed after two crashed attempts', async () => {
     const context = await admitted();
     await context.store.claim('job-1', 'crashed', NOW, 1);
-    await context.store.startAttempt('job-1', NOW);
-    await context.store.startAttempt('job-1', NOW);
+    await context.store.startAttempt('job-1', 'crashed', NOW);
+    await context.store.startAttempt('job-1', 'crashed', NOW);
     await vi.advanceTimersByTimeAsync(1);
     await deliver(context);
 

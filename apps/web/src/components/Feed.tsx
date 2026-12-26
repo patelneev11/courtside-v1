@@ -2,7 +2,7 @@
 
 import { Badge, Button, Card, EmptyState, Pill, Tabs, Text } from "@courtside/ui/web";
 import Link from "next/link";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api, type ActivitySession, type FeedComment, type FeedPost, type FeedVisibility } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
@@ -162,6 +162,11 @@ function PostCard({ post, isMinor, onDeleted, onUpdate }: {
   const [unavailable, setUnavailable] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const detail = useResource(() => api.feedPost(post.id), detailOpen ? post.id : null);
+  const freshPost = detail.data;
+  const syncPost = useEffectEvent((fresh: FeedPost) => onUpdate(() => fresh));
+  useLayoutEffect(() => {
+    if (freshPost) syncPost(freshPost);
+  }, [freshPost]);
   const postUnavailable = unavailable || (detail.error instanceof AuthError && detail.error.code === "POST_NOT_FOUND");
   const detailId = useId();
   const unavailableNotice = useRef<HTMLDivElement>(null);
@@ -201,24 +206,26 @@ function PostCard({ post, isMinor, onDeleted, onUpdate }: {
 
   if (postUnavailable) return <div tabIndex={-1} ref={unavailableNotice}><Panel><Feedback error="This post is unavailable." /></Panel></div>;
 
-  const displayed = detailOpen && detail.data ? detail.data : post;
   return <Card><div className="cs-stack">
     <div className="cs-row cs-between">
-      <Text variant="subheading">{displayed.authorDisplayName}</Text>
-      <Badge>{displayed.visibility === "private" ? "Private" : "Community"}</Badge>
+      <Text variant="subheading">{post.authorDisplayName}</Text>
+      <Badge>{post.visibility === "private" ? "Private" : "Community"}</Badge>
     </div>
-    <Text variant="caption"><time dateTime={displayed.createdAt}>{day(displayed.createdAt)} at {time(displayed.createdAt)}</time></Text>
-    <p className="cs-feed-text"><Text>{displayed.text}</Text></p>
+    <Text variant="caption"><time dateTime={post.createdAt}>{day(post.createdAt)} at {time(post.createdAt)}</time></Text>
+    <p className="cs-feed-text"><Text>{post.text}</Text></p>
     <div className="cs-row cs-tabs"><button type="button" aria-expanded={detailOpen} aria-controls={detailId}
-      onClick={() => setDetailOpen((open) => !open)}>{detailOpen ? "Close post details" : "View post"}</button></div>
+      disabled={kudos.busy} onClick={() => {
+        if (!detailOpen) detail.retry();
+        setDetailOpen(!detailOpen);
+      }}>{detailOpen ? "Close post details" : "View post"}</button></div>
     <div id={detailId} hidden={!detailOpen}>
       <Feedback loading={detail.loading ? "Loading post…" : undefined}
         error={detail.error ? socialError(detail.error, "We couldn't load this post.", "This post is unavailable.") : undefined} />
-      {!!detail.error && <Button variant="secondary" onPress={detail.retry}>Try again</Button>}
+      {!!detail.error && <Button variant="secondary" disabled={kudos.busy} onPress={detail.retry}>Try again</Button>}
     </div>
     {(post.visibility === "community" || post.viewerIsAuthor) && <div className="cs-row cs-tabs">
       {post.visibility === "community" && <>
-        <Pill selected={post.viewerHasKudos} disabled={kudos.busy || (isMinor && !post.viewerHasKudos)} onPress={toggleKudos}>
+        <Pill selected={post.viewerHasKudos} disabled={detail.loading || kudos.busy || (isMinor && !post.viewerHasKudos)} onPress={toggleKudos}>
           {post.kudosCount} kudos{post.viewerHasKudos ? " — given" : ""}
         </Pill>
         <button type="button" aria-expanded={expanded} aria-controls={commentsId} onClick={() => {

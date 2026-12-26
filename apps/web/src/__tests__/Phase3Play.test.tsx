@@ -153,6 +153,24 @@ it("browses with city/state filters, joins a free league, and shows server stand
   expect(within(standings).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["Rank4", "PlayerSam", "Wins3", "Losses2"]);
 });
 
+it("opens division standings without a stored enrollment and respects the server’s access decision", async () => {
+  const read = vi.fn(() => page({ rank: 1, displayName: "Sam", wins: 3, losses: 0 }));
+  const fetch = backend({
+    "/leagues/league/divisions": () => page({ id: "division", name: "Division A" }, { id: "other", name: "Division B" }),
+    "/leagues/league/divisions/division/standings": read,
+    "/leagues/league/divisions/other/standings": () => fail("FORBIDDEN", 403),
+  });
+  openPlay();
+  await selectLeague();
+  await userEvent.click(await screen.findByRole("button", { name: "View standings for Division A" }));
+  expect(within(await screen.findByRole("table", { name: "Division standings" })).getByText("Sam")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "View standings for Division B" }));
+  await screen.findByText("Standings are only available to eligible division members.");
+  expect(screen.queryByRole("table", { name: "Division standings" })).toBeNull();
+  expect(read).toHaveBeenCalledOnce();
+  expect(fetch.mock.calls.some(([url]) => url.includes("/enrollments"))).toBe(false);
+});
+
 it("reviews the quoted league fee, then waits for server confirmation without offering another payment", async () => {
   const payment = { ...confirmedEntry, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "test-client-secret" },
     pricing: { currency: "USD", totalCents: 2400, subtotalCents: 2200, feeCents: 200 } };

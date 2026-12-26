@@ -76,6 +76,7 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
   const attemptKey = `${enrollmentKey}:attempt`;
   const [storedId, setStoredId] = useState(() => savedEnrollment(enrollmentKey));
   const [created, setCreated] = useState<LeagueEnrollment>();
+  const [selectedDivisionId, setSelectedDivisionId] = useState<string>();
   const [locked, setLocked] = useState(false);
   const [refused, setRefused] = useState(false);
   const [error, setError] = useState("");
@@ -83,6 +84,7 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
   const lookup = useResource(() => api.leagueEnrollment(league.id, storedId!), storedId ?? null);
   const divisions = useResource(() => collect((cursor) => api.leagueDivisions(league.id, { cursor })), league.id);
   const entry = lookup.data ?? created;
+  const divisionId = selectedDivisionId ?? (entry?.status === "confirmed" ? entry.divisionId : null);
 
   async function join() {
     if (entry || storedId || locked || refused || account?.isMinor || write.busy) return;
@@ -139,10 +141,12 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
       {divisions.data?.length === 0 && <Text>No divisions are listed yet.</Text>}
       {!!divisions.data?.length && <ul>{divisions.data.map((division) => <li key={division.id}>
         {division.name} {entry?.status === "confirmed" && entry.divisionId === division.id && <Badge>Your division</Badge>}
+        {!account?.isMinor && <div className="cs-cta"><Button variant="secondary" onPress={() => setSelectedDivisionId(division.id)}>
+          View standings for {division.name}
+        </Button></div>}
       </li>)}</ul>}
     </Panel>
-    {!account?.isMinor && entry?.status === "confirmed" && entry.divisionId &&
-      <Standings leagueId={league.id} divisionId={entry.divisionId} />}
+    {!account?.isMinor && divisionId && <Standings leagueId={league.id} divisionId={divisionId} />}
   </div>;
 }
 
@@ -199,9 +203,12 @@ function EnrollmentStatus({ entry, checkedEntry, league, checking, onCheck }: {
 
 function Standings({ leagueId, divisionId }: { leagueId: string; divisionId: string }) {
   const standings = useResource(() => collect((cursor) => api.divisionStandings(leagueId, divisionId, { cursor })), `${leagueId}:${divisionId}`);
+  const code = errorCode(standings.error);
+  const restricted = code === "FORBIDDEN" || competitionRefused(code);
   return <Panel>
     <Text variant="heading">Standings</Text>
-    <PlayNotice resource={standings} loading="Loading standings…" error="We couldn’t load standings." />
+    {restricted ? <Feedback error="Standings are only available to eligible division members." /> :
+      <PlayNotice resource={standings} loading="Loading standings…" error="We couldn’t load standings." />}
     {standings.data?.length === 0 && <Text>No results yet.</Text>}
     {!!standings.data?.length && <PlayTable label="Division standings" headers={["Rank", "Player", "Wins", "Losses"]}
       rows={standings.data.map(({ rank, displayName, wins, losses }, index) => ({ key: String(index), cells: [rank, displayName, wins, losses] }))} />}

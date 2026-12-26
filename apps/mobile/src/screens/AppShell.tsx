@@ -1,18 +1,24 @@
-import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
-const tabs = ["Book", "Feed", "Profile"] as const;
+const playerTabs = ["Book", "Feed", "Profile"] as const;
+const otherTabs = ["Book", "Profile"] as const;
+type Tab = (typeof playerTabs)[number];
 export type FeedNavigation = { active: boolean; getScrollPosition: () => number; scrollTo: (y: number) => void };
+export const FeedNavigationContext = createContext<FeedNavigation | undefined>(undefined);
 
 export function AppShell({ header, book, feed, profile, justSetUp, initialTab = "Book" }: {
-  header: ReactNode; book: (seePlans: () => void) => ReactNode; feed: (navigation: FeedNavigation) => ReactNode;
+  header: ReactNode; book: (seePlans: () => void) => ReactNode; feed?: ReactNode;
   profile: ReactNode; justSetUp?: boolean; initialTab?: "Book" | "Feed";
 }) {
   const theme = useTheme();
   const { width } = useWindowDimensions();
-  const [tab, setTab] = useState<(typeof tabs)[number]>(initialTab);
-  const [hasOpenedFeed, setHasOpenedFeed] = useState(initialTab === "Feed");
+  const hasFeed = feed !== undefined;
+  const tabs = hasFeed ? playerTabs : otherTabs;
+  const [selectedTab, setTab] = useState<Tab>(hasFeed ? initialTab : "Book");
+  const tab = selectedTab === "Feed" && !hasFeed ? "Book" : selectedTab;
+  const [hasOpenedFeed, setHasOpenedFeed] = useState(tab === "Feed");
   const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const position = useRef(0);
@@ -24,8 +30,8 @@ export function AppShell({ header, book, feed, profile, justSetUp, initialTab = 
     scroll.current?.scrollTo({ y, animated: false });
   }, []);
 
-  function selectTab(name: (typeof tabs)[number]) {
-    if (name === tab) return;
+  function selectTab(name: Tab) {
+    if (name === tab || (name === "Feed" && !hasFeed)) return;
     scrollTo(0);
     setTab(name);
     if (name === "Feed") setHasOpenedFeed(true);
@@ -59,9 +65,11 @@ export function AppShell({ header, book, feed, profile, justSetUp, initialTab = 
             <View ref={content} {...(Platform.OS === "web" ? { tabIndex: -1 } : {})} style={{ gap: spacing.xl }}>
               {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
               <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
-              {hasOpenedFeed && (
+              {hasFeed && hasOpenedFeed && (
                 <View style={{ display: tab === "Feed" ? "flex" : "none" }}>
-                  {feed({ active: tab === "Feed", getScrollPosition, scrollTo })}
+                  <FeedNavigationContext.Provider value={{ active: tab === "Feed", getScrollPosition, scrollTo }}>
+                    {feed}
+                  </FeedNavigationContext.Provider>
                 </View>
               )}
               {hasOpenedProfile && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}

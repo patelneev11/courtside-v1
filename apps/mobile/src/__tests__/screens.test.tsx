@@ -602,6 +602,18 @@ describe("authenticated mobile shell and profile", () => {
     expect(screen.queryByRole("heading", { name: "Masters" })).toBeNull();
   });
 
+  it("keeps Feed and its requests out of coach-only accounts", async () => {
+    restoreAccount({ roles: ["coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(coachProfile)).mockResolvedValueOnce(Response.json(entitlements));
+    render(<App />);
+    const navigation = await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(navigation).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Book", "Profile"]);
+    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
+    await screen.findByRole("heading", { name: "Coach card" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
+  });
+
   it("does not let a late save from the signed-out account bypass the next account's setup", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));

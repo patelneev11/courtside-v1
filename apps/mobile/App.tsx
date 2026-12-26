@@ -148,9 +148,11 @@ export default function App() {
             <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Feed" : "Book"}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
-              feed={(navigation) => <FeedScreen key={session.accessToken} token={session.accessToken}
-                isMinor={session.session.account.isMinor} navigation={navigation} initialRoute={expiredFeed?.route}
-                onSessionExpired={(route) => expireFeed(session.accessToken, route)} />}
+              feed={session.session.account.roles.includes("player") ? (
+                <FeedScreen key={session.accessToken} token={session.accessToken}
+                  isMinor={session.session.account.isMinor} initialRoute={expiredFeed?.route}
+                  onSessionExpired={(route) => expireFeed(session.accessToken, route)} />
+              ) : undefined}
               profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
                 profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} />}
             />

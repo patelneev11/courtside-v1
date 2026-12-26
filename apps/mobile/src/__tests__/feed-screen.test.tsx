@@ -114,6 +114,27 @@ describe("feed screens", () => {
     expect(key(1)).not.toBe(key(2));
   });
 
+  it("preserves Unicode drafts and validates post length in code points", async () => {
+    openFeed();
+    await screen.findByText("No posts yet.");
+    click("New post");
+    const input = field("Post text, required") as HTMLTextAreaElement;
+    const atLimit = "🎾".repeat(2000);
+    const overLimit = `${atLimit}🎾`;
+    expect(input.hasAttribute("maxlength")).toBe(false);
+    change("Post text, required", overLimit);
+    expect(input.value).toBe(overLimit);
+    expect(screen.getByText(`${(2001).toLocaleString()} / ${(2000).toLocaleString()} characters`)).toBeTruthy();
+    click("Publish post");
+    expect(screen.getByText("Enter a post between 1 and 2,000 characters.")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    change("Post text, required", atLimit);
+    fetchMock.mockResolvedValueOnce(Response.json(ownPost, { status: 201 }));
+    click("Publish post");
+    await screen.findByText(ownPost.text);
+    expect(JSON.parse(String(requestInit(1)?.body)).text).toBe(atLimit);
+  });
+
   it("withdraws kudos after lost add eligibility and displays server counts", async () => {
     fetchMock.mockResolvedValueOnce(page([otherPost]))
       .mockResolvedValueOnce(Response.json({ ...otherPost, viewerHasKudos: true }))

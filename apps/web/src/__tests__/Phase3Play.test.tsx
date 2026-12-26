@@ -117,6 +117,21 @@ it("keeps tabs visible during loading and can recover a failed Play request", as
   await screen.findByText("No matches yet.");
 });
 
+it("opens other assigned fixtures even when the next match is awaiting confirmation", async () => {
+  const other = { ...fixture, id: "second", playerB: { userId: "riley", displayName: "Riley" } };
+  const past = { ...confirmed, id: "third" };
+  const read = vi.fn(() => other);
+  backend({ "/matches": () => page(waiting, other, past), "/matches/second": read });
+  openPlay();
+  const next = within(await screen.findByRole("complementary", { name: "Your next action" }));
+  expect(await next.findByRole("button", { name: "Review score" })).toBeTruthy();
+  const assigned = within(screen.getByRole("region", { name: "Other assigned matches" }));
+  expect(assigned.getByRole("button", { name: "View match" })).toBeTruthy();
+  await userEvent.click(assigned.getByRole("button", { name: "Propose a time" }));
+  await screen.findByRole("form", { name: "Propose a time" });
+  expect(read).toHaveBeenCalledOnce();
+});
+
 it("browses with city/state filters, joins a free league, and shows server standings for its assigned division", async () => {
   const browse = vi.fn((url: URL) => url.searchParams.has("city") ? page() : page(league));
   backend({ "/leagues": browse, "POST /leagues/league/enrollments": () => confirmedEntry,

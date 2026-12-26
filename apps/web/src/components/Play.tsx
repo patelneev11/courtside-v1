@@ -50,6 +50,7 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
       match.status === "scheduled" && !!match.scheduledStartsAt && Date.parse(match.scheduledStartsAt) >= checkedAt)
       .sort((a, b) => Date.parse(a.scheduledStartsAt) - Date.parse(b.scheduledStartsAt))[0] ??
     items?.find((match) => match.status === "scheduled" || match.status === "unscheduled");
+  const otherMatches = items?.filter((match) => match.id !== next?.id) ?? [];
 
   return <>
     <Text variant="display">Play</Text>
@@ -76,6 +77,15 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
         </Panel>
       </aside>
       <section className="cs-stack" aria-label="Play activities">
+        {otherMatches.length > 0 && <section className="cs-stack" aria-label="Other assigned matches">
+          <Text variant="heading">Other assigned matches</Text>
+          {otherMatches.map((match) => <Panel key={match.id}>
+            <Text variant="subheading">{matchEvent(match)} · {opponentName(match, viewerId)}</Text>
+            <div><Badge>{matchStatus(match)}</Badge></div>
+            <Text>{match.scheduledStartsAt ? matchDateTime(match.scheduledStartsAt) : "Time not set"}</Text>
+            <div className="cs-cta"><Button onPress={() => openMatch(match.id)}>{matchAction(match)}</Button></div>
+          </Panel>)}
+        </section>}
         <PlayTabs label="Play activities" idPrefix="play" value={tab} onChange={setTab} tabs={[
           { id: "leagues", label: "Leagues", content: <PlayLeagues initialLeagueId={initialLeagueId} /> },
           { id: "gauntlet", label: "Gauntlet", content: <PlayGauntlet onOpenMatch={openMatch} /> },

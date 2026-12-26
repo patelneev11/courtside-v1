@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiCoachScreen } from "../screens/AiCoachScreen";
 import { silhouette, validHud } from "../screens/clip-hud";
@@ -77,6 +77,8 @@ async function consent() {
   fireEvent.click(screen.getByRole("checkbox", { name: "I consent to health data processing" }));
   click("Give consent");
   await screen.findByText("Consent saved.");
+  // RN-web applies a re-enabled button's press handler in an effect.
+  await act(async () => {});
 }
 async function choose() {
   click("Choose a clip");
@@ -196,6 +198,20 @@ describe("AI Coach consent and upload", () => {
     await waitFor(() => expect(FakeUpload.sent).toHaveLength(2));
     const [first, second] = keys("POST", "/ai-coach/clips/uploads");
     expect(second).not.toBe(first);
+  });
+
+  it("gets a fresh grant and keys after admission finds consent was revoked", async () => {
+    routes["POST /ai-coach/jobs"] = [apiError("CONSENT_REQUIRED", 403), accepted];
+    view();
+    await startUpload();
+    act(() => FakeUpload.sent[0].finish());
+    await consent();
+    click("Upload clip");
+    await waitFor(() => expect(FakeUpload.sent).toHaveLength(2));
+    act(() => FakeUpload.sent[1].finish());
+    await waitFor(() => expect(calls("POST", "/ai-coach/jobs")).toHaveLength(2));
+    expect(new Set(keys("POST", "/ai-coach/clips/uploads")).size).toBe(2);
+    expect(new Set(keys("POST", "/ai-coach/jobs")).size).toBe(2);
   });
 
   it("cancels the local transfer without deleting or admitting the clip", async () => {

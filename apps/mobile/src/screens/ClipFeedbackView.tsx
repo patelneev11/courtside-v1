@@ -71,9 +71,9 @@ export function ClipFeedbackView({ token, jobId, onBack, onConsentLost, onRestri
       {result && hud && <>
         <Card>
           <View style={{ gap: spacing.sm }}>
-            <Text variant="heading">Summary</Text>
+            <Text variant="subheading">Summary</Text>
             <Text>{result.summary}</Text>
-            <Text variant="heading">Recommendations</Text>
+            <Text variant="subheading">Recommendations</Text>
             {result.recommendations.length
               ? result.recommendations.slice(0, 8).map((item, index) => <Text key={index}>{index + 1}. {item}</Text>)
               : <Text>No recommendations for this clip.</Text>}

@@ -156,6 +156,8 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       setConsented(false);
       setChecks({ video: false, health: false });
       consentKey.current = undefined;
+      // Revocation fences earlier upload grants, so a retry after regranting needs new keys.
+      if (attempt.current) attempt.current = { uploadKey: bookingKey(), jobKey: bookingKey() };
     }
     setNotice({ code, message: (refusals[code] ?? "We couldn't finish. Check your connection and try again.") + supportText(cause) });
   }
@@ -217,6 +219,8 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
         remember({ uploadId });
       } else if (code === "CLIP_UPLOAD_INCOMPLETE") {
         if (attempt.current?.upload) remember({ uploadId });
+      } else if (code === "CONSENT_REQUIRED") {
+        remember({ uploadId });
       } else {
         remember({ uploadId, jobKey, retryAt: retryTime(cause), refusal: code });
       }

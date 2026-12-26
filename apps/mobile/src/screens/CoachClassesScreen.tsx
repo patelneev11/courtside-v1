@@ -56,7 +56,7 @@ function Roster({ token, item, onBack }: { token: string; item: CoachClass; onBa
       {count === 0 && <Text>No confirmed players yet.</Text>}
       {list.page?.items.map((entry, index) => <Card key={`${entry.enrolledAt}-${index}`}>
         <Text variant="subheading">{entry.displayName}</Text>
-        <Text>Enrolled {new Date(entry.enrolledAt).toLocaleDateString()}</Text>
+        <Text>Enrolled {new Date(entry.enrolledAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</Text>
       </Card>)}
       {list.page?.nextCursor && <Button variant="secondary" loading={list.busy} onPress={() => { void list.more(); }}>More players</Button>}
       <Button variant="ghost" onPress={onBack}>Back to classes</Button>

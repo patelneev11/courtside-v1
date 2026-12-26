@@ -7,7 +7,7 @@ These rules apply to every spec in this folder.
 | [Foundation](foundation.md) | Web and mobile sign-up, sign-in and role onboarding |
 | [Book and Profile](book-and-profile.md) | Courts, coaches, classes, payments, confirmations and player profile |
 
-Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). `packages/ui` names match [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), which was not merged when these specs were written. Re-check them if it changes.
+Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). `packages/ui` names match [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), which was not merged when these specs were written. Re-check them if it changes. Auth fields, limits and error codes follow the API contract in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11), also not merged.
 
 ## Components and tokens
 
@@ -89,8 +89,9 @@ PR #5 does not provide these. They are UI/UX work to land before the screens tha
 
 | Addition | Why | Needed for |
 | --- | --- | --- |
-| `Input`: `autoComplete` / `textContentType`, `ref`, password show/hide | WCAG 1.3.5, moving focus to errors, autofill | Foundation |
+| `Input`: `autoComplete` / `textContentType`, `inputMode`, `ref`, password show/hide | WCAG 1.3.5, moving focus to errors, autofill | Foundation |
 | `RadioGroup` (card options) and `Checkbox` | Role choice, player card, filters | Foundation |
+| Date of birth field group (shared legend and error) | One labelled group for Month, Day, Year | Foundation |
 | `Select` | State, rating band, time filters | Foundation |
 | `Button`: `accessibilityLabel`, selected/pressed state | Contextual names, time-slot chips | Foundation, Book |
 | `Link` | Accessible in-text and row navigation | Foundation |
@@ -105,9 +106,12 @@ Screens must not guess these. Each needs an answer before the affected part is b
 
 | # | Question | Owner | Spec behavior until answered |
 | --- | --- | --- | --- |
-| 1 | Which sign-in methods: email and password only, or also Apple/Google or magic link? Is email verification required? Password rules? | CEO, Architect | Email and password; verification screen only if the API requires it; rules text comes from the API. No social buttons. |
-| 2 | Is password reset in Foundation? | CEO | Specified; ship the link only with a working reset endpoint. |
-| 3 | How is age captured for `is_minor`, and what may minors do? Consent and terms wording. | Founder, Security & Privacy | No age field designed. Consent line is a placeholder. |
+| 1 | Sign-in methods. PR #11 defines email and password (12–128 characters) and email verification that does not block sign-in. Are Apple/Google or magic link ever wanted? | CEO, Architect | Follow PR #11. No social buttons. |
+| 2 | Is password reset in Foundation? PR #11 has no endpoint; a future one must enforce 12–128. | CEO, Architect | Specified; ship the link only with a working reset endpoint. |
+| 3 | Consent and terms wording, including approval of the birth date helper and under-13 copy. | Founder, Security & Privacy | Consent line is a placeholder. |
 | 4 | Masters booking fee ("~1–2%"), the peak-hour and class priority rules, and cancellation/refund policy. | Founder | All amounts, windows and policy text come from the API. Nothing is hard-coded. |
 | 5 | Split payments: share amounts, deadline, and what happens if a partner does not pay. | CEO, Payments | Split option stays hidden until defined. |
 | 6 | Native tier upgrades use store billing (ADR 0004, founder gate). | Founder | "See plans" shows the current plan only until approved. |
+| 7 | Should a refused under-13 applicant be blocked from retrying with another date? PR #11 defines no retry block. | Security & Privacy | No retry link; no device marker is stored. |
+| 8 | Accounts created before age screening need a recheck (PR #11 denies them lessons, classes and coach publishing with `AGE_INELIGIBLE`). No recheck endpoint or screen exists. | Architect, Security & Privacy | Not designed. |
+| 9 | [Book and Profile](book-and-profile.md) does not yet cover `AGE_INELIGIBLE` or `MINOR_BOOKING_RESTRICTED` (no one-to-one lessons for ages 13–17). | UI/UX | Update before booking screens are built. |

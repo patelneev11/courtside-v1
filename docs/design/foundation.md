@@ -2,17 +2,18 @@
 
 Phase 1, web (`apps/web`) and mobile (`apps/mobile`). Exit check: sign-up works on both in staging. Read the [shared conventions](README.md) first; they cover tokens, layout widths, offline, contrast and accessibility rules.
 
+Request fields, limits and error codes follow the API contract in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11) (`docs/api/openapi.yaml`), not merged when this was written.
+
 ## Flow
 
 ```text
-Welcome → Sign up → [Check your email] → Choose role → Player setup → Book
-                                                     → Coach setup  → Coach home
-Welcome → Sign in → (no role yet) Choose role
-                  → (role, setup unfinished) that setup step
-                  → Book (player) or Coach home (coach)
+Welcome → Choose role → Sign up → Check your email → Sign in
+                                → (under 13) Can't create an account
+Sign in → (role, setup unfinished) that setup step
+        → Book (player) or Coach home (coach)
 ```
 
-The API owns identity and roles. A person picks `player` or `coach` here; `admin` is never offered. Adding a second role later is not part of this spec.
+The API owns identity, roles and age eligibility. A person picks `player` or `coach` before sign-up because both are sent in one request; `admin` is never offered. Sign-up does not start a session. Adding a second role later is not part of this spec.
 
 Web routes and native screens use the same names, order and copy. Signed-out screens have no tab bar or navigation.
 
@@ -27,70 +28,12 @@ Title **Courtside**. Body: "Book courts, lessons and classes near you." Primary 
 | Empty | N/A (static) |
 | Loading | While checking an existing session, show "Loading…" and no buttons; then route per the flow. |
 | Error | Session check fails: show the normal screen. |
-| Success | Buttons open Sign up or Sign in. |
+| Success | Buttons open Choose role or Sign in. |
 | Locked by tier | N/A |
 
 Screen reader: title is the heading; the two buttons read "Create account" and "Sign in".
 
-## 2. Sign up
-
-Title **Create your account**.
-
-| Field | `Input` | Autofill | Helper / error |
-| --- | --- | --- | --- |
-| Name | `text`, required | `name` | "Enter your name." |
-| Email | `email`, required | `email` | "Enter an email address, like name@example.com." |
-| Password | `password`, required | `new-password` | Helper: `{password rules}`. Error: the failed rule. |
-
-Consent line above the button: `{approved terms and privacy wording}` (founder gate; do not ship placeholder text). Primary: "Create account". Below: "Already have an account? **Sign in**".
-
-| State | Behavior |
-| --- | --- |
-| Empty | Blank fields; button enabled. Validate on submit, then re-validate a field when it changes. |
-| Loading | Button `loading`, label "Creating account"; fields disabled. |
-| Error | Field errors inline. Account cannot be created: "We couldn't create an account with that email. Try signing in or use another email." Too many tries: "Too many attempts. Wait a few minutes and try again." Other: "Something went wrong. Try again." |
-| Success | Go to Check your email if verification is required, otherwise Choose role. |
-| Locked by tier | N/A |
-
-## 3. Check your email
-
-Shown only if the API requires verification. Title **Check your email**. Body: "We sent a link to {email}. Open it to continue." Secondary "Send again"; ghost "Use a different email".
-
-| State | Behavior |
-| --- | --- |
-| Empty | N/A |
-| Loading | "Send again" shows "Sending". |
-| Error | "We couldn't send the email. Try again." Expired link: "That link has expired." with "Send a new link". |
-| Success | `Alert success`: "Email sent." When the link is opened: "Email confirmed." with "Continue". |
-| Locked by tier | N/A |
-
-The link must work when opened on a different device from the one used to sign up.
-
-## 4. Sign in
-
-Title **Sign in**. Fields: Email (`email`, autofill `email`/`username`), Password (`password`, `current-password`). Primary "Sign in". Links: "Forgot password?" (see open decision 2) and "New to Courtside? **Create account**".
-
-| State | Behavior |
-| --- | --- |
-| Empty | Blank fields; errors only after submit: "Enter your email.", "Enter your password." |
-| Loading | Label "Signing in"; fields disabled. |
-| Error | `Alert error` above the form: "Email or password is incorrect." Never say which. Keep the email, clear the password, focus the password. Rate limit and generic copy as in Sign up. |
-| Success | Route by the flow above, or back to the screen that required sign-in. |
-| Locked by tier | N/A |
-
-## 5. Forgot and reset password
-
-**Forgot:** title **Reset your password**; Email field; primary "Send reset link"; ghost "Back to sign in". **Reset** (from the link): title **Choose a new password**; New password (`new-password`, helper `{password rules}`); primary "Save password".
-
-| State | Behavior |
-| --- | --- |
-| Empty | Blank field. |
-| Loading | "Sending" / "Saving". |
-| Error | "Something went wrong. Try again." Invalid or expired link: "That link has expired." with "Send a new link". |
-| Success | Forgot: "If an account exists for {email}, we sent a reset link." (same text either way). Reset: "Password saved. Sign in with your new password." |
-| Locked by tier | N/A |
-
-## 6. Choose role
+## 2. Choose role
 
 Title **How will you use Courtside?** A `RadioGroup` of two cards, stacked on phones and side by side from 768 px:
 
@@ -99,17 +42,133 @@ Title **How will you use Courtside?** A `RadioGroup` of two cards, stacked on ph
 | `player` | I'm a player | Book courts, lessons and classes. |
 | `coach` | I'm a coach | Set up your profile to teach on Courtside. |
 
-Selected card: 2 px `primary` border, radio mark and the word "Selected". Nothing is preselected. Primary "Continue".
+Selected card: 2 px `primary` border, radio mark and the word "Selected". Nothing is preselected. Primary "Continue"; ghost "Back". Nothing is saved until Sign up.
 
 | State | Behavior |
 | --- | --- |
 | Empty | No selection. Submitting shows "Choose player or coach." |
-| Loading | "Continue" shows "Saving". |
-| Error | "We couldn't save your choice. Try again." Selection is kept. |
-| Success | Go to that role's setup. |
+| Loading | N/A (no request) |
+| Error | Only the empty-selection message. |
+| Success | Go to Sign up with the role. |
 | Locked by tier | N/A. Both roles are free. |
 
 Screen reader: a radio group named by the title; each option reads title, description, "1 of 2" and checked state. Arrow keys move between options on web.
+
+## 3. Sign up
+
+Title **Create your account**. Above the form: "Signing up as a {player or coach}." with ghost "Change".
+
+| Field | Control | Autofill (web) | Helper / errors |
+| --- | --- | --- | --- |
+| Name (optional) | `Input text` | `name` | None. |
+| Email | `Input email`, required | `email` | "Enter your email." "Enter an email address, like name@example.com." |
+| Password | `Input password`, required | `new-password` | See Password. |
+| Date of birth | Month, Day, Year, all required | `bday-month`, `bday-day`, `bday-year` | See Date of birth. |
+
+Consent line above the button: `{approved terms and privacy wording}` (founder gate; do not ship placeholder text). Primary: "Create account". Below: "Already have an account? **Sign in**".
+
+The request sends `email`, `password`, `role`, `dateOfBirth` (`YYYY-MM-DD`) and `name` if entered.
+
+### Password
+
+12 to 128 characters. Helper, always visible before typing: "Use 12 to 128 characters." Errors: "Enter a password." "Use at least 12 characters." "Use 128 characters or fewer."
+
+- No composition rules, strength meter or "confirm password" field.
+- Do not set `maxLength` on the field; it silently cuts pasted passwords. Show the error instead.
+- Spaces are allowed; do not trim.
+- "Show" / "Hide" button, at least 44 × 44 px, named "Show password" / "Hide password". Paste and password managers work.
+
+### Date of birth
+
+Three numeric text fields in one group labelled **Date of birth**, in the device locale's order. Helper: "We use this to check which account you can have. We don't save your birth date."
+
+- Neutral age screen: start empty, with no prefill, default date or calendar picker. Do not mention 13 or 18 before submission.
+- The client checks only that the date is complete, real and not in the future. The server decides age (calendar years, current UTC date); the client never calculates or caches it.
+- Never put the value in storage, saved drafts, URLs, logs, error reports or analytics. It is never shown again.
+- Errors, one message for the group: "Enter your date of birth." "Enter a real date, including a 4-digit year." "Your date of birth can't be in the future."
+
+Accessibility: web uses `fieldset` and `legend` with visible "Month", "Day" and "Year" labels; on native each field is named "Date of birth, month" (and so on). Use a numeric keypad (`inputMode="numeric"`, not a spinner). Do not auto-advance between fields. The helper and group error are read with each field; only the wrong field is marked invalid, and focus moves to the first one. Each field is at least 44 px high and wide, and the group wraps at 320 px.
+
+### States
+
+| State | Behavior |
+| --- | --- |
+| Empty | Blank fields; button enabled. Validate on submit, then re-validate a field (or the whole date group) when it changes. |
+| Loading | Button `loading`, label "Creating account"; fields disabled. Submit once. |
+| Error | Field errors inline; see the table below. Keep all entries, except after `AGE_INELIGIBLE`. |
+| Success | Clear the password and birth date from memory; go to Check your email. |
+| Locked by tier | N/A |
+
+| API response | Behavior and copy |
+| --- | --- |
+| `400 VALIDATION_ERROR` | Put the message on the named field; otherwise "Check your details and try again." |
+| `403 AGE_INELIGIBLE` | Clear the form and replace it with Can't create an account. |
+| `403 ROLE_INELIGIBLE` | `Alert error`: "Coach accounts are for people 18 or older. You can sign up as a player." `Button secondary` "Sign up as a player" switches the role and keeps the other entries; the person still presses "Create account". |
+| `409 EMAIL_IN_USE` | On the email field: "We couldn't create an account with that email. Try signing in or use another email." |
+| `429 RATE_LIMITED` | "Too many attempts. Wait a few minutes and try again." |
+| Anything else | "Something went wrong. Try again." |
+
+### Can't create an account
+
+Under 13. Title **We can't create an account for you**. Body: "You don't meet the requirements to create a Courtside account." One button, ghost "Back to start" (Welcome). No retry link, date field, parental-consent path or override. Nothing is created and no email is sent. Focus moves to the title.
+
+| State | Behavior |
+| --- | --- |
+| Empty | N/A |
+| Loading | N/A |
+| Error | This screen is the result; no further errors. |
+| Success | N/A |
+| Locked by tier | N/A. A plan cannot change this. |
+
+### Accounts for ages 13–17
+
+Sign-up is the same and succeeds for players only. The server sets `isMinor`; the client cannot write it.
+
+- Account and profile are private. Never show age, a "minor" badge or participation data to others.
+- No coach sign-up and no public coach profile.
+- The API may refuse a booking or class (`MINOR_BOOKING_RESTRICTED`). One-to-one lessons are refused.
+
+## 4. Check your email
+
+Shown after sign-up. Title **Check your email**. Body: "We sent a link to {email}. Open it to confirm your address." Primary "Continue to sign in" (email prefilled); secondary "Send again"; ghost "Use a different email" (Sign up).
+
+| State | Behavior |
+| --- | --- |
+| Empty | N/A |
+| Loading | "Send again" shows "Sending". Opening the link: "Confirming your email…". |
+| Error | "We couldn't send the email. Try again." Rate limit as in Sign up. `VERIFICATION_TOKEN_INVALID`: "That link has expired or was already used." with an email field and "Send a new link". |
+| Success | Resend: "If this address needs confirming, we sent a link." Link confirmed: "Email confirmed." with "Continue to sign in" (confirming does not sign in). |
+| Locked by tier | N/A |
+
+The link must work when opened on a different device from the one used to sign up.
+
+## 5. Sign in
+
+Title **Sign in**. Fields: Email (`email`, autofill `email`/`username`), Password (`password`, `current-password`). Primary "Sign in". Links: "Forgot password?" (see open decision 2) and "New to Courtside? **Create account**".
+
+Do not apply the 12-character minimum here; the API accepts 1–128 and decides. Web gets a CSRF token before signing in and uses the session cookie; native keeps its bearer credential in OS secure storage.
+
+| State | Behavior |
+| --- | --- |
+| Empty | Blank fields (email prefilled after sign-up); errors only after submit: "Enter your email.", "Enter your password." |
+| Loading | Label "Signing in"; fields disabled. |
+| Error | `INVALID_CREDENTIALS`: `Alert error` above the form, "Email or password is incorrect." Never say which. Keep the email, clear the password, focus the password. `RATE_LIMITED` and other errors (including `CSRF_INVALID`, after fetching a new token): copy as in Sign up. |
+| Success | Route by the flow above, or back to the screen that required sign-in. |
+| Locked by tier | N/A |
+
+## 6. Forgot and reset password
+
+The API contract has no reset endpoint yet (open decision 2).
+
+**Forgot:** title **Reset your password**; Email field; primary "Send reset link"; ghost "Back to sign in". **Reset** (from the link): title **Choose a new password**; New password (`new-password`, same 12–128 rules, copy and show/hide control as [Password](#password)); primary "Save password".
+
+| State | Behavior |
+| --- | --- |
+| Empty | Blank field. |
+| Loading | "Sending" / "Saving". |
+| Error | Password errors as in Sign up. "Something went wrong. Try again." Invalid or expired link: "That link has expired." with "Send a new link". |
+| Success | Forgot: "If an account exists for {email}, we sent a reset link." (same text either way). Reset: "Password saved. Sign in with your new password." |
+| Locked by tier | N/A |
 
 ## 7. Player setup
 
@@ -117,7 +176,7 @@ Three steps (the player card). Header: `caption` "Step {n} of 3", title, "Back" 
 
 | Step | Title | Fields (profile column) |
 | --- | --- | --- |
-| 1 | About you | Display name (`display_name`, required, prefilled from sign-up); City (`home_city`), State (`home_state`), ZIP (`home_zip`); "Search radius (miles)" number 1–100, default 15 (`home_radius_miles`) |
+| 1 | About you | Display name (`display_name`, required, prefilled from the sign-up name if given); City (`home_city`), State (`home_state`), ZIP (`home_zip`); "Search radius (miles)" number 1–100, default 15 (`home_radius_miles`) |
 | 2 | How you play | Dominant hand: Right, Left, Ambidextrous. Backhand: One-handed, Two-handed. Preferred surface: Hard, Clay, Grass, Indoor, Any. |
 | 3 | Your level | "Self-reported UTR (optional)" (`self_reported_utr`); "Self-reported NTRP (optional)" (`self_reported_ntrp`); "Your skill band": 3.0, 3.5, 4.0, 4.5 (ADR 0007). Helper: "A starting point only. Your Courtside rating stays provisional until five rated matches." |
 
@@ -135,11 +194,11 @@ Accessibility: "Step 2 of 3, How you play" is announced on step change; each cho
 
 ## 8. Coach setup
 
-One step; the rest of the coach profile belongs to the Phase 5 coach app. Title **Set up your coach profile**. Fields: Display name (required), City (required), State (required). No ZIP (not writable for coaches in the core schema), rates, certifications or payout setup here. New profiles stay private (`is_public = false`). Primary "Finish".
+One step; the rest of the coach profile belongs to the Phase 5 coach app. Title **Set up your coach profile**. Only adults reach this step. Fields: Display name (required), City (required), State (required). No ZIP (not writable for coaches in the core schema), rates, certifications or payout setup here. New profiles stay private (`is_public = false`). Primary "Finish".
 
 | State | Behavior |
 | --- | --- |
-| Empty | Display name prefilled from sign-up. |
+| Empty | Display name prefilled from the sign-up name if given. |
 | Loading | "Saving". |
 | Error | "Enter a display name." "Enter your city." "Enter your state." "We couldn't save your profile. Try again." |
 | Success | Go to Coach home. |
@@ -159,7 +218,10 @@ Title **You're set up, {display name}**. Body: "Your profile is private. Coachin
 
 ## Acceptance checks
 
-- [ ] A new player and a new coach can each sign up, pick a role and finish setup on web and mobile.
+- [ ] A new player and a new coach can each pick a role, sign up, sign in and finish setup on web and mobile.
+- [ ] Under 13 is refused with nothing created; ages 13–17 can sign up as a player and not as a coach (boundary dates tested against the API).
+- [ ] Passwords of 11 and 129 characters are refused; 12 and 128 are accepted, including pasted ones.
+- [ ] The birth date appears in no storage, log or analytics event.
 - [ ] Sign-in resumes unfinished onboarding at the right step.
 - [ ] Every state above renders in light and dark mode (screenshots on the UI PR).
 - [ ] Each flow is completed with keyboard only, VoiceOver and TalkBack.

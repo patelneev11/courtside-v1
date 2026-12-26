@@ -2,17 +2,37 @@ export type ClipPolicy = {
   maxBytes: number;
   maxDurationMs: number;
   contentTypes: readonly string[];
-  consentVersion: string;
 };
+
+export type ConsentNotice = { version: string; text: string };
+
+export async function fetchConsentNotice(staleVersion?: string): Promise<ConsentNotice | undefined> {
+  const url = process.env.NEXT_PUBLIC_AI_COACH_CONSENT_NOTICE_URL?.trim();
+  if (!url?.startsWith("https://")) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(url, { credentials: "omit", cache: "no-store", signal: controller.signal });
+    if (!response.ok) return;
+    const notice = await response.json() as Partial<ConsentNotice> | null;
+    if (typeof notice?.version !== "string" || typeof notice.text !== "string") return;
+    const version = notice.version.trim();
+    const text = notice.text.trim();
+    if (version && version.length <= 64 && version !== staleVersion && text) return { version, text };
+  } catch {
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function configuredClipPolicy(): ClipPolicy | null {
   const maxBytes = Number(process.env.NEXT_PUBLIC_AI_COACH_MAX_CLIP_BYTES);
   const maxDurationMs = Number(process.env.NEXT_PUBLIC_AI_COACH_MAX_CLIP_DURATION_MS);
   const contentTypes = (process.env.NEXT_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES ?? "").split(",").map((type) => type.trim()).filter(Boolean);
-  const consentVersion = process.env.NEXT_PUBLIC_AI_COACH_CONSENT_VERSION?.trim();
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || !Number.isSafeInteger(maxDurationMs) || maxDurationMs <= 0 ||
-    !contentTypes.length || !contentTypes.every((type) => /^video\/[\w.+-]+$/.test(type)) || !consentVersion || consentVersion.length > 64) return null;
-  return { maxBytes, maxDurationMs, contentTypes, consentVersion };
+    !contentTypes.length || !contentTypes.every((type) => /^video\/[\w.+-]+$/.test(type))) return null;
+  return { maxBytes, maxDurationMs, contentTypes };
 }
 
 export function clipSize(bytes: number) {

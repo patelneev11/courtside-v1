@@ -1,10 +1,9 @@
 "use client";
 
 import { Button, Text } from "@courtside/ui/web";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { api, uploadAiCoachClip, type ClipJob, type ClipUpload } from "@/lib/api";
-import { clipDuration, clipSize, readClipDuration, retryAt, validateClip, type ClipPolicy } from "@/lib/ai-coach";
+import { clipDuration, clipSize, fetchConsentNotice, readClipDuration, retryAt, validateClip, type ClipPolicy, type ConsentNotice } from "@/lib/ai-coach";
 import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
 import { AiCoachFeedback } from "./AiCoachFeedback";
@@ -147,6 +146,10 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   const [feedback, setFeedback] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const [consent, setConsent] = useState({ video: false, health: false });
+  const [consentNotice, setConsentNotice] = useState<ConsentNotice>();
+  const [staleVersion, setStaleVersion] = useState<string>();
+  const [noticeUnavailable, setNoticeUnavailable] = useState(false);
+  const [noticeRevision, setNoticeRevision] = useState(0);
   const [action, setAction] = useState<Action>();
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
@@ -162,7 +165,6 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   const root = useRef<HTMLDivElement>(null);
   const focused = useRef<Element>(null);
   const consentError = useRef<HTMLDivElement>(null);
-  const router = useRouter();
   const { job, error: statusError, refresh, invalidate } = useClipJob(isMinor ? undefined : current.jobId);
   if (statusError?.code && isMinorCode(statusError.code) && restriction !== statusError.code) setRestriction(statusError.code);
   const restricted = isMinor ? "MINOR_AI_COACH_RESTRICTED" : restriction;
@@ -172,6 +174,18 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   const consentRequired = needsConsent(notice.code);
   const uploadId = job?.uploadId ?? pendingUploadId ?? current.uploadId;
   const awaitingAdmission = !!current.pending;
+  const showConsent = !current.jobId && !restricted && !locked && consentRequired && !!policy;
+
+  useEffect(() => {
+    if (!showConsent || consentNotice) return;
+    let active = true;
+    void fetchConsentNotice(staleVersion).then((updated) => {
+      if (!active) return;
+      setConsentNotice(updated);
+      setNoticeUnavailable(!updated);
+    });
+    return () => { active = false; };
+  }, [showConsent, consentNotice, staleVersion, noticeRevision]);
 
   useEffect(() => {
     const node = focused.current;
@@ -206,6 +220,14 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
     if (accountId) {
       try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch {}
     }
+  }
+
+  function dropStaleConsent() {
+    consentKey.current = null;
+    setConsent({ video: false, health: false });
+    if (consentNotice) setStaleVersion(consentNotice.version);
+    setConsentNotice(undefined);
+    setNoticeUnavailable(false);
   }
 
   async function selectClip(event: ChangeEvent<HTMLInputElement>) {
@@ -285,11 +307,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
         const next = submissionNotice(failure, !!pending);
         if (next.code && isMinorCode(next.code)) setRestriction(next.code);
         if (needsConsent(next.code)) setConsentFailures((count) => count + 1);
-        if (next.code === "CONSENT_VERSION_MISMATCH") {
-          consentKey.current = null;
-          setConsent({ video: false, health: false });
-          router.refresh();
-        }
+        if (next.code === "CONSENT_VERSION_MISMATCH") dropStaleConsent();
         if (next.code === "CLIP_UPLOAD_EXPIRED") {
           if (submission) Object.assign(submission, { upload: undefined, uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() });
           remember({ uploadId: pending?.uploadId });
@@ -318,11 +336,11 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   }
 
   async function grant() {
-    if (!policy || !consent.video || !consent.health || work) return;
+    if (!policy || !consentNotice || !consent.video || !consent.health || work) return;
     setWork("consent");
     announce("Saving consent…");
     try {
-      await api.grantAiCoachConsent({ policyVersion: policy.consentVersion, video: true, health: true }, consentKey.current ??= crypto.randomUUID());
+      await api.grantAiCoachConsent({ policyVersion: consentNotice.version, video: true, health: true }, consentKey.current ??= crypto.randomUUID());
       consentKey.current = null;
       setConsent({ video: false, health: false });
       setNotice({});
@@ -331,11 +349,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
       const code = failure instanceof AuthError ? failure.code : undefined;
       announce("");
       if (code && isMinorCode(code)) setRestriction(code);
-      if (code === "CONSENT_VERSION_MISMATCH") {
-        consentKey.current = null;
-        setConsent({ video: false, health: false });
-        router.refresh();
-      }
+      if (code === "CONSENT_VERSION_MISMATCH") dropStaleConsent();
       setConsentFailures((count) => count + 1);
       setNotice({ code: isMinorCode(code) || needsConsent(code) ? code : "CONSENT_REQUIRED",
         message: code === "CONSENT_VERSION_MISMATCH" ? consentMismatchMessage : "We couldn't save your consent. Try again." });
@@ -416,11 +430,21 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
           !policy && !awaitingAdmission ? <Text>Clip limits are unavailable right now.</Text> : consentRequired && policy ?
             <div className="cs-stack">
               <h3>AI Coach consent</h3>
-              <Text>Allow Courtside to process your video and health data for AI Coach clip analysis only. You can withdraw consent at any time.</Text>
-              <label className="cs-row cs-check cs-consent"><input type="checkbox" checked={consent.video} onChange={(event) => setConsent({ ...consent, video: event.target.checked })} /> I agree to video processing.</label>
-              <label className="cs-row cs-check cs-consent"><input type="checkbox" checked={consent.health} onChange={(event) => setConsent({ ...consent, health: event.target.checked })} /> I agree to health data processing.</label>
+              {consentNotice && <>
+                <Text><span className="cs-consent-text">{consentNotice.text}</span></Text>
+                <Text variant="caption">Notice version {consentNotice.version}</Text>
+                <label className="cs-row cs-check cs-consent"><input type="checkbox" checked={consent.video} onChange={(event) => setConsent({ ...consent, video: event.target.checked })} /> I agree to video processing.</label>
+                <label className="cs-row cs-check cs-consent"><input type="checkbox" checked={consent.health} onChange={(event) => setConsent({ ...consent, health: event.target.checked })} /> I agree to health data processing.</label>
+              </>}
               <div ref={consentError} tabIndex={-1}><Feedback error={notice.message} /></div>
-              <div><Button loading={work === "consent"} disabled={!consent.video || !consent.health} onPress={grant}>{work === "consent" ? "Saving consent…" : "Grant consent"}</Button></div>
+              {consentNotice ? <div><Button loading={work === "consent"} disabled={!consent.video || !consent.health} onPress={grant}>{work === "consent" ? "Saving consent…" : "Grant consent"}</Button></div> :
+                noticeUnavailable ? <>
+                  <Feedback error="The approved consent notice isn't available yet. Try again later." />
+                  <div><Button variant="secondary" onPress={() => {
+                    setNoticeUnavailable(false);
+                    setNoticeRevision((value) => value + 1);
+                  }}>Reload consent notice</Button></div>
+                </> : <Feedback loading="Loading consent notice…" />}
             </div> :
             <>
               {policy && <Text>Accepted formats: {policy.contentTypes.join(", ")}. Up to {clipSize(policy.maxBytes)}. Up to {clipDuration(policy.maxDurationMs)}.</Text>}

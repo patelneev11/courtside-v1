@@ -13,3 +13,4 @@
 .cs-clip-skeleton span { height: var(--cs-space-lg); background: var(--cs-color-background); border-radius: var(--cs-radius-control); }
 .cs-clip-skeleton span:last-child { width: 60%; }
 .cs-check.cs-consent { flex-wrap: nowrap; }
+.cs-consent-text { white-space: pre-line; overflow-wrap: anywhere; }

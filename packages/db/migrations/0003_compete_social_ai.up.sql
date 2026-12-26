@@ -622,11 +622,11 @@ CREATE INDEX workout_logs_user_time_idx ON app.workout_logs (user_id, created_at
 
 -- Helpers
 
--- False for minors and unknown users. The owner can only see adult rows (users_read_directory_adults).
+-- False for minors, unscreened and unknown users.
 CREATE FUNCTION app_private.is_adult(subject uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
-  SELECT EXISTS (SELECT FROM app.users WHERE id = subject AND NOT is_minor);
+  SELECT app.is_screened_adult(subject);
 $$;
 
 CREATE FUNCTION app_private.is_blocked(other uuid) RETURNS boolean
@@ -653,8 +653,8 @@ AS $$
   );
 $$;
 
--- Applies to every writer, including courtside_service: junior divisions hold only minors, and
--- every other pairing, match or matching record holds only adults.
+-- Applies to every writer, including courtside_service: junior divisions hold only screened minors,
+-- and every other pairing, match or matching record holds only screened adults.
 CREATE FUNCTION app_private.enforce_age_separation() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
@@ -673,7 +673,9 @@ BEGIN
     CONTINUE WHEN old_data ->> column_name = record_data ->> column_name
       AND old_data ->> 'division_id' IS NOT DISTINCT FROM record_data ->> 'division_id';
     subject := (record_data ->> column_name)::uuid;
-    IF subject IS NOT NULL AND app_private.is_adult(subject) = junior THEN
+    IF subject IS NOT NULL AND NOT EXISTS (
+      SELECT FROM app.users WHERE id = subject AND age_screened_at IS NOT NULL AND is_minor = junior
+    ) THEN
       RAISE EXCEPTION 'Age group not allowed in %', TG_TABLE_NAME USING ERRCODE = 'check_violation';
     END IF;
   END LOOP;

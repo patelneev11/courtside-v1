@@ -84,10 +84,12 @@ $$;
 \echo 'PASS: every app table forces RLS; Phase 3-5 fixture counts and role privileges'
 
 -- Two junior players for age separation.
-INSERT INTO app.users (id, name, email, is_minor) VALUES
-  ('00000000-0000-4000-8000-000000000006', 'Junior One', 'junior1@example.test', true),
-  ('00000000-0000-4000-8000-000000000007', 'Junior Two', 'junior2@example.test', true);
+INSERT INTO app.users (id, name, email, is_minor, age_screened_at) VALUES
+  ('00000000-0000-4000-8000-000000000006', 'Junior One', 'junior1@example.test', true, now()),
+  ('00000000-0000-4000-8000-000000000007', 'Junior Two', 'junior2@example.test', true, now()),
+  ('00000000-0000-4000-8000-000000000008', 'Unscreened', 'unscreened@example.test', false, NULL);
 INSERT INTO app.user_roles (user_id, role) VALUES
+  ('00000000-0000-4000-8000-000000000008', 'player'),
   ('00000000-0000-4000-8000-000000000006', 'player'),
   ('00000000-0000-4000-8000-000000000007', 'player');
 INSERT INTO app.player_profiles (user_id, display_name) VALUES
@@ -339,6 +341,31 @@ END;
 $$;
 \echo 'PASS: minors are private by default and limited to junior divisions'
 
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000008';
+
+DO $$
+DECLARE
+  me constant uuid := '00000000-0000-4000-8000-000000000008';
+  division text;
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT id FROM app.gauntlet_posts', 0);
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.follows (follower_id, club_id) VALUES (%L, ''20000000-0000-4000-8000-000000000001'')', me));
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES (%L, ''health_data'', ''1'')', me));
+  FOREACH division IN ARRAY ARRAY['30200000-0000-4000-8000-000000000001', '30200000-0000-4000-8000-000000000002']
+  LOOP
+    PERFORM pg_temp.expect_error(format(
+      'INSERT INTO app.enrollments (division_id, player_id) VALUES (%L, %L)', division, me), '23514');
+  END LOOP;
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.feed_posts (author_id, visibility) VALUES (%L, ''public'')', me), 1);
+  PERFORM pg_temp.expect_rows('SELECT id FROM app.feed_posts WHERE author_id = app.current_user_id()
+    AND visibility = ''only_me''', 1);
+END;
+$$;
+\echo 'PASS: unscreened users get no adult or junior access'
+
 SET LOCAL ROLE courtside_auth;
 
 DO $$
@@ -451,11 +478,29 @@ RESET ROLE;
 DO $$
 DECLARE
   survivor constant uuid := '00000000-0000-4000-8000-000000000001';
-  leaver constant uuid := '00000000-0000-4000-8000-000000000002';
-  league_match constant uuid := '30400000-0000-4000-8000-000000000001';
+  -- Accounts with financial records are anonymized rather than deleted, so this one has none.
+  leaver constant uuid := '00000000-0000-4000-8000-000000000009';
+  division constant uuid := '30200000-0000-4000-8000-000000000001';
+  league_match constant uuid := '30400000-0000-4000-8000-000000000009';
+  pairing constant uuid := '30300000-0000-4000-8000-000000000009';
 BEGIN
-  UPDATE app.enrollments SET partner_id = leaver
-    WHERE player_id = survivor AND division_id = '30200000-0000-4000-8000-000000000001';
+  INSERT INTO app.users (id, name, email, is_minor, age_screened_at)
+    VALUES (leaver, 'Leaver', 'leaver@example.test', false, now());
+  INSERT INTO app.weekly_pairings (id, division_id, week_number, player_a_id, player_b_id,
+    window_starts_at, window_ends_at)
+    VALUES (pairing, division, 3, survivor, leaver, now(), now() + interval '7 days');
+  INSERT INTO app.matches (id, source, division_id, pairing_id, player_a_id, player_b_id, status,
+    winner_id, confirmed_at)
+    VALUES (league_match, 'league', division, pairing, survivor, leaver, 'confirmed', leaver, now());
+  INSERT INTO app.match_score_confirmations (match_id, reported_by, sets, winner_id, status,
+    responded_by, responded_at)
+    VALUES (league_match, survivor, '[[4,6],[4,6]]', leaver, 'confirmed', leaver, now());
+  INSERT INTO app.rating_history (player_id, match_id, algorithm_version, rating_before, rating_after,
+    rated_matches, confidence)
+    VALUES (survivor, league_match, 'elo-v1', 1400, 1390, 2, 'provisional');
+  INSERT INTO app.playoff_bracket_matches (bracket_id, round, slot, player_a_id, player_b_id)
+    VALUES ('30600000-0000-4000-8000-000000000001', 2, 1, leaver, survivor);
+  UPDATE app.enrollments SET partner_id = leaver WHERE player_id = survivor AND division_id = division;
   -- A survivor whose age group has since changed must not block the deletion.
   UPDATE app.users SET is_minor = true WHERE id = survivor;
   DELETE FROM app.users WHERE id = leaver;
@@ -464,11 +509,13 @@ BEGIN
   PERFORM pg_temp.expect_rows(format(
     'SELECT 1 FROM app.matches WHERE id = %L AND player_a_id = %L AND player_b_id IS NULL
      AND status = ''confirmed'' AND winner_id = %L', league_match, survivor, leaver), 1);
-  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.rating_history WHERE player_id = %L', survivor), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.rating_history WHERE player_id = %L AND match_id = %L', survivor, league_match), 1);
   PERFORM pg_temp.expect_rows(format(
     'SELECT 1 FROM app.match_score_confirmations WHERE match_id = %L AND reported_by = %L
      AND winner_id IS NULL AND responded_by IS NULL', league_match, survivor), 1);
-  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.weekly_pairings WHERE player_a_id = %L', survivor), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.weekly_pairings WHERE id = %L AND player_b_id IS NULL', pairing), 1);
   PERFORM pg_temp.expect_rows(format(
     'SELECT 1 FROM app.enrollments WHERE player_id = %L AND partner_id IS NULL
      AND division_id = ''30200000-0000-4000-8000-000000000001''', survivor), 1);
@@ -484,8 +531,9 @@ SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
 
 DO $$
 BEGIN
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.matches WHERE id = ''30400000-0000-4000-8000-000000000001''', 1);
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.rating_history', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.matches WHERE id = ''30400000-0000-4000-8000-000000000009''', 1);
+  PERFORM pg_temp.expect_rows(
+    'SELECT 1 FROM app.rating_history WHERE match_id = ''30400000-0000-4000-8000-000000000009''', 1);
 END;
 $$;
 \echo 'PASS: deleting an account keeps the other player''s matches, ratings and bracket history'

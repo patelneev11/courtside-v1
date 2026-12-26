@@ -1,0 +1,1447 @@
+openapi: 3.1.0
+info:
+  title: Courtside API
+  version: 1.0.0
+  description: Shared contract for Phase 1 Auth and Phase 2 Book and Profile.
+  license:
+    name: No license granted
+    identifier: LicenseRef-Unlicensed
+servers:
+  - url: /api/v1
+security:
+  - sessionCookie: []
+  - bearerAuth: []
+tags:
+  - name: Health
+    description: Service readiness.
+  - name: Auth
+    description: Signup, sessions and email verification.
+  - name: Account
+    description: Current account and membership access.
+  - name: Profiles
+    description: Player Card, coach profile and coach directory.
+  - name: Booking
+    description: Courts, lessons, classes and reservations.
+  - name: Webhooks
+    description: Signed provider callbacks.
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [Health]
+      summary: Check API readiness
+      security: []
+      responses:
+        '200':
+          description: Check API readiness
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '429':
+          $ref: '#/components/responses/Error'
+          description: 'RATE_LIMITED'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'SERVICE_UNAVAILABLE'
+  /auth/signup:
+    post:
+      operationId: signUp
+      tags: [Auth]
+      summary: Create a player or coach account
+      description: >-
+        Creates the account and selected role after age screening. Rejects applicants under 13 and coach applicants under 18. Does not start a session; sign in separately.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupInput'
+      responses:
+        '201':
+          description: Create a player or coach account
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'AGE_INELIGIBLE or ROLE_INELIGIBLE'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'EMAIL_IN_USE'
+        '429':
+          $ref: '#/components/responses/Error'
+          description: 'RATE_LIMITED'
+  /auth/csrf:
+    get:
+      operationId: getLoginCsrfToken
+      tags: [Auth]
+      summary: Bootstrap CSRF protection for browser login
+      description: Only for browser cookie login. Fetch with browser credentials enabled before submitting credentials. Credentialed cross-origin access is restricted to approved web origins.
+      security: []
+      responses:
+        '200':
+          description: Pre-session CSRF token and its matching browser cookie.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              description: Short-lived __Host-courtside-login-csrf cookie (Secure, HttpOnly, SameSite=Strict, Path=/, no Domain).
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [csrfToken]
+                properties:
+                  csrfToken: { type: string, minLength: 1 }
+        '429':
+          $ref: '#/components/responses/Error'
+          description: 'RATE_LIMITED'
+  /auth/login:
+    post:
+      operationId: logIn
+      tags: [Auth]
+      summary: Start an Auth.js session
+      description: >-
+        Cookie login requires an allowlisted browser Origin and the X-CSRF-Token from GET /auth/csrf, with its matching cookie. On success it returns a session cookie and a new session-bound CSRF token. Bearer login never sets or depends on a web cookie.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginInput'
+      responses:
+        '200':
+          description: Start an Auth.js session
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              description: Auth.js session cookie. Present when the requested or current transport is cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'INVALID_CREDENTIALS'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'CSRF_INVALID'
+        '429':
+          $ref: '#/components/responses/Error'
+          description: 'RATE_LIMITED'
+  /auth/logout:
+    post:
+      operationId: logOut
+      tags: [Auth]
+      summary: Revoke the current Auth.js session
+      description: >-
+        Revokes the session for the current credential and clears the session cookie for cookie clients.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      responses:
+        '204':
+          description: Revoke the current Auth.js session
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              description: Auth.js session cookie. Present when the requested or current transport is cookie.
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'CSRF_INVALID'
+  /auth/session:
+    get:
+      operationId: getSession
+      tags: [Auth]
+      summary: Read the active session
+      description: >-
+        Returns a CSRF token for a cookie session, not the session credential. A missing, expired or revoked session returns 401.
+      responses:
+        '200':
+          description: Read the active session
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /auth/verification/request:
+    post:
+      operationId: requestEmailVerification
+      tags: [Auth]
+      summary: Request an email verification message
+      description: >-
+        Return the same acceptance response for unknown, previously verified and eligible email addresses. A verification request does not create a session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerificationRequest'
+      responses:
+        '202':
+          description: Request an email verification message
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '429':
+          $ref: '#/components/responses/Error'
+          description: 'RATE_LIMITED'
+  /auth/verification/confirm:
+    post:
+      operationId: confirmEmailVerification
+      tags: [Auth]
+      summary: Confirm the email address
+      description: >-
+        Consumes a valid one-time token and sets emailVerified. Does not create a session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerificationConfirm'
+      responses:
+        '204':
+          description: Confirm the email address
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR or VERIFICATION_TOKEN_INVALID'
+        '429':
+          $ref: '#/components/responses/Error'
+          description: 'RATE_LIMITED'
+  /me:
+    get:
+      operationId: getMe
+      tags: [Account]
+      summary: Read the current account
+      responses:
+        '200':
+          description: Read the current account
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+    patch:
+      operationId: updateMe
+      tags: [Account]
+      summary: Update the current account
+      description: >-
+        Omitted fields are unchanged; explicit null clears a field.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountUpdate'
+      responses:
+        '200':
+          description: Update the current account
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+  /profiles/player/me:
+    get:
+      operationId: getMyPlayerProfile
+      tags: [Profiles]
+      summary: Read the current player profile
+      description: Requires the player role.
+      responses:
+        '200':
+          description: Read the current player profile
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfile'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'PROFILE_NOT_FOUND'
+    put:
+      operationId: putMyPlayerProfile
+      tags: [Profiles]
+      summary: Set up or replace the current player profile
+      description: >-
+        Requires the player role. Creates or replaces the editable profile fields and returns the result. Omitted fields reset to their unset values or documented defaults; server-owned fields are preserved. Only initial setup accepts a provisional skill band.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlayerProfileInput'
+      responses:
+        '200':
+          description: Profile replaced
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfile'
+        '201':
+          description: Profile created
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfile'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'PROFILE_ALREADY_INITIALIZED'
+  /profiles/coach/me:
+    get:
+      operationId: getMyCoachProfile
+      tags: [Profiles]
+      summary: Read the current coach profile
+      description: Requires the coach role.
+      responses:
+        '200':
+          description: Read the current coach profile
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachProfile'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'PROFILE_NOT_FOUND'
+    put:
+      operationId: putMyCoachProfile
+      tags: [Profiles]
+      summary: Set up or replace the current coach profile
+      description: >-
+        Requires the coach role. Creates or replaces the editable profile fields and returns the result. Omitted fields reset to their unset values or documented defaults; server-owned fields are preserved. Publishing (isPublic set to true) requires a screened adult account. Unscreened accounts receive AGE_INELIGIBLE; screened minors receive MINOR_COACH_PUBLICATION_FORBIDDEN.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CoachProfileInput'
+      responses:
+        '200':
+          description: Profile replaced
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachProfile'
+        '201':
+          description: Profile created
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachProfile'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COACH_PUBLICATION_FORBIDDEN'
+  /coaches:
+    get:
+      operationId: listCoaches
+      tags: [Profiles]
+      summary: List published coach profiles
+      description: >-
+        Requires a valid session under the current core schema. Filters by the coach's home location and returns only published profiles.
+      parameters:
+        - $ref: '#/components/parameters/City'
+        - $ref: '#/components/parameters/State'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List published coach profiles
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /coaches/{coachUserId}:
+    get:
+      operationId: getCoach
+      tags: [Profiles]
+      summary: Read a published coach profile
+      description: Returns the same not-found response for private and nonexistent profiles.
+      parameters:
+        - $ref: '#/components/parameters/CoachUserId'
+      responses:
+        '200':
+          description: Read a published coach profile
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicCoachProfile'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'COACH_NOT_FOUND'
+  /coaches/{coachUserId}/availability:
+    get:
+      operationId: listCoachAvailability
+      tags: [Profiles]
+      summary: List a published coach's bookable lesson windows
+      description: Returns only bookable windows, never student appointments or private locations. An empty window returns an empty items array.
+      parameters:
+        - $ref: '#/components/parameters/CoachUserId'
+        - $ref: '#/components/parameters/WindowStart'
+        - $ref: '#/components/parameters/WindowEnd'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Bookable windows and the coach's display time zone.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, timezone, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/CoachAvailabilitySlot' }
+                  timezone: { $ref: '#/components/schemas/Timezone' }
+                  nextCursor:
+                    type: [string, 'null']
+                    minLength: 1
+                    description: Opaque token for the next page, or null when there are no more results.
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'COACH_NOT_FOUND'
+  /me/entitlements:
+    get:
+      operationId: getMyEntitlements
+      tags: [Account]
+      summary: Read current membership and access
+      responses:
+        '200':
+          description: Read current membership and access
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entitlements'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /clubs:
+    get:
+      operationId: listClubs
+      tags: [Booking]
+      summary: List clubs and booking options
+      parameters:
+        - $ref: '#/components/parameters/City'
+        - $ref: '#/components/parameters/State'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List clubs and booking options
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClubPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /clubs/{clubId}/availability:
+    get:
+      operationId: getClubAvailability
+      tags: [Booking]
+      summary: Read live court availability
+      description: >-
+        Returns a live snapshot for integrated clubs, not a reservation. Use the external booking URL from the club listing for external_link clubs.
+      parameters:
+        - $ref: '#/components/parameters/ClubId'
+        - $ref: '#/components/parameters/WindowStart'
+        - $ref: '#/components/parameters/WindowEnd'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Read live court availability
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'CLUB_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'EXTERNAL_BOOKING_REQUIRED'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+  /classes:
+    get:
+      operationId: listClasses
+      tags: [Booking]
+      summary: List discoverable class sessions
+      description: >-
+        Lists discoverable classes only. Invite-only classes, class codes and rosters are not exposed.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List discoverable class sessions
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /classes/join-by-code:
+    post:
+      operationId: joinClassByCode
+      tags: [Booking]
+      summary: Start a class booking using a class code
+      description: >-
+        Requires the player role and class age and entitlement eligibility. Unscreened accounts with unknown age receive AGE_INELIGIBLE. Uses the same capacity and payment flow as a listed class; a code does not guarantee a seat. An existing active booking for this player and class is returned without another seat or charge.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinClassInput'
+      responses:
+        '200':
+          description: Existing active booking for this player and class.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '201':
+          description: Start a class booking using a class code
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_BOOKING_RESTRICTED, ENTITLEMENT_REQUIRED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'CLASS_CODE_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, BOOKING_CONFLICT, or BOOKING_UNAVAILABLE'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+  /bookings:
+    post:
+      operationId: createBooking
+      tags: [Booking]
+      summary: Create a court, lesson or class booking
+      description: >-
+        Requires the player role and applicable age and priority-window eligibility. One-on-one lessons require a screened adult account. Unscreened accounts receive AGE_INELIGIBLE when booking a lesson or class. Invite-only classes must be booked by code. The server determines inventory, fees and pricing. A created booking can still be pending; use its status, not the HTTP status, for confirmation.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBookingInput'
+      responses:
+        '200':
+          description: Existing active class booking returned without another seat or charge.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '201':
+          description: Create a court, lesson or class booking
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_BOOKING_RESTRICTED, ENTITLEMENT_REQUIRED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKABLE_ITEM_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, BOOKING_CONFLICT, or BOOKING_UNAVAILABLE'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+    get:
+      operationId: listBookings
+      tags: [Booking]
+      summary: List bookings owned by the current account
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: List bookings owned by the current account
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingPage'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+  /bookings/{bookingId}:
+    get:
+      operationId: getBooking
+      tags: [Booking]
+      summary: Read an owned booking
+      description: Other accounts' and missing bookings return the same BOOKING_NOT_FOUND response.
+      parameters:
+        - $ref: '#/components/parameters/BookingId'
+      responses:
+        '200':
+          description: Read an owned booking
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_NOT_FOUND'
+  /bookings/{bookingId}/cancel:
+    post:
+      operationId: cancelBooking
+      tags: [Booking]
+      summary: Request cancellation of an owned booking
+      description: >-
+        Returns the resulting booking, which may still be cancellation_pending. A cancellation can be refused by the applicable policy or adapter. Other accounts' and missing bookings return the same BOOKING_NOT_FOUND response.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/BookingId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Request cancellation of an owned booking
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '404':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_NOT_FOUND'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, or CANCELLATION_NOT_ALLOWED'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'BOOKING_PROVIDER_UNAVAILABLE'
+  /webhooks/stripe:
+    post:
+      operationId: receiveStripeEvent
+      tags: [Webhooks]
+      summary: Receive a signed Stripe event
+      description: >-
+        Verify Stripe-Signature against the unmodified request body before processing. Acknowledge only after durable acceptance; acknowledge already accepted events without repeating their effects.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/StripeSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StripeEvent'
+      responses:
+        '204':
+          description: Receive a signed Stripe event
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'INVALID_WEBHOOK_SIGNATURE or VALIDATION_ERROR'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'WEBHOOK_UNAVAILABLE'
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Secure-authjs.session-token
+      description: Secure HttpOnly Auth.js session cookie for web. Cookie-authenticated mutations require an allowlisted Origin and the session-bound X-CSRF-Token.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Revocable opaque Auth.js session credential for native clients.
+  headers:
+    NoStore:
+      description: Private data or credentials must not be stored by caches.
+      required: true
+      schema: { type: string, const: no-store }
+  parameters:
+    CsrfTokenHeader:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: Required for cookie login and cookie-authenticated mutations, with an allowlisted Origin. Not required for bearer requests.
+      schema: { type: string, minLength: 1 }
+    City:
+      name: city
+      in: query
+      schema: { type: string, minLength: 1 }
+    State:
+      name: state
+      in: query
+      schema: { type: string, minLength: 1 }
+    CursorParam:
+      name: cursor
+      in: query
+      description: Opaque nextCursor returned for the same endpoint, filters and time window.
+      schema: { type: string, minLength: 1 }
+    LimitParam:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    WindowStart:
+      name: startsAt
+      in: query
+      required: true
+      description: Inclusive lower bound on slot start, as an RFC 3339 timestamp with offset.
+      schema: { type: string, format: date-time }
+    WindowEnd:
+      name: endsAt
+      in: query
+      required: true
+      description: Exclusive upper bound on slot start, strictly later than startsAt, as an RFC 3339 timestamp with offset.
+      schema: { type: string, format: date-time }
+    CoachUserId:
+      name: coachUserId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ClubId:
+      name: clubId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    BookingId:
+      name: bookingId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Reuse the same opaque key only for retries of the same logical write by this account. Completed outcomes are replayable for at least 24 hours.
+      schema: { type: string, minLength: 1, maxLength: 255 }
+    StripeSignature:
+      name: Stripe-Signature
+      in: header
+      required: true
+      description: Stripe signature for the raw webhook payload.
+      schema: { type: string, minLength: 1 }
+  responses:
+    RateLimited:
+      description: 'RATE_LIMITED'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Retry-After:
+          description: Seconds to wait before trying again.
+          required: true
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Error:
+      description: The API could not complete the request.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, const: ok }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details, requestId]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code documented on the operation response.
+            message: { type: string }
+            details:
+              type: object
+              description: Safe diagnostic context such as field validation errors, or an empty object.
+              additionalProperties: true
+            requestId:
+              type: string
+              description: Opaque identifier for support and diagnostics.
+    Role:
+      type: string
+      enum: [player, coach, admin]
+    SignupInput:
+      type: object
+      additionalProperties: false
+      required: [email, password, role, dateOfBirth]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password, writeOnly: true, minLength: 12, maxLength: 128 }
+        role: { type: string, enum: [player, coach] }
+        dateOfBirth: { type: string, format: date, writeOnly: true, description: Birth date used only for server-side age eligibility. }
+        name: { type: string }
+    LoginInput:
+      type: object
+      additionalProperties: false
+      required: [email, password, transport]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password, writeOnly: true, minLength: 1, maxLength: 128 }
+        transport: { type: string, enum: [cookie, bearer] }
+    LoginResult:
+      oneOf:
+        - $ref: '#/components/schemas/CookieLogin'
+        - $ref: '#/components/schemas/BearerLogin'
+      discriminator:
+        propertyName: transport
+        mapping:
+          cookie: '#/components/schemas/CookieLogin'
+          bearer: '#/components/schemas/BearerLogin'
+    CookieLogin:
+      type: object
+      required: [transport, session]
+      properties:
+        transport: { type: string, const: cookie }
+        session:
+          allOf:
+            - $ref: '#/components/schemas/AuthSessionResponse'
+            - type: object
+              properties:
+                csrfToken: { type: string, minLength: 1 }
+    BearerLogin:
+      type: object
+      required: [transport, session, accessToken]
+      properties:
+        transport: { type: string, const: bearer }
+        session: { $ref: '#/components/schemas/AuthSessionResponse' }
+        accessToken: { type: string, minLength: 1 }
+    AuthSessionResponse:
+      type: object
+      required: [account, expiresAt, csrfToken]
+      properties:
+        account: { $ref: '#/components/schemas/Account' }
+        expiresAt: { type: string, format: date-time }
+        csrfToken: { type: [string, 'null'], minLength: 1, description: Session-bound token for cookie sessions; null for bearer sessions. }
+    VerificationRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+    VerificationConfirm:
+      type: object
+      additionalProperties: false
+      required: [email, token]
+      properties:
+        email: { type: string, format: email }
+        token: { type: string, minLength: 1, writeOnly: true }
+    Account:
+      type: object
+      required: [id, email, emailVerified, roles, name, image, isMinor, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        email: { type: string, format: email, readOnly: true }
+        emailVerified: { type: [string, 'null'], format: date-time, readOnly: true }
+        roles:
+          type: array
+          readOnly: true
+          items: { $ref: '#/components/schemas/Role' }
+        name: { type: [string, 'null'] }
+        image: { type: [string, 'null'], format: uri }
+        isMinor: { type: boolean, readOnly: true }
+        createdAt: { type: string, format: date-time, readOnly: true }
+        updatedAt: { type: string, format: date-time, readOnly: true }
+    AccountUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: [string, 'null'] }
+        image: { type: [string, 'null'], format: uri, pattern: '^https://' }
+    ProvisionalSkillBand:
+      type: string
+      enum: ['3.0', '3.5', '4.0', '4.5']
+      description: Player-confirmed setup band. In order, the server seeds 1300, 1400, 1500 or 1600; no band seeds 1500.
+    PlayerTier:
+      type: string
+      enum: [qualis, masters, grand_slam]
+    CoachTier:
+      type: string
+      enum: [starter_coach, tour_pro_coach]
+    PlayerProfileInput:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName: { type: [string, 'null'] }
+        selfReportedUtr: { type: [number, 'null'], minimum: 1, maximum: 16.5, multipleOf: 0.01, description: Self-reported UTR; not independently verified. }
+        selfReportedNtrp: { type: [number, 'null'], minimum: 1, maximum: 7, multipleOf: 0.1, description: Self-reported NTRP; not independently verified. }
+        dominantHand: { type: [string, 'null'], enum: [right, left, ambidextrous, null] }
+        backhandStyle: { type: [string, 'null'], enum: [one_handed, two_handed, null] }
+        preferredSurface: { type: [string, 'null'], enum: [hard, clay, grass, indoor, any, null] }
+        homeCity: { type: [string, 'null'] }
+        homeState: { type: [string, 'null'] }
+        homeZip: { type: [string, 'null'] }
+        homeRadiusMiles: { type: [integer, 'null'], minimum: 1, maximum: 100, default: 15 }
+        provisionalSkillBand: { $ref: '#/components/schemas/ProvisionalSkillBand', writeOnly: true }
+    PlayerProfile:
+      type: object
+      required: [userId, displayName, selfReportedUtr, selfReportedNtrp, dominantHand, backhandStyle, preferredSurface, homeCity, homeState, homeZip, homeRadiusMiles, courtsideRating, ratingConfidence, subscriptionTier, createdAt, updatedAt]
+      properties:
+        userId: { type: string, format: uuid, readOnly: true }
+        displayName: { type: [string, 'null'] }
+        selfReportedUtr: { type: [number, 'null'], minimum: 1, maximum: 16.5, multipleOf: 0.01, description: Self-reported UTR; not independently verified. }
+        selfReportedNtrp: { type: [number, 'null'], minimum: 1, maximum: 7, multipleOf: 0.1, description: Self-reported NTRP; not independently verified. }
+        dominantHand: { type: [string, 'null'], enum: [right, left, ambidextrous, null] }
+        backhandStyle: { type: [string, 'null'], enum: [one_handed, two_handed, null] }
+        preferredSurface: { type: [string, 'null'], enum: [hard, clay, grass, indoor, any, null] }
+        homeCity: { type: [string, 'null'] }
+        homeState: { type: [string, 'null'] }
+        homeZip: { type: [string, 'null'] }
+        homeRadiusMiles: { type: [integer, 'null'], minimum: 1, maximum: 100, default: 15 }
+        courtsideRating: { type: number, readOnly: true }
+        ratingConfidence: { type: string, enum: [provisional, established], readOnly: true }
+        subscriptionTier: { $ref: '#/components/schemas/PlayerTier', readOnly: true }
+        createdAt: { type: string, format: date-time, readOnly: true }
+        updatedAt: { type: string, format: date-time, readOnly: true }
+    CoachProfileInput:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName: { type: [string, 'null'] }
+        bio: { type: [string, 'null'] }
+        certifications:
+          type: array
+          items: { type: string }
+          default: []
+        playingBackground: { type: [string, 'null'] }
+        hourlyRateCents: { type: [integer, 'null'], minimum: 0, maximum: 2147483647 }
+        homeCity: { type: [string, 'null'] }
+        homeState: { type: [string, 'null'] }
+        isPublic: { type: boolean, default: false }
+    CoachProfile:
+      type: object
+      required: [userId, displayName, bio, certifications, playingBackground, hourlyRateCents, homeCity, homeState, isPublic, subscriptionTier, createdAt, updatedAt]
+      properties:
+        userId: { type: string, format: uuid, readOnly: true }
+        displayName: { type: [string, 'null'] }
+        bio: { type: [string, 'null'] }
+        certifications:
+          type: array
+          items: { type: string }
+          default: []
+        playingBackground: { type: [string, 'null'] }
+        hourlyRateCents: { type: [integer, 'null'], minimum: 0, maximum: 2147483647 }
+        homeCity: { type: [string, 'null'] }
+        homeState: { type: [string, 'null'] }
+        isPublic: { type: boolean, default: false }
+        subscriptionTier: { $ref: '#/components/schemas/CoachTier', readOnly: true }
+        stripeConnectAccountId:
+          type: [string, 'null']
+          readOnly: true
+          description: Owner-only payout metadata, when available through an authorized server source. Never returned by the directory.
+        createdAt: { type: string, format: date-time, readOnly: true }
+        updatedAt: { type: string, format: date-time, readOnly: true }
+    PublicCoachProfile:
+      type: object
+      required: [userId, displayName, bio, certifications, playingBackground, hourlyRateCents, homeCity, homeState]
+      properties:
+        userId: { type: string, format: uuid, readOnly: true }
+        displayName: { type: [string, 'null'] }
+        bio: { type: [string, 'null'] }
+        certifications:
+          type: array
+          items: { type: string }
+          default: []
+        playingBackground: { type: [string, 'null'] }
+        hourlyRateCents: { type: [integer, 'null'], minimum: 0, maximum: 2147483647 }
+        homeCity: { type: [string, 'null'] }
+        homeState: { type: [string, 'null'] }
+    Entitlements:
+      type: object
+      required: [playerMembership, coachMembership, grantedEntitlements]
+      properties:
+        playerMembership:
+          description: Null if the account has no player role.
+          oneOf:
+            - $ref: '#/components/schemas/PlayerMembership'
+            - type: 'null'
+        coachMembership:
+          description: Null if the account has no coach role.
+          oneOf:
+            - $ref: '#/components/schemas/CoachMembership'
+            - type: 'null'
+        grantedEntitlements:
+          type: array
+          description: Active entitlement keys from the server catalog. Clients must tolerate unknown keys.
+          items: { type: string }
+    PlayerMembership:
+      type: object
+      required: [tier, billing]
+      properties:
+        tier: { $ref: '#/components/schemas/PlayerTier' }
+        billing: { $ref: '#/components/schemas/MembershipBilling' }
+    CoachMembership:
+      type: object
+      required: [tier, billing]
+      properties:
+        tier: { $ref: '#/components/schemas/CoachTier' }
+        billing: { $ref: '#/components/schemas/MembershipBilling' }
+    MembershipBilling:
+      type: object
+      required: [provider, trialEndsAt]
+      properties:
+        provider:
+          type: [string, 'null']
+          enum: [stripe_billing, apple_app_store, google_play, null]
+          description: Billing source for this membership, null when not billed by a provider.
+        trialEndsAt: { type: [string, 'null'], format: date-time }
+    ClubCapabilities:
+      type: object
+      required: [supportsHold, supportsCancel, supportsWebhooks]
+      properties:
+        supportsHold: { type: boolean }
+        supportsCancel: { type: boolean }
+        supportsWebhooks: { type: boolean }
+    Club:
+      type: object
+      required: [id, name, city, state, timezone, bookingMode, capabilities, externalBookingUrl]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        city: { type: string }
+        state: { type: string }
+        timezone: { $ref: '#/components/schemas/Timezone' }
+        bookingMode: { type: string, enum: [integrated, external_link] }
+        capabilities: { $ref: '#/components/schemas/ClubCapabilities' }
+        externalBookingUrl:
+          type: [string, 'null']
+          format: uri
+          pattern: '^https://'
+          description: Present for external_link clubs; clients direct users here instead of creating a booking.
+      if:
+        properties:
+          bookingMode: { const: external_link }
+      then:
+        properties:
+          externalBookingUrl: { type: string, format: uri }
+    Timezone:
+      type: string
+      description: IANA time zone identifier used for local display.
+      examples: [America/New_York]
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: Uppercase ISO 4217 currency code.
+    CourtSlot:
+      type: object
+      required: [slotRef, courtName, startsAt, endsAt, timezone, currency, priceCents]
+      properties:
+        slotRef:
+          type: string
+          minLength: 1
+          description: Opaque reference scoped to the club; pass it unchanged when booking.
+        courtName: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        timezone: { $ref: '#/components/schemas/Timezone' }
+        currency: { $ref: '#/components/schemas/Currency' }
+        priceCents:
+          type: integer
+          minimum: 0
+          description: Quoted slot price in currency minor units. Not a payment guarantee.
+    CoachAvailabilitySlot:
+      type: object
+      required: [slotRef, startsAt, endsAt, durationMinutes, priceCents, currency, bookable]
+      properties:
+        slotRef: { type: string, minLength: 1, description: Opaque reference scoped to this coach. }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        durationMinutes: { type: integer, minimum: 1 }
+        priceCents: { type: integer, minimum: 0, description: Quoted lesson price in currency minor units. }
+        currency: { $ref: '#/components/schemas/Currency' }
+        bookable: { type: boolean, const: true, description: Bookable at discovery time; a quote is not a reservation. }
+    ClassSession:
+      type: object
+      required: [id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents]
+      properties:
+        id: { type: string, format: uuid }
+        coachUserId: { type: string, format: uuid }
+        name: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        timezone: { $ref: '#/components/schemas/Timezone' }
+        currency: { $ref: '#/components/schemas/Currency' }
+        priceCents: { type: integer, minimum: 0, description: Class price in currency minor units. }
+    JoinClassInput:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, minLength: 1 }
+    CreateBookingInput:
+      oneOf:
+        - $ref: '#/components/schemas/CourtBookingInput'
+        - $ref: '#/components/schemas/LessonBookingInput'
+        - $ref: '#/components/schemas/ClassBookingInput'
+      discriminator:
+        propertyName: kind
+        mapping:
+          court: '#/components/schemas/CourtBookingInput'
+          lesson: '#/components/schemas/LessonBookingInput'
+          class: '#/components/schemas/ClassBookingInput'
+    CourtBookingInput:
+      type: object
+      additionalProperties: false
+      required: [kind, clubId, slotRef]
+      properties:
+        kind: { type: string, const: court }
+        clubId: { type: string, format: uuid }
+        slotRef: { type: string, minLength: 1 }
+    LessonBookingInput:
+      type: object
+      additionalProperties: false
+      required: [kind, coachUserId, startsAt, endsAt]
+      properties:
+        kind: { type: string, const: lesson }
+        coachUserId: { type: string, format: uuid }
+        slotRef:
+          type: string
+          minLength: 1
+          description: Optional coach availability reference. If supplied, it must match the coach and both timestamps.
+        startsAt: { type: string, format: date-time }
+        endsAt:
+          type: string
+          format: date-time
+          description: Must be strictly later than startsAt. The API validates the requested time against coach availability.
+    ClassBookingInput:
+      type: object
+      additionalProperties: false
+      required: [kind, classId]
+      properties:
+        kind: { type: string, const: class }
+        classId: { type: string, format: uuid }
+    Booking:
+      type: object
+      required: [id, item, status, startsAt, endsAt, timezone, pricing, paymentState, failureReason, retryable, paymentAction, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        item: { $ref: '#/components/schemas/CreateBookingInput' }
+        status:
+          type: string
+          enum: [pending, confirmed, cancellation_pending, cancelled, failed]
+          description: Confirmed requires both the resource confirmation and any required payment.
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        timezone: { $ref: '#/components/schemas/Timezone' }
+        pricing: { $ref: '#/components/schemas/BookingPricing' }
+        paymentState:
+          type: string
+          enum: [not_required, requires_action, processing, succeeded, failed, canceled, refunded]
+          description: Authoritative Stripe payment state; requires_action covers a card replacement while an intent remains open.
+        failureReason:
+          type: [string, 'null']
+          enum: [payment_declined, card_expired, payment_requires_action_timeout, provider_rejected, hold_expired, internal_error, null]
+          description: Safe reason for the latest failure, including a recoverable payment failure; null when there is no current failure.
+        retryable:
+          type: boolean
+          description: For a failed attempt, whether the player can resume the same pending booking or intentionally create a fresh booking after a terminal failure. Consult status and paymentAction before retrying.
+        paymentAction:
+          oneOf:
+            - $ref: '#/components/schemas/StripePaymentAction'
+            - type: 'null'
+          description: Present only while the owner needs to complete payment using Stripe's client SDK.
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    BookingPricing:
+      type: object
+      required: [currency, subtotalCents, feeCents, totalCents]
+      description: >-
+        Server-calculated minor units; totalCents is the amount due from the player.
+        Player fee basis is qualis 8%, masters 1–2%, grand_slam 0%, subject to founder pricing approval.
+        Coach commission is calculated separately from the coach profile's subscription tier.
+      properties:
+        currency: { $ref: '#/components/schemas/Currency' }
+        subtotalCents: { type: integer, minimum: 0 }
+        feeCents: { type: integer, minimum: 0 }
+        totalCents: { type: integer, minimum: 0 }
+    StripePaymentAction:
+      type: object
+      required: [clientSecret]
+      properties:
+        clientSecret:
+          type: string
+          description: Booking owner's Stripe PaymentIntent client secret, never a server API key.
+    StripeEvent:
+      type: object
+      required: [id, type]
+      properties:
+        id: { type: string, description: Stripe event ID used for durable deduplication. }
+        type: { type: string }
+      additionalProperties: true
+    CoachPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PublicCoachProfile' }
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          description: Opaque token for the next page, or null when there are no more results.
+    ClubPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Club' }
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          description: Opaque token for the next page, or null when there are no more results.
+    AvailabilityPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CourtSlot' }
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          description: Opaque token for the next page, or null when there are no more results.
+    ClassPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ClassSession' }
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          description: Opaque token for the next page, or null when there are no more results.
+    BookingPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Booking' }
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          description: Opaque token for the next page, or null when there are no more results.

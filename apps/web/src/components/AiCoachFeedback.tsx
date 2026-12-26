@@ -38,7 +38,9 @@ function Silhouette({ frame }: { frame: ClipHudFrame }) {
   </svg>;
 }
 
-function ClipMovement({ result }: { result: ClipFeedback }) {
+function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
+  result: ClipFeedback; refreshPlayback: () => void; refreshing: boolean; refreshFailed: boolean;
+}) {
   const { hud: { durationMs, frames, markers } } = result;
   const video = useRef<HTMLVideoElement>(null);
   const scrubber = useId();
@@ -46,7 +48,7 @@ function ClipMovement({ result }: { result: ClipFeedback }) {
   const [showHud, setShowHud] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
-  const [videoFailed, setVideoFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(() => Date.parse(result.playbackExpiresAt) <= Date.now());
   let previous: ClipHudFrame | undefined;
   let next: ClipHudFrame | undefined;
   for (const item of frames) {
@@ -76,7 +78,10 @@ function ClipMovement({ result }: { result: ClipFeedback }) {
 
   return <Panel>
     <Text variant="subheading">Clip and movement</Text>
-    {videoFailed ? <Feedback error="We couldn't play your clip." /> : <>
+    {videoFailed ? <>
+      <Feedback error={refreshFailed ? "We couldn't refresh playback. Try again." : "We couldn't play your clip."} />
+      <div><Button variant="secondary" loading={refreshing} onPress={refreshPlayback}>Refresh playback</Button></div>
+    </> : <>
       <div className="cs-clip-stage">
         <video ref={video} src={result.playbackUrl} preload="metadata" playsInline aria-label="Analyzed clip"
           onLoadedMetadata={() => setMediaReady(true)}
@@ -120,12 +125,31 @@ function ClipMovement({ result }: { result: ClipFeedback }) {
 
 export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () => void }) {
   const resource = useResource(() => api.getAiCoachClipFeedback(jobId), jobId);
-  const result = resource.data;
-  const error = resource.error;
+  const [fresh, setFresh] = useState<ClipFeedback>();
+  const [denial, setDenial] = useState<AuthError>();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const result = denial ? undefined : fresh ?? resource.data;
+  const error = denial ?? resource.error;
   const code = error instanceof AuthError ? error.code : undefined;
   const consentMissing = code === "CONSENT_REQUIRED";
   const ageRestricted = code === "AGE_INELIGIBLE" || code === "MINOR_AI_COACH_RESTRICTED";
   const unavailable = code === "AI_COACH_FEEDBACK_UNAVAILABLE";
+  const missingJob = code === "AI_COACH_JOB_NOT_FOUND";
+
+  async function refreshPlayback() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshFailed(false);
+    try {
+      setFresh(await api.getAiCoachClipFeedback(jobId));
+    } catch (failure) {
+      if (failure instanceof AuthError && [401, 403, 404, 409].includes(failure.status ?? 0)) {
+        setFresh(undefined);
+        setDenial(failure);
+      } else setRefreshFailed(true);
+    } finally { setRefreshing(false); }
+  }
   return <section className="cs-stack">
     <StepTitle>Clip feedback</StepTitle>
     <div><Button variant="secondary" onPress={onBack}>Back to clip analysis</Button></div>
@@ -135,7 +159,8 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
         <Text>Coaching guidance</Text>
         <ul className="cs-clip-takeaways">{result.summary.split(/\n+/).map((item) => item.trim()).filter(Boolean).map((item, index) => <li key={index}>{item}</li>)}</ul>
       </Panel>
-      <ClipMovement key={result.playbackUrl} result={result} />
+      <ClipMovement key={`${result.playbackUrl}-${result.playbackExpiresAt}`} result={result}
+        refreshPlayback={refreshPlayback} refreshing={refreshing} refreshFailed={refreshFailed} />
       <Panel>
         <Text variant="subheading">Drill recommendations</Text>
         {result.recommendations.length ? <ul className="cs-clip-takeaways">{result.recommendations.map((item, index) => <li key={index}>{item}</li>)}</ul> : <Text>No drills for this clip.</Text>}
@@ -143,10 +168,10 @@ export function AiCoachFeedback({ jobId, onBack }: { jobId: string; onBack: () =
     </> : <Panel>
       <Feedback loading={resource.loading ? "Loading feedback…" : undefined}
         error={consentMissing ? "Feedback is no longer available without consent for this clip." : ageRestricted ?
-          "AI Coach clip analysis is only available to eligible adults." : error && !unavailable ? "We couldn't load your feedback." : undefined} />
+          "AI Coach clip analysis is only available to eligible adults." : missingJob ? "This analysis is unavailable." :
+            unavailable ? "Feedback isn't available. Check analysis status." : error ? "We couldn't load your feedback." : undefined} />
       {resource.loading && <div className="cs-clip-skeleton" aria-hidden="true"><span /><span /></div>}
-      {unavailable && <Text>No feedback yet.</Text>}
-      {!!error && !consentMissing && !ageRestricted && <div><Button variant="secondary" onPress={resource.retry}>Try again</Button></div>}
+      {!!error && !denial && !consentMissing && !ageRestricted && !missingJob && !unavailable && <div><Button variant="secondary" onPress={resource.retry}>Try again</Button></div>}
     </Panel>}
   </section>;
 }

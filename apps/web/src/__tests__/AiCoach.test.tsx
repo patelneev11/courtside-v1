@@ -141,6 +141,34 @@ it("checks a lost admission with the same key and upload, even after reopening",
   expect(api.createAiCoachClipJob).toHaveBeenCalledTimes(2);
 });
 
+it("finishes an incomplete transfer with the same grant and admission key before trying admission again", async () => {
+  const admit = vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("The upload isn't complete.");
+  click("Try again");
+  await screen.findByText("Analyzing your clip");
+  expect(api.createAiCoachClipUpload).toHaveBeenCalledOnce();
+  expect(uploadAiCoachClip).toHaveBeenCalledTimes(2);
+  expect(admit.mock.calls[1]).toEqual(admit.mock.calls[0]);
+});
+
+it.each([
+  ["CLIP_UPLOAD_CONSUMED", "This upload was already used."],
+  ["CLIP_UPLOAD_NOT_FOUND", "This clip is unavailable."],
+])("does not resubmit an upload after %s", async (code, message) => {
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError(code, 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText(message);
+  expect(button("Choose a clip")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Try again|Start analysis/ })).toBeNull();
+});
+
 it.each([
   ["AI_COACH_QUOTA_EXHAUSTED", "You've used your analyses for this period."],
   ["AI_COACH_USER_SPEND_CAP", "You've reached your AI Coach spend limit for this period."],
@@ -213,6 +241,38 @@ it("does not grant stale consent after a policy version mismatch", async () => {
   click("Grant consent");
   expect(await screen.findByText(/consent notice has changed/)).toBeTruthy();
   expect(disabled("Grant consent")).toBe(true);
+  expect(screen.getAllByRole<HTMLInputElement>("checkbox").every((checkbox) => !checkbox.checked)).toBe(true);
+});
+
+it("requests a fresh upload grant after canceling and re-granting revoked consent", async () => {
+  const freshGrant = { ...grant, id: "fresh-upload", uploadUrl: "https://storage.example.test/fresh-put" };
+  vi.mocked(api.createAiCoachClipUpload).mockResolvedValueOnce(grant).mockResolvedValueOnce(freshGrant);
+  vi.mocked(uploadAiCoachClip).mockImplementationOnce((_grant, _file, signal, progress) => new Promise((_resolve, reject) => {
+    progress(43);
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  vi.spyOn(api, "revokeAiCoachConsent").mockResolvedValue(undefined);
+  vi.spyOn(api, "grantAiCoachConsent").mockResolvedValue(undefined);
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByRole("progressbar", { name: "Uploading clip, 43%" });
+  click("Cancel");
+  await screen.findByText("Upload canceled.");
+  click("Revoke consent");
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Revoke AI Coach consent?" })).getByRole("button", { name: "Revoke consent" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "I agree to video processing." }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "I agree to health data processing." }));
+  click("Grant consent");
+  await screen.findByText("AI Coach consent saved. You can continue with your clip.");
+  click("Upload clip");
+  await screen.findByText("Analyzing your clip");
+  const grants = vi.mocked(api.createAiCoachClipUpload).mock.calls;
+  expect(grants).toHaveLength(2);
+  expect(grants[1][1]).not.toBe(grants[0][1]);
+  expect(uploadAiCoachClip).toHaveBeenLastCalledWith(freshGrant, expect.any(File), expect.any(AbortSignal), expect.any(Function));
+  expect(api.createAiCoachClipJob).toHaveBeenCalledExactlyOnceWith({ uploadId: freshGrant.id }, expect.any(String));
 });
 
 it("resumes the saved job, pauses while hidden/offline, recovers a poll error and stops when ready", async () => {
@@ -316,6 +376,33 @@ it("recovers from a feedback load error and shows empty movement and drill secti
   expect(screen.getByText("No drills for this clip.")).toBeTruthy();
 });
 
+it("refreshes expired playback without losing text, but clears results if consent is denied", async () => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  const refreshed = { ...result, playbackUrl: "https://storage.example.test/refreshed" };
+  vi.spyOn(api, "getAiCoachClipFeedback")
+    .mockResolvedValueOnce({ ...result, playbackExpiresAt: "2000-01-01T00:00:00Z" })
+    .mockRejectedValueOnce(new Error("network"))
+    .mockResolvedValueOnce(refreshed)
+    .mockRejectedValueOnce(new AuthError("CONSENT_REQUIRED", 403));
+  render(<AiCoach policy={policy} />);
+  await screen.findByRole("button", { name: "View feedback" });
+  click("View feedback");
+  await screen.findByText("Rotate earlier.");
+  expect(screen.queryByLabelText("Analyzed clip")).toBeNull();
+  click("Refresh playback");
+  await screen.findByText("We couldn't refresh playback. Try again.");
+  expect(screen.getByText("Rotate earlier.")).toBeTruthy();
+  click("Refresh playback");
+  const video = await screen.findByLabelText("Analyzed clip");
+  expect(video.getAttribute("src")).toBe(refreshed.playbackUrl);
+  fireEvent.error(video);
+  click("Refresh playback");
+  await screen.findByText("Feedback is no longer available without consent for this clip.");
+  expect(screen.queryByText("Rotate earlier.")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Movement callouts" })).toBeNull();
+});
+
 it("deletes the job separately from its source clip, and retries deletion failures", async () => {
   seed();
   const removeJob = vi.spyOn(api, "deleteAiCoachClipJob").mockResolvedValue(undefined);
@@ -330,7 +417,7 @@ it("deletes the job separately from its source clip, and retries deletion failur
   click("Delete clip");
   const dialog = within(screen.getByRole("dialog", { name: "Delete this clip?" }));
   fireEvent.click(dialog.getByRole("button", { name: "Delete clip" }));
-  expect(await dialog.findByText("We couldn't delete this. Try again.")).toBeTruthy();
+  expect(await dialog.findByText("We couldn't delete this clip. Try again.")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Delete clip" }));
   expect(await screen.findByText("Clip deleted.")).toBeTruthy();
   expect(removeClip).toHaveBeenCalledWith("upload", expect.any(String));

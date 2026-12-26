@@ -96,7 +96,11 @@ function submissionNotice(error: unknown, starting: boolean): Notice {
   if (code === "AI_COACH_QUOTA_EXHAUSTED") return { code, message: "You've used your analyses for this period.", retryAt: retry };
   if (code === "AI_COACH_USER_SPEND_CAP") return { code, message: "You've reached your AI Coach spend limit for this period.", retryAt: retry };
   if (code === "AI_COACH_CAPACITY_UNAVAILABLE") return { code, message: "Analysis is unavailable right now. Try again later.", retryAt: retry, retry: true };
-  if (code === "CLIP_INVALID") return { code, message: "Choose a supported video file." };
+  if (code === "RATE_LIMITED") return { code, message: "Too many requests. Try again later.", retryAt: retry, retry: true };
+  if (code === "CLIP_INVALID") return { code, message: "This clip doesn't meet the analysis requirements." };
+  if (code === "CLIP_UPLOAD_INCOMPLETE") return { code, message: "The upload isn't complete.", retry: true };
+  if (code === "CLIP_UPLOAD_CONSUMED") return { code, message: "This upload was already used." };
+  if (code === "CLIP_UPLOAD_NOT_FOUND") return { code, message: "This clip is unavailable." };
   if (code === "CLIP_UPLOAD_EXPIRED") return { code, message: "Your clip upload expired. Upload the clip again.", retry: true };
   return { code, message: starting ? "We couldn't start your analysis." : "We couldn't upload your clip.", retryAt: retry, retry: true };
 }
@@ -184,9 +188,9 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   }
 
   async function submit() {
-    const submission = attempt.current;
     let pending = current.pending;
-    if (work || transfer.current || cooldown || (!pending && (!selection || !submission || selection.error || selection.checking))) return;
+    if (work || transfer.current || cooldown || (!pending && (!selection || selection.error || selection.checking))) return;
+    const submission = pending ? attempt.current : attempt.current ??= { uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() };
     setNotice({});
     setPercent(undefined);
     const controller = new AbortController();
@@ -225,6 +229,13 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
           if (submission) Object.assign(submission, { upload: undefined, uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() });
           remember({ uploadId: pending?.uploadId });
           setPendingUploadId(undefined);
+        } else if (next.code === "CLIP_UPLOAD_INCOMPLETE") {
+          remember({ uploadId: pending?.uploadId });
+        } else if (next.code === "CLIP_UPLOAD_CONSUMED" || next.code === "CLIP_UPLOAD_NOT_FOUND") {
+          remember(next.code === "CLIP_UPLOAD_CONSUMED" ? { uploadId: pending?.uploadId } : {});
+          attempt.current = null;
+          setPendingUploadId(undefined);
+          setSelection(undefined);
         } else if (next.code === "CLIP_INVALID") {
           remember({ uploadId: pending?.uploadId });
         }
@@ -252,6 +263,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
       announce("AI Coach consent saved. You can continue with your clip.");
     } catch (failure) {
       const code = failure instanceof AuthError ? failure.code : undefined;
+      if (code === "CONSENT_VERSION_MISMATCH") setConsent({ video: false, health: false });
       setNotice({ code: isMinorCode(code) || needsConsent(code) ? code : "CONSENT_REQUIRED",
         message: code === "CONSENT_VERSION_MISMATCH" ? consentMismatchMessage : "We couldn't save your consent. Try again." });
     } finally { setWork(null); }
@@ -275,10 +287,13 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
         setNotice({ code: "CONSENT_REQUIRED" });
         setConsent({ video: false, health: false });
         consentKey.current = null;
+        attempt.current = null;
+        setPendingUploadId(undefined);
         if (current.pending) {
           remember({ uploadId: current.pending.uploadId });
-          attempt.current = null;
           setSelection(undefined);
+        } else if (pendingUploadId) {
+          remember({ ...current, uploadId: pendingUploadId });
         }
         refresh();
       } else if (action === "deleteClip" && uploadId) {
@@ -296,8 +311,10 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
       }
       announce(actionInfo[action][3]);
       setAction(undefined);
-    } catch {
-      setActionError(action === "revoke" ? "We couldn't revoke your consent. Try again." : "We couldn't delete this. Try again.");
+    } catch (failure) {
+      const clipUnavailable = failure instanceof AuthError && failure.code === "CLIP_UPLOAD_NOT_FOUND";
+      setActionError(action === "revoke" ? "We couldn't revoke your consent. Try again." : action === "deleteClip" ?
+        clipUnavailable ? "This clip is unavailable." : "We couldn't delete this clip. Try again." : "We couldn't delete this analysis. Try again.");
     } finally { setActionBusy(false); }
   }
 

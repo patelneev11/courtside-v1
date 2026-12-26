@@ -22,7 +22,8 @@ export type InputProps = {
   error?: string;
   required?: boolean;
   disabled?: boolean;
-  type?: "text" | "email" | "password" | "tel" | "url" | "search" | "number";
+  type?: "text" | "email" | "password" | "tel" | "url" | "search" | "number" | "date";
+  autoComplete?: string;
   value?: string;
   defaultValue?: string;
   onChangeText?: (value: string) => void;
@@ -31,5 +32,50 @@ export type InputProps = {
 export type BadgeProps = ContentProps & { variant?: "primary" | "accent" | "neutral" };
 export type AlertProps = ContentProps & {
   variant?: "info" | "success" | "error" | "warning";
+  accessibilityLabel?: string;
+};
+
+export type PillProps = ContentProps & {
+  selected?: boolean;
+  disabled?: boolean;
+  onPress?: () => void;
+  accessibilityLabel?: string;
+};
+
+export type TabsProps = {
+  items: readonly { id: string; label: string; badge?: string; panelId?: string }[];
+  value: string;
+  onChange: (id: string) => void;
+  accessibilityLabel?: string;
+  idPrefix?: string;
+};
+
+export type ModalProps = ContentProps & {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  closeLabel?: string;
+};
+
+export type AvatarProps = {
+  name: string;
+  src?: string;
+  size?: "sm" | "md" | "lg";
+  accessibilityLabel?: string;
+};
+
+export type EmptyStateProps = {
+  title: string;
+  description?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  icon?: ReactNode;
+};
+
+export type RatingBadgeProps = {
+  rating: number | string;
+  label?: string;
+  tier?: string;
+  provisional?: boolean;
   accessibilityLabel?: string;
 };

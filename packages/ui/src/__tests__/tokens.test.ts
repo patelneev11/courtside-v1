@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fonts, getTheme, minTouchTarget, toCssVariables } from "../tokens/index.js";
+import { fonts, getTheme, maxWidth, minTouchTarget, toCssVariables } from "../tokens/index.js";
 
 function luminance(hex: string): number {
   const linear = [1, 3, 5].map((offset) => {
@@ -51,5 +51,10 @@ describe("design tokens", () => {
     }
     expect(contrast(theme.onPrimary, theme.primary)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(theme.onAccent, theme.accent)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(["light", "dark"] as const)("%s exposes the responsive content width", (mode) => {
+    expect(maxWidth.content).toBe(480);
+    expect(toCssVariables(mode)["--cs-max-width-content"]).toBe("480px");
   });
 });

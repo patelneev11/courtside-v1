@@ -1,10 +1,231 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Alert, Badge, Button, Card, Input, ScreenContainer, Text, ThemeProvider, useTheme } from "../web/index.js";
+import {
+  Alert, Avatar, Badge, Button, Card, EmptyState, Input, Modal, Pill, RatingBadge, ScreenContainer, Sheet, Tabs,
+  Text, ThemeProvider, useTheme,
+} from "../web/index.js";
 import { getTheme } from "../tokens/index.js";
 
 afterEach(cleanup);
+
+describe.each(["light", "dark"] as const)("%s Phase 2 web components", (mode) => {
+  it("forwards date, autocomplete and the focusable input ref", () => {
+    const ref = createRef<HTMLInputElement>();
+    const onChange = vi.fn();
+    render(<ThemeProvider mode={mode}><Input label="Birthday" type="date" autoComplete="bday" ref={ref} onChangeText={onChange} /></ThemeProvider>);
+    const input = screen.getByLabelText("Birthday");
+    expect(input).toHaveAttribute("type", "date");
+    expect(input).toHaveAttribute("autocomplete", "bday");
+    expect(ref.current).toBe(input);
+    ref.current?.focus();
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: "2000-04-12" } });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("2000-04-12");
+  });
+
+  it("distinguishes selected, inactive, disabled and non-interactive pills", () => {
+    const theme = getTheme(mode);
+    const onPress = vi.fn();
+    render(<ThemeProvider mode={mode}>
+      <Pill selected accessibilityLabel="Singles filter" onPress={onPress}><Text>Singles</Text></Pill>
+      <Pill onPress={onPress}>Doubles</Pill>
+      <Pill disabled onPress={onPress}>Unavailable</Pill>
+      <Pill>Indoor</Pill>
+    </ThemeProvider>);
+    const selected = screen.getByRole("button", { name: "Singles filter", pressed: true });
+    const inactive = screen.getByRole("button", { name: "Doubles", pressed: false });
+    const disabled = screen.getByRole("button", { name: "Unavailable" });
+    expect(selected).toHaveStyle({ minWidth: "44px", minHeight: "44px", color: theme.onPrimary, backgroundColor: theme.primary });
+    expect(screen.getByText("Singles")).toHaveStyle({ color: theme.onPrimary });
+    expect(screen.getByText("✓")).toHaveAttribute("aria-hidden", "true");
+    expect(selected).toHaveTextContent("✓");
+    expect(inactive).not.toHaveTextContent("✓");
+    expect(inactive).toHaveStyle({ color: theme.text, backgroundColor: theme.surface, borderColor: theme.border });
+    expect(disabled).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Indoor" })).toBeNull();
+    fireEvent.click(disabled);
+    fireEvent.click(selected);
+    expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects and focuses tabs with arrows, Home, End and pointer activation", () => {
+    const theme = getTheme(mode);
+    const items = [{ id: "play", label: "Play" }, { id: "book", label: "Bookings", badge: "2" }, { id: "profile", label: "Profile" }];
+    function Fixture() {
+      const [value, setValue] = useState("play");
+      return <ThemeProvider mode={mode}><Tabs items={items} value={value} onChange={setValue} accessibilityLabel="Club sections" /></ThemeProvider>;
+    }
+    render(<Fixture />);
+    expect(screen.getByRole("tablist", { name: "Club sections" })).toBeInTheDocument();
+    const [play, bookings, profile] = screen.getAllByRole("tab");
+    expect(play).toHaveAttribute("tabindex", "0");
+    expect(play).toHaveStyle({ minWidth: "44px", minHeight: "44px", color: theme.onPrimary, backgroundColor: theme.primary });
+    expect(screen.getByText("Play")).toHaveStyle({ textDecoration: "underline" });
+    expect(screen.getByText("Bookings")).not.toHaveStyle({ textDecoration: "underline" });
+    expect(bookings).toHaveAccessibleName("Bookings 2");
+    expect(bookings).toHaveAttribute("tabindex", "-1");
+    expect(bookings).toHaveStyle({ color: theme.text, backgroundColor: theme.surface });
+    for (const [from, key, to] of [
+      [play, "ArrowLeft", profile], [profile, "ArrowRight", play], [play, "End", profile], [profile, "Home", play],
+    ] as const) {
+      fireEvent.keyDown(from, { key });
+      expect(to).toHaveAttribute("aria-selected", "true");
+      expect(to).toHaveFocus();
+      expect(from).toHaveAttribute("tabindex", "-1");
+    }
+    fireEvent.click(bookings);
+    expect(bookings).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Bookings")).toHaveStyle({ textDecoration: "underline" });
+    expect(screen.getByText("Play")).not.toHaveStyle({ textDecoration: "underline" });
+  });
+
+  it("associates tabs with panels and generates stable, distinct default IDs", () => {
+    const items = [{ id: "play", label: "Play" }, { id: "book", label: "Bookings", panelId: "existing-panel" }];
+    const onChange = vi.fn();
+    const fixture = (value: string) => <ThemeProvider mode={mode}>
+      <Tabs items={items} value={value} onChange={onChange} idPrefix="club" accessibilityLabel="Club" />
+      <div role="tabpanel" id="club-panel-play" aria-labelledby="club-tab-play" />
+      <div role="tabpanel" id="existing-panel" aria-labelledby="club-tab-book" />
+      <Tabs items={[items[0]]} value="play" onChange={onChange} accessibilityLabel="First default" />
+      <Tabs items={[items[0]]} value="play" onChange={onChange} accessibilityLabel="Second default" />
+    </ThemeProvider>;
+    const { rerender } = render(fixture("play"));
+    const [play, bookings, firstDefault, secondDefault] = screen.getAllByRole("tab");
+    expect(play.id).toBe("club-tab-play");
+    expect(play).toHaveAttribute("aria-controls", screen.getByRole("tabpanel", { name: "Play" }).id);
+    expect(bookings.id).toBe("club-tab-book");
+    expect(bookings).toHaveAttribute("aria-controls", screen.getByRole("tabpanel", { name: "Bookings" }).id);
+    expect(firstDefault.id).toMatch(/.+-tab-play$/);
+    expect(secondDefault.id).not.toBe(firstDefault.id);
+    const firstId = firstDefault.id;
+    rerender(fixture("book"));
+    expect(firstDefault.id).toBe(firstId);
+    expect(firstDefault).toHaveAttribute("aria-controls", firstId.replace(/-tab-play$/, "-panel-play"));
+  });
+
+  it("handles empty tabs and preserves a keyboard entry point for an unknown value", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ThemeProvider mode={mode}><Tabs items={[]} value="" onChange={onChange} /></ThemeProvider>);
+    expect(screen.queryByRole("tab")).toBeNull();
+    rerender(<ThemeProvider mode={mode}><Tabs items={[{ id: "play", label: "Play" }]} value="missing" onChange={onChange} /></ThemeProvider>);
+    const tab = screen.getByRole("tab", { selected: false });
+    expect(tab).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(tab, { key: "ArrowDown" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each([["Modal", Modal], ["Sheet", Sheet]] as const)("labels and dismisses %s with a native modal dialog", (_, Component) => {
+    const theme = getTheme(mode);
+    const onClose = vi.fn();
+    const showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+      this.querySelector("button")?.focus();
+    });
+    const close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    });
+    const methods = { showModal, close };
+    const originalDescriptors = Object.getOwnPropertyDescriptors(HTMLDialogElement.prototype);
+    for (const [name, value] of Object.entries(methods)) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value });
+    }
+    try {
+      const fixture = (open: boolean, showOpener = true) => <ThemeProvider mode={mode}>
+        {showOpener && <button type="button">Open booking</button>}
+        <Component open={open} onClose={onClose} title="Booking" closeLabel={Component === Sheet ? "Dismiss sheet" : undefined}>
+          Contact the club.
+        </Component>
+      </ThemeProvider>;
+      const { rerender } = render(fixture(false));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const opener = screen.getByRole("button", { name: "Open booking" });
+      opener.focus();
+      rerender(fixture(true));
+      const dialog = screen.getByRole("dialog", { name: "Booking" });
+      expect(showModal).toHaveBeenCalledTimes(1);
+      expect(dialog).toHaveAttribute("aria-modal", "true");
+      expect(dialog).toHaveStyle({ maxWidth: "480px", color: theme.text, backgroundColor: theme.surface });
+      expect(dialog).toHaveTextContent("Contact the club.");
+      if (Component === Sheet) expect(dialog).toHaveStyle({ inset: "auto 0 0", borderRadius: "16px 16px 0 0" });
+      const button = screen.getByRole("button", { name: Component === Sheet ? "Dismiss sheet" : "Close" });
+      expect(button).toHaveStyle({ minWidth: "44px", minHeight: "44px" });
+      expect(button).toHaveFocus();
+      fireEvent.click(button);
+      expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false);
+      expect(onClose).toHaveBeenCalledTimes(2);
+      rerender(fixture(false));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opener).toHaveFocus();
+
+      rerender(fixture(true));
+      const focusOpener = vi.spyOn(opener, "focus");
+      rerender(fixture(false, false));
+      expect(opener).not.toBeInTheDocument();
+      expect(focusOpener).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      for (const name of Object.keys(methods)) {
+        if (originalDescriptors[name]) Object.defineProperty(HTMLDialogElement.prototype, name, originalDescriptors[name]);
+        else Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+      }
+    }
+  });
+
+  it("names and sizes avatars and falls back to themed initials without a source", () => {
+    const theme = getTheme(mode);
+    render(<ThemeProvider mode={mode}>
+      <Avatar name="  Iga   Świątek " accessibilityLabel="Iga's avatar" size="sm" />
+      <Avatar name="Coco Gauff" src="/coco.jpg" size="lg" />
+      <Avatar name="" accessibilityLabel="Unknown player" />
+    </ThemeProvider>);
+    const initials = screen.getByRole("img", { name: "Iga's avatar" });
+    expect(initials).toHaveTextContent("IŚ");
+    expect(initials).toHaveStyle({ width: "32px", height: "32px", color: theme.onAccent, backgroundColor: theme.accent });
+    const photo = screen.getByRole("img", { name: "Coco Gauff" });
+    expect(photo).toHaveAttribute("src", "/coco.jpg");
+    expect(photo).toHaveStyle({ width: "64px", height: "64px" });
+    expect(screen.getByRole("img", { name: "Unknown player" })).toBeEmptyDOMElement();
+  });
+
+  it("shows optional empty-state details and a named primary action only when actionable", () => {
+    const theme = getTheme(mode);
+    const onAction = vi.fn();
+    const { rerender } = render(<ThemeProvider mode={mode}>
+      <EmptyState title="No bookings" description="Book a court to get started." actionLabel="Book" onAction={onAction} icon={<span>★</span>} />
+    </ThemeProvider>);
+    expect(screen.getByRole("heading", { name: "No bookings" }).parentElement).toHaveStyle({ maxWidth: "480px", textAlign: "center" });
+    expect(screen.getByText("Book a court to get started.")).toHaveStyle({ color: theme.textSecondary });
+    expect(screen.getByText("★").parentElement).toHaveAttribute("aria-hidden", "true");
+    const button = screen.getByRole("button", { name: "Book" });
+    expect(button).toHaveStyle({ backgroundColor: theme.primary, color: theme.onPrimary });
+    fireEvent.click(button);
+    expect(onAction).toHaveBeenCalledTimes(1);
+    rerender(<ThemeProvider mode={mode}><EmptyState title="No bookings" actionLabel="Book" /></ThemeProvider>);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("Book a court to get started.")).toBeNull();
+  });
+
+  it("styles the rating as a metric, and labels and qualifier as UI text", () => {
+    const theme = getTheme(mode);
+    const { rerender } = render(<ThemeProvider mode={mode}>
+      <RatingBadge rating={1248} tier="Rising" provisional accessibilityLabel="Player rating" />
+    </ThemeProvider>);
+    expect(screen.getByRole("group", { name: "Player rating" })).toHaveStyle({ backgroundColor: theme.surface });
+    expect(screen.getByText("1248")).toHaveStyle({ color: theme.text });
+    expect(screen.getByText("1248").style.fontFamily).toContain("JetBrains Mono");
+    for (const label of ["Elo", "Rising", "Provisional"]) {
+      expect(screen.getByText(label)).toHaveStyle({ color: theme.textSecondary });
+      expect(screen.getByText(label).style.fontFamily).toMatch(/^Inter/);
+    }
+    rerender(<ThemeProvider mode={mode}><RatingBadge rating="Unrated" label="Club rating" /></ThemeProvider>);
+    expect(screen.getByText("Unrated")).toBeInTheDocument();
+    expect(screen.getByText("Club rating")).toBeInTheDocument();
+    expect(screen.queryByText("Provisional")).toBeNull();
+  });
+});
 
 describe.each(["light", "dark"] as const)("%s web components", (mode) => {
   it("renders themed layout, accessible headings, metrics, badges, and alerts", () => {

@@ -1,34 +1,81 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef, forwardRef, useEffect, useRef } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { AccessibilityInfo, Platform, Text as NativeText } from "react-native";
+import { AccessibilityInfo, findNodeHandle, Platform, Text as NativeText } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Alert, Badge, Button, Input, Text, ThemeProvider } from "../native/index.js";
+import { Alert, Avatar, Badge, Button, EmptyState, Input, Modal, Pill, RatingBadge, Sheet, Tabs, Text, ThemeProvider } from "../native/index.js";
 import { getTheme } from "../tokens/index.js";
 
-type MockContainer = { accessibilityLabel?: string; children?: ReactNode; style?: CSSProperties };
+type MockContainer = {
+  accessibilityLabel?: string;
+  accessibilityRole?: string;
+  accessibilityState?: { selected?: boolean };
+  accessibilityViewIsModal?: boolean;
+  children?: ReactNode;
+  style?: CSSProperties;
+};
 
 vi.mock("react-native", () => ({
-  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  AccessibilityInfo: { announceForAccessibility: vi.fn(), setAccessibilityFocus: vi.fn() },
+  findNodeHandle: vi.fn((node: unknown) => node instanceof HTMLElement ? node.getAttribute("role") === "heading" ? 101 : 202 : null),
   Platform: { OS: "ios" },
   ActivityIndicator: () => null,
-  Pressable: ({ accessibilityLabel, children }: MockContainer) => (
-    <button aria-label={accessibilityLabel}>{children}</button>
-  ),
-  Text: ({ accessibilityLabel, accessibilityLiveRegion, children, style }: MockContainer & {
-    accessibilityLiveRegion?: "assertive" | "polite";
+  Pressable: ({ accessibilityLabel, accessibilityRole, accessibilityState, disabled, onPress, children, style }: Omit<MockContainer, "style"> & {
+    disabled?: boolean;
+    onPress?: () => void;
+    style?: (state: { pressed: boolean }) => CSSProperties;
   }) => (
-    <span aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} style={style}>{children}</span>
+    <button role={accessibilityRole} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}
+      data-selected={accessibilityState?.selected} aria-selected={accessibilityRole === "tab" ? accessibilityState?.selected : undefined}
+      style={style?.({ pressed: false })}>{children}</button>
   ),
-  TextInput: ({ accessibilityLabel, accessibilityHint, style }: MockContainer & {
+  Text: forwardRef<HTMLSpanElement, MockContainer & {
+    accessibilityLiveRegion?: "assertive" | "polite";
+  }>(function Text({ accessibilityLabel, accessibilityLiveRegion, accessibilityRole, children, style }, ref) {
+    return <span ref={ref} role={accessibilityRole === "header" ? "heading" : undefined} aria-label={accessibilityLabel}
+      aria-live={accessibilityLiveRegion} style={style}>{children}</span>;
+  }),
+  TextInput: forwardRef<HTMLInputElement, MockContainer & {
     accessibilityLabel: string;
     accessibilityHint?: string;
-  }) => <input aria-label={accessibilityLabel} data-hint={accessibilityHint} style={style} />,
-  View: ({ accessibilityLabel, accessibilityLiveRegion, children }: MockContainer & {
+    autoComplete?: string;
+    keyboardType?: string;
+    secureTextEntry?: boolean;
+  }>(function TextInput({ accessibilityLabel, accessibilityHint, autoComplete, keyboardType, secureTextEntry, style }, ref) {
+    return <input ref={ref} aria-label={accessibilityLabel} data-hint={accessibilityHint} autoComplete={autoComplete}
+      data-keyboard={keyboardType} type={secureTextEntry ? "password" : "text"} style={style} />;
+  }),
+  View: ({ accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal,
+    importantForAccessibility, testID, children, style }: MockContainer & {
+    accessibilityElementsHidden?: boolean;
     accessibilityLiveRegion?: "assertive" | "polite";
+    importantForAccessibility?: string;
+    testID?: string;
   }) => (
-    <div aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion}>{children}</div>
+    <div role={accessibilityRole === "image" ? "img" : accessibilityRole}
+      aria-hidden={accessibilityElementsHidden} data-important-for-accessibility={importantForAccessibility} data-testid={testID}
+      aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} data-modal={accessibilityViewIsModal} style={style}>{children}</div>
   ),
+  Image: ({ accessibilityLabel, source, style }: MockContainer & { source: { uri: string } }) => (
+    <img alt={accessibilityLabel} src={source.uri} style={style} />
+  ),
+  Modal: function Modal({ visible, onRequestClose, onShow, onDismiss, children }: MockContainer & {
+    visible: boolean;
+    onRequestClose: () => void;
+    onShow: () => void;
+    onDismiss: () => void;
+  }) {
+    const wasVisible = useRef(false);
+    useEffect(() => {
+      if (visible && !wasVisible.current) onShow();
+      if (!visible && wasVisible.current && Platform.OS === "ios") onDismiss();
+      wasVisible.current = visible;
+    }, [visible, onShow, onDismiss]);
+    return visible
+      ? <div data-testid="native-modal" onKeyDown={(event) => { if (event.key === "Escape") onRequestClose(); }}>{children}</div>
+      : null;
+  },
 }));
 
 beforeEach(() => {
@@ -37,6 +84,198 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 afterEach(cleanup);
+
+describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode) => {
+  it("forwards autocomplete and the input ref, with date entry using the default native keyboard", () => {
+    const ref = createRef<HTMLInputElement>();
+    render(<ThemeProvider mode={mode}><Input label="Birthday" type="date" autoComplete="birthdate-full" ref={ref} /></ThemeProvider>);
+    const input = screen.getByRole("textbox", { name: "Birthday" });
+    expect(input).toHaveAttribute("autocomplete", "birthdate-full");
+    expect(input).toHaveAttribute("data-keyboard", "default");
+    expect(ref.current).toBe(input);
+    ref.current?.focus();
+    expect(input).toHaveFocus();
+  });
+
+  it("names touch-sized interactive pills, exposes their state and leaves static pills non-interactive", () => {
+    const theme = getTheme(mode);
+    const onPress = vi.fn();
+    render(<ThemeProvider mode={mode}>
+      <Pill selected onPress={onPress} accessibilityLabel="Singles filter"><Text>Singles</Text></Pill>
+      <Pill onPress={onPress}>Doubles</Pill>
+      <Pill disabled onPress={onPress}>Unavailable</Pill>
+      <Pill>Indoor</Pill>
+    </ThemeProvider>);
+    const selected = screen.getByRole("button", { name: "Singles filter" });
+    const inactive = screen.getByRole("button", { name: "Doubles" });
+    const disabled = screen.getByRole("button", { name: "Unavailable" });
+    expect(selected).toHaveAttribute("data-selected", "true");
+    expect(selected).toHaveStyle({ minWidth: "44px", minHeight: "44px", backgroundColor: theme.primary });
+    expect(screen.getByText("Singles")).toHaveStyle({ color: theme.onPrimary });
+    const indicator = screen.getByTestId("courtside-pill-selection");
+    expect(selected).toContainElement(indicator);
+    expect(indicator).toHaveAttribute("aria-hidden", "true");
+    expect(indicator).toHaveAttribute("data-important-for-accessibility", "no-hide-descendants");
+    expect(indicator).toHaveStyle({ borderRightWidth: "2px", borderBottomWidth: "2px", borderColor: theme.onPrimary });
+    expect(selected).not.toHaveTextContent("✓");
+    expect(inactive).not.toHaveTextContent("✓");
+    expect(inactive).not.toContainElement(indicator);
+    expect(inactive).toHaveAttribute("data-selected", "false");
+    expect(inactive).toHaveStyle({ backgroundColor: theme.surface, borderColor: theme.border });
+    expect(screen.getByText("Doubles")).toHaveStyle({ color: theme.text });
+    expect(disabled).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Indoor" })).toBeNull();
+    fireEvent.click(disabled);
+    fireEvent.click(selected);
+    expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the decorative selection indicator out of the fallback Pill name", () => {
+    render(<ThemeProvider mode={mode}><Pill selected onPress={vi.fn()}>Singles</Pill></ThemeProvider>);
+    const pill = screen.getByRole("button", { name: "Singles" });
+    expect(pill).not.toHaveAttribute("aria-label");
+    expect(pill).toContainElement(screen.getByTestId("courtside-pill-selection"));
+    expect(pill.textContent).toBe("Singles");
+  });
+
+  it("exposes named tabs and handles selection and empty lists", () => {
+    const theme = getTheme(mode);
+    const items = [{ id: "play", label: "Play" }, { id: "book", label: "Bookings", badge: "2" }];
+    const onChange = vi.fn();
+    const fixture = (value: string, entries = items) => <ThemeProvider mode={mode}>
+      <Tabs items={entries} value={value} onChange={onChange} accessibilityLabel="Club sections" />
+    </ThemeProvider>;
+    const { rerender } = render(fixture("play"));
+    expect(screen.getByRole("tablist", { name: "Club sections" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Play", selected: true })).toHaveStyle({
+      minWidth: "44px", minHeight: "44px", backgroundColor: theme.primary,
+    });
+    expect(screen.getByText("Play")).toHaveStyle({ color: theme.onPrimary });
+    expect(screen.getByText("Play")).toHaveStyle({ textDecorationLine: "underline" });
+    expect(screen.getByText("Bookings")).not.toHaveStyle({ textDecorationLine: "underline" });
+    const bookings = screen.getByRole("tab", { name: "Bookings 2", selected: false });
+    expect(bookings).toHaveStyle({ backgroundColor: theme.surface, borderColor: theme.border });
+    expect(screen.getByText("2")).toHaveStyle({ color: theme.text });
+    fireEvent.click(bookings);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("book");
+    rerender(fixture("book"));
+    expect(bookings).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Bookings")).toHaveStyle({ textDecorationLine: "underline" });
+    expect(screen.getByText("Play")).not.toHaveStyle({ textDecorationLine: "underline" });
+    rerender(fixture("", []));
+    expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it.each([["Modal", Modal], ["Sheet", Sheet]] as const)("provides a modal accessibility boundary and close handlers for %s", (_, Component) => {
+    const theme = getTheme(mode);
+    const onClose = vi.fn();
+    const fixture = (open: boolean) => <ThemeProvider mode={mode}>
+      <Component open={open} title="Booking" onClose={onClose} closeLabel={Component === Sheet ? "Dismiss sheet" : undefined}>
+        <Text>Contact the club.</Text>
+      </Component>
+    </ThemeProvider>;
+    const { rerender } = render(fixture(false));
+    expect(screen.queryByTestId("native-modal")).toBeNull();
+    rerender(fixture(true));
+    const heading = screen.getByRole("heading", { name: "Booking" });
+    const panel = heading.closest('[data-modal="true"]');
+    expect(heading).toHaveStyle({ color: theme.text });
+    expect(panel).toHaveStyle({ maxWidth: "480px", backgroundColor: theme.surface });
+    expect(panel).toHaveTextContent("Contact the club.");
+    expect(panel?.parentElement).toHaveStyle({ justifyContent: Component === Sheet ? "flex-end" : "center" });
+    const close = screen.getByRole("button", { name: Component === Sheet ? "Dismiss sheet" : "Close" });
+    expect(close).toHaveStyle({ minWidth: "44px", minHeight: "44px" });
+    fireEvent.click(close);
+    fireEvent.keyDown(screen.getByTestId("native-modal"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    rerender(fixture(false));
+    expect(screen.queryByTestId("native-modal")).toBeNull();
+  });
+
+  it.each([["Modal", Modal], ["Sheet", Sheet]] as const)("moves and restores %s accessibility focus on iOS and Android", async (_, Component) => {
+    for (const platform of ["ios", "android"]) {
+      Platform.OS = platform;
+      vi.clearAllMocks();
+      const opener = createRef<HTMLButtonElement>();
+      const fixture = (open: boolean) => <ThemeProvider mode={mode}>
+        <button ref={opener}>Open booking</button>
+        <Component open={open} title="Booking" onClose={vi.fn()} returnFocusRef={opener} />
+      </ThemeProvider>;
+      const { rerender, unmount } = render(fixture(false));
+      expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
+      rerender(fixture(true));
+      expect(findNodeHandle).toHaveBeenNthCalledWith(1, screen.getByRole("heading", { name: "Booking" }));
+      expect(AccessibilityInfo.setAccessibilityFocus).toHaveBeenCalledExactlyOnceWith(101);
+      rerender(fixture(false));
+      if (platform === "android") expect(AccessibilityInfo.setAccessibilityFocus).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(AccessibilityInfo.setAccessibilityFocus).toHaveBeenNthCalledWith(2, 202));
+      expect(findNodeHandle).toHaveBeenNthCalledWith(2, opener.current);
+      unmount();
+    }
+  });
+
+  it("skips accessibility focus when a native node handle is unavailable or no return ref is passed", () => {
+    const fixture = (open: boolean) => <Modal open={open} title="Booking" onClose={vi.fn()} />;
+    vi.mocked(findNodeHandle).mockReturnValueOnce(null);
+    const { rerender } = render(fixture(true));
+    expect(findNodeHandle).toHaveBeenCalledExactlyOnceWith(screen.getByRole("heading", { name: "Booking" }));
+    rerender(fixture(false));
+    expect(findNodeHandle).toHaveBeenCalledTimes(1);
+    expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
+  });
+
+  it("labels and sizes native photos and initials, including absent names", () => {
+    const theme = getTheme(mode);
+    render(<ThemeProvider mode={mode}>
+      <Avatar name="Iga Świątek" accessibilityLabel="Iga's avatar" size="sm" />
+      <Avatar name="Coco Gauff" src="https://example.com/coco.jpg" size="lg" />
+      <Avatar name="" accessibilityLabel="Unknown player" />
+    </ThemeProvider>);
+    const initials = screen.getByRole("img", { name: "Iga's avatar" });
+    expect(initials).toHaveTextContent("IŚ");
+    expect(initials).toHaveStyle({ width: "32px", height: "32px", backgroundColor: theme.accent });
+    expect(screen.getByText("IŚ")).toHaveStyle({ color: theme.onAccent });
+    const photo = screen.getByRole("img", { name: "Coco Gauff" });
+    expect(photo).toHaveStyle({ width: "64px", height: "64px" });
+    expect(photo).toHaveAttribute("src", "https://example.com/coco.jpg");
+    expect(screen.getByRole("img", { name: "Unknown player" })).toHaveTextContent(/^$/);
+  });
+
+  it("renders an optional empty-state action and preserves theme contrast", () => {
+    const theme = getTheme(mode);
+    const onAction = vi.fn();
+    const { rerender } = render(<ThemeProvider mode={mode}>
+      <EmptyState title="No bookings" description="Book a court to get started." actionLabel="Book" onAction={onAction} icon={<Text>★</Text>} />
+    </ThemeProvider>);
+    expect(screen.getByRole("heading", { name: "No bookings" }).parentElement).toHaveStyle({ maxWidth: "480px" });
+    expect(screen.getByText("★")).toBeInTheDocument();
+    expect(screen.getByText("Book a court to get started.")).toHaveStyle({ color: theme.textSecondary });
+    const button = screen.getByRole("button", { name: "Book" });
+    expect(button).toHaveStyle({ backgroundColor: theme.primary });
+    expect(screen.getByText("Book")).toHaveStyle({ color: theme.onPrimary });
+    fireEvent.click(button);
+    expect(onAction).toHaveBeenCalledTimes(1);
+    rerender(<ThemeProvider mode={mode}><EmptyState title="No bookings" actionLabel="Book" /></ThemeProvider>);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("Book a court to get started.")).toBeNull();
+  });
+
+  it("uses the metric face for ratings and the UI face for the label, tier and qualifier", () => {
+    const theme = getTheme(mode);
+    const { rerender } = render(<ThemeProvider mode={mode}>
+      <RatingBadge rating={1248} tier="Rising" provisional accessibilityLabel="Player rating" />
+    </ThemeProvider>);
+    expect(screen.getByLabelText("Player rating")).toHaveStyle({ backgroundColor: theme.surface });
+    expect(screen.getByText("1248")).toHaveStyle({ fontFamily: "JetBrains Mono", color: theme.text });
+    for (const label of ["Elo", "Rising", "Provisional"]) {
+      expect(screen.getByText(label)).toHaveStyle({ fontFamily: "Inter", color: theme.textSecondary });
+    }
+    rerender(<ThemeProvider mode={mode}><RatingBadge rating="Unrated" label="Club rating" /></ThemeProvider>);
+    expect(screen.getByText("Unrated")).toBeInTheDocument();
+    expect(screen.getByText("Club rating")).toBeInTheDocument();
+    expect(screen.queryByText("Provisional")).toBeNull();
+  });
+});
 
 describe.each(["light", "dark"] as const)("%s native components", (mode) => {
   it("preserves semantic foregrounds for nested text", () => {

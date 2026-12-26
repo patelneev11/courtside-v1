@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { Button, Card, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import { listFeed, type FeedPost } from "../api/feed";
 import type { SafetyTarget } from "../api/safety";
-import type { FeedNavigation } from "./AppShell";
+import { FeedNavigationContext, type FeedNavigation } from "./AppShell";
 import { FeedPostDetail, PostContent } from "./FeedPostDetail";
 import { NewPostForm } from "./NewPostForm";
 import { ReportModal, SafetyScreen } from "./SafetyScreen";
@@ -19,9 +19,11 @@ export type FeedRoute =
 
 const feedRoot: FeedRoute = { name: "feed" };
 
-export function FeedScreen({ token, isMinor, navigation, initialRoute = feedRoot, onSessionExpired }: {
+export function FeedScreen({ token, isMinor, navigation: navigationOverride, initialRoute = feedRoot, onSessionExpired }: {
   token: string; isMinor: boolean; navigation?: FeedNavigation; initialRoute?: FeedRoute; onSessionExpired: (route: FeedRoute) => void;
 }) {
+  const shellNavigation = useContext(FeedNavigationContext);
+  const navigation = navigationOverride ?? shellNavigation;
   const [route, setRoute] = useState(initialRoute);
   const [restricted, setRestricted] = useState(false);
   const [status, setStatus] = useState<SocialStatus>();

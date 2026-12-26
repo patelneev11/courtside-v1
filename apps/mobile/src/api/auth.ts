@@ -2,31 +2,41 @@ import { Platform } from "react-native";
 
 export type SignUpRole = "player" | "coach";
 
-export type AuthUser = {
+export type Role = SignUpRole | "admin";
+export type Account = {
   id: string;
-  name: string;
+  name: string | null;
   email: string;
-  role: SignUpRole | "admin";
+  emailVerified: string | null;
+  roles: Role[];
+  image: string | null;
+  isMinor: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
-export type AuthSession = { user: AuthUser; token: string };
+export type Session = { account: Account; expiresAt: string };
+export type BearerLogin = { transport: "bearer"; session: Session; accessToken: string };
 export type SignInInput = { email: string; password: string };
-export type SignUpInput = SignInInput & { name: string; role: SignUpRole };
-export type FieldErrors = Record<string, string | string[] | undefined>;
+export type SignUpInput = SignInInput & { name?: string; role: SignUpRole };
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly fieldErrors: FieldErrors = {},
+    readonly details: Record<string, unknown> = {},
+    readonly requestId?: string,
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
 
-type ErrorBody = { code?: string; message?: string; fieldErrors?: FieldErrors };
+type ErrorBody = {
+  error?: { code?: string; message?: string; details?: Record<string, unknown>; requestId?: string };
+};
+const requestTimeoutMs = 10_000;
 
 function authBaseUrl(value: string) {
   const baseUrl = value.trim().replace(/\/+$/, "");
@@ -40,15 +50,24 @@ function authBaseUrl(value: string) {
 }
 
 async function request(
-  route: string,
+  route: "signup" | "login" | "session" | "logout",
   method: "GET" | "POST",
-  { body, token }: { body?: SignUpInput | SignInInput; token?: string } = {},
+  { body, token }: { body?: SignUpInput | (SignInInput & { transport: "bearer" }); token?: string } = {},
 ) {
   const defaultHost = Platform.OS === "android" ? "10.0.2.2" : "localhost";
   const baseUrl = authBaseUrl(process.env.EXPO_PUBLIC_API_URL || `http://${defaultHost}:4000`);
-  let response: Response;
-  try {
-    response = await fetch(`${baseUrl}/api/v1/auth/${route}`, {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new ApiError(0, "REQUEST_TIMEOUT", "The request took too long. Try again."));
+      controller.abort();
+    }, requestTimeoutMs);
+  });
+
+  async function send() {
+    const response = await fetch(`${baseUrl}/api/v1/auth/${route}`, {
+      signal: controller.signal,
       method,
       headers: {
         Accept: "application/json",
@@ -57,47 +76,61 @@ async function request(
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-  } catch {
+    const data: unknown = response.status === 204 ? null : await response.json().catch(() => null);
+    if (!response.ok) {
+      const error = (data as ErrorBody | null)?.error;
+      throw new ApiError(
+        response.status, error?.code ?? "REQUEST_FAILED",
+        error?.message ?? "Courtside couldn't complete your request. Try again.", error?.details, error?.requestId,
+      );
+    }
+    return { status: response.status, data };
+  }
+
+  try {
+    return await Promise.race([send(), timeout]);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     throw new ApiError(0, "NETWORK_ERROR", "Couldn't reach Courtside. Check your connection and try again.");
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) {
-    const error = (await response.json().catch(() => null)) as ErrorBody | null;
-    throw new ApiError(
-      response.status,
-      error?.code ?? "REQUEST_FAILED",
-      error?.message ?? "Courtside couldn't complete your request. Try again.",
-      error?.fieldErrors,
-    );
+}
+
+function isAccount(account: Account | null | undefined): account is Account {
+  return typeof account?.id === "string" && typeof account.email === "string" &&
+    (typeof account.name === "string" || account.name === null) && Array.isArray(account.roles) &&
+    account.roles.every((role) => role === "player" || role === "coach" || role === "admin");
+}
+
+function isSession(session: Session | null | undefined): session is Session {
+  return isAccount(session?.account) && typeof session?.expiresAt === "string";
+}
+
+export async function signUp(input: SignUpInput): Promise<Account> {
+  const response = await request("signup", "POST", { body: input });
+  const account = response.data as Account | null;
+  if (!isAccount(account)) throw new ApiError(response.status, "INVALID_ACCOUNT", "Invalid account response.");
+  return account;
+}
+
+export async function signIn(input: SignInInput): Promise<BearerLogin> {
+  const response = await request("login", "POST", { body: { ...input, transport: "bearer" } });
+  const result = response.data as BearerLogin | null;
+  if (result?.transport !== "bearer" || typeof result.accessToken !== "string" || !result.accessToken || !isSession(result.session)) {
+    throw new ApiError(response.status, "INVALID_SESSION", "Invalid bearer session response.");
   }
-  return response;
+  return result;
 }
 
-async function readSession(response: Response, currentToken?: string): Promise<AuthSession> {
-  const session = (await response.json().catch(() => null)) as Partial<AuthSession> | null;
-  const user = session?.user;
-  const token = session?.token ?? currentToken;
-  if (
-    typeof token !== "string" || !token ||
-    typeof user?.id !== "string" || typeof user.name !== "string" || typeof user.email !== "string" ||
-    (user.role !== "player" && user.role !== "coach" && user.role !== "admin")
-  ) {
-    throw new ApiError(response.status, "INVALID_SESSION", "Courtside returned an invalid session. Try again.");
-  }
-  return { token, user: { id: user.id, name: user.name, email: user.email, role: user.role } };
-}
-
-export async function signUp(input: SignUpInput) {
-  return readSession(await request("sign-up", "POST", { body: input }));
-}
-
-export async function signIn(input: SignInInput) {
-  return readSession(await request("sign-in", "POST", { body: input }));
-}
-
-export async function getSession(token: string) {
-  return readSession(await request("session", "GET", { token }), token);
+export async function getSession(token: string): Promise<Session> {
+  const response = await request("session", "GET", { token });
+  const session = response.data as Session | null;
+  if (!isSession(session)) throw new ApiError(response.status, "INVALID_SESSION", "Invalid session response.");
+  return session;
 }
 
 export async function signOut(token: string) {
-  await request("sign-out", "POST", { token });
+  const { status } = await request("logout", "POST", { token });
+  if (status !== 204) throw new ApiError(status, "INVALID_LOGOUT", "Invalid logout response.");
 }

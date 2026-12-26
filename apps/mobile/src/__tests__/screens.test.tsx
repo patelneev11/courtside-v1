@@ -1,8 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
+import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
+import { account, apiError, login, session } from "./auth-fixtures";
 
+vi.mock("../api/session-storage", () => ({
+  readAccessToken: vi.fn(), storeAccessToken: vi.fn(), clearAccessToken: vi.fn(),
+}));
 vi.mock("@expo-google-fonts/inter", () => ({
   Inter_400Regular: 1,
   Inter_600SemiBold: 2,
@@ -16,14 +21,22 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 
 const fetchMock = vi.fn<typeof fetch>();
-const user = { id: "user-1", name: "Casey Lee", email: "casey@example.com", role: "coach" };
-const session = { user, token: "test-session" };
+const password = "tennis-password";
 const button = (name: string) => screen.getByRole("button", { name });
-const fill = (label: string, value: string) =>
-  fireEvent.change(screen.getByLabelText(`${label}, required`), { target: { value } });
-const goToSignIn = () => fireEvent.click(button("Already have an account? Sign in"));
+const field = (label: string) => screen.getByLabelText<HTMLInputElement>(`${label}, required`);
+const fill = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
+const pressEnter = (label: string) => fireEvent.keyDown(field(label), { key: "Enter", code: "Enter" });
+const role = (name: RegExp) => screen.getByRole("radio", { name });
+
+async function openForm(action: "Create account" | "Sign in") {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: action }));
+}
 
 beforeEach(() => {
+  vi.mocked(readAccessToken).mockResolvedValue(null);
+  vi.mocked(clearAccessToken).mockResolvedValue(undefined);
+  vi.mocked(storeAccessToken).mockResolvedValue(undefined);
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     matches: query.includes("light"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -33,104 +46,213 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  fetchMock.mockReset();
+  vi.resetAllMocks();
 });
 
 describe("mobile authentication", () => {
-  it("validates an empty sign-up and mismatched passwords without calling the API", () => {
+  it("opens with a signed-out Welcome after checking storage, without sending an anonymous request", async () => {
     render(<App />);
-    fireEvent.click(button("Create account"));
-    expect(screen.getByText("Enter your full name.")).toBeTruthy();
-    expect(screen.getByText("Enter your email address.")).toBeTruthy();
-    expect(screen.getByText("Enter your password.")).toBeTruthy();
-    expect(screen.getByText("Confirm your password.")).toBeTruthy();
-    fill("Full name", user.name);
-    fill("Email", user.email);
-    fill("Password", "tennis-password");
-    fill("Confirm password", "wrong-password");
-    fireEvent.click(button("Create account"));
-    expect(screen.getByText("Passwords must match.")).toBeTruthy();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
+    expect(screen.getByText("Book courts, lessons and classes near you.")).toBeTruthy();
+    expect(button("Sign in")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("submits the selected role and renders pending and server validation states", async () => {
-    const response = Promise.withResolvers<Response>();
-    fetchMock.mockReturnValue(response.promise);
+  it("restores a saved bearer session", async () => {
+    vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
+    fetchMock.mockResolvedValueOnce(Response.json(session));
     render(<App />);
-    fill("Full name", ` ${user.name} `);
-    fill("Email", user.email);
-    fill("Password", "tennis-password");
-    fill("Confirm password", "tennis-password");
-    fireEvent.click(screen.getByRole("radio", { name: "Coach" }));
-    expect(screen.getByRole("radio", { name: "Coach" }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(button("Create account"));
-    expect(button("Creating account…").getAttribute("aria-disabled")).toBe("true");
-    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/sign-up$/), expect.objectContaining({
-      body: JSON.stringify({ name: user.name, email: user.email, password: "tennis-password", role: "coach" }),
+    expect(await screen.findByText(account.email)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/session$/), expect.objectContaining({
+      headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     }));
-    response.resolve(Response.json({
-      code: "EMAIL_TAKEN", message: "Could not create your account.", fieldErrors: { email: ["Already registered."] },
-    }, { status: 409 }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Could not create your account.");
-    expect(screen.getByText("Already registered.")).toBeTruthy();
-    expect(button("Create account").getAttribute("aria-disabled")).not.toBe("true");
-
-    fill("Email", "new@example.com");
-    expect(screen.queryByText("Already registered.")).toBeNull();
-    fetchMock.mockResolvedValue(Response.json(session, { status: 201 }));
-    fireEvent.click(button("Create account"));
-    expect(await screen.findByText("Welcome to Courtside")).toBeTruthy();
   });
 
-  it("switches between the two screens", () => {
+  it("clears a rejected stored token and shows the normal Welcome screen", async () => {
+    vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
+    fetchMock.mockResolvedValueOnce(apiError("UNAUTHENTICATED", 401));
+    await openForm("Sign in");
+    expect(clearAccessToken).toHaveBeenCalledOnce();
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+  });
+
+  it("retains a saved token on transient session failure and allows retry", async () => {
+    vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
+    fetchMock.mockResolvedValueOnce(Response.json(session));
     render(<App />);
-    goToSignIn();
-    expect(screen.getByText("Welcome back")).toBeTruthy();
-    fireEvent.click(button("New to Courtside? Sign up"));
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't check your session. Try again.");
+    expect(button("Create account")).toBeTruthy();
+    expect(clearAccessToken).not.toHaveBeenCalled();
+    fireEvent.click(button("Try again"));
+    expect(await screen.findByText(account.email)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns to Welcome if the logout session is already invalid", async () => {
+    vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
+    fetchMock.mockResolvedValueOnce(Response.json(session));
+    fetchMock.mockResolvedValueOnce(apiError("UNAUTHENTICATED", 401));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
+    expect(clearAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it("validates an empty sign-up, focuses the name and revalidates subsequent edits", async () => {
+    await openForm("Create account");
+    fireEvent.click(button("Create account"));
+    expect(screen.getByText("Enter your name.")).toBeTruthy();
+    expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
+    expect(screen.getByText("Enter your password.")).toBeTruthy();
+    expect(screen.getByText("Choose player or coach.")).toBeTruthy();
+    expect(screen.queryByLabelText(/confirm password/i)).toBeNull();
+    expect(document.activeElement).toBe(field("Name"));
+    fill("Name", account.name ?? "");
+    expect(screen.queryByText("Enter your name.")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("wires autofill and Next/Done on sign-up and supports roving keyboard role selection", async () => {
+    await openForm("Create account");
+    expect(field("Name").getAttribute("autocomplete")).toBe("name");
+    expect(field("Email").getAttribute("autocomplete")).toBe("email");
+    expect(field("Password").getAttribute("autocomplete")).toBe("new-password");
+    expect(field("Name").getAttribute("enterkeyhint")).toBe("next");
+    expect(field("Email").getAttribute("enterkeyhint")).toBe("next");
+    expect(field("Password").getAttribute("enterkeyhint")).toBe("done");
+    pressEnter("Name");
+    expect(document.activeElement).toBe(field("Email"));
+    pressEnter("Email");
+    expect(document.activeElement).toBe(field("Password"));
+
+    fill("Name", account.name ?? "");
+    fill("Email", account.email);
+    fill("Password", password);
+    pressEnter("Password");
+    const player = role(/I'm a player/);
+    const coach = role(/I'm a coach/);
+    expect(document.activeElement).toBe(player);
+    expect(player.tabIndex).toBe(0);
+    expect(coach.tabIndex).toBe(-1);
+    fireEvent.keyDown(player, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(coach);
+    expect(coach.getAttribute("aria-checked")).toBe("true");
+    expect(coach.tabIndex).toBe(0);
+    expect(player.tabIndex).toBe(-1);
+    expect(within(coach).getByText(/Selected/)).toBeTruthy();
+    expect(getComputedStyle(coach).minWidth).toBe("44px");
+    expect(getComputedStyle(coach).minHeight).toBe("44px");
+    fireEvent.keyDown(coach, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(player);
+    expect(player.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("submits the selected role, maps account errors and moves to sign-in after signup", async () => {
+    const response = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(response.promise);
+    await openForm("Create account");
+    fill("Name", ` ${account.name} `);
+    fill("Email", account.email);
+    fill("Password", password);
+    fireEvent.click(role(/I'm a coach/));
+    fireEvent.click(button("Create account"));
+    expect(button("Creating account").getAttribute("aria-disabled")).toBe("true");
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
+      body: JSON.stringify({ name: account.name, email: account.email, password, role: "coach" }),
+    }));
+    response.resolve(apiError("EMAIL_IN_USE", 409));
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't create an account with that email. Try signing in or use another email.");
+    expect(button("Create account").getAttribute("aria-disabled")).not.toBe("true");
+
+    fetchMock.mockResolvedValueOnce(apiError("VALIDATION_ERROR", 400, { fieldErrors: { email: ["Bad internal data"] } }));
+    fireEvent.click(button("Create account"));
+    expect(await screen.findByText("Enter an email address, like name@example.com.")).toBeTruthy();
+    expect(document.activeElement).toBe(field("Email"));
+    expect(screen.queryByText("Bad internal data")).toBeNull();
+    fill("Email", "new@example.com");
+    expect(screen.queryByText("Enter an email address, like name@example.com.")).toBeNull();
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ...account, email: "new@example.com" }, { status: 201 }));
+    fireEvent.click(button("Create account"));
+    expect(await screen.findByText("Account created. Sign in to continue.")).toBeTruthy();
+    expect(field("Email").value).toBe("new@example.com");
+    expect(storeAccessToken).not.toHaveBeenCalled();
+  });
+
+  it("switches between the two forms", async () => {
+    await openForm("Create account");
+    fireEvent.click(button("Already have an account? Sign in"));
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+    fireEvent.click(button("New to Courtside? Create account"));
     expect(screen.getByText("Create your account")).toBeTruthy();
   });
 
-  it("validates sign-in, shows a failed request, then signs in and out", async () => {
-    render(<App />);
-    goToSignIn();
+  it("validates sign-in, clears and focuses the rejected password, then signs in and out", async () => {
+    await openForm("Sign in");
+    expect(field("Password").getAttribute("autocomplete")).toBe("current-password");
+    expect(field("Password").getAttribute("enterkeyhint")).toBe("done");
     fill("Email", "invalid");
     fireEvent.click(button("Sign in"));
-    expect(screen.getByText("Enter a valid email address.")).toBeTruthy();
+    expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
     expect(screen.getByText("Enter your password.")).toBeTruthy();
+    expect(document.activeElement).toBe(field("Email"));
     expect(fetchMock).not.toHaveBeenCalled();
 
-    fill("Email", user.email);
-    fill("Password", "tennis-password");
-    fetchMock.mockResolvedValueOnce(Response.json({
-      code: "INVALID_CREDENTIALS", message: "Email or password is incorrect.",
-    }, { status: 401 }));
-    fireEvent.click(button("Sign in"));
+    fill("Email", account.email);
+    pressEnter("Email");
+    expect(document.activeElement).toBe(field("Password"));
+    fill("Password", password);
+    const response = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(response.promise);
+    pressEnter("Password");
+    expect(button("Signing in").getAttribute("aria-disabled")).toBe("true");
+    response.resolve(apiError("INVALID_CREDENTIALS", 401));
     expect((await screen.findByRole("alert")).textContent).toBe("Email or password is incorrect.");
+    expect(field("Email").value).toBe(account.email);
+    expect(field("Password").value).toBe("");
+    expect(document.activeElement).toBe(field("Password"));
 
-    fetchMock.mockResolvedValueOnce(Response.json(session));
+    fill("Password", password);
+    fetchMock.mockResolvedValueOnce(Response.json(login));
     fireEvent.click(button("Sign in"));
-    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/sign-in$/), expect.objectContaining({
-      body: JSON.stringify({ email: user.email, password: "tennis-password" }),
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
+      body: JSON.stringify({ email: account.email, password, transport: "bearer" }),
     }));
-    expect(await screen.findByText(user.name)).toBeTruthy();
-    expect(screen.getByText(user.email)).toBeTruthy();
+    expect(await screen.findByText(account.name ?? "")).toBeTruthy();
+    expect(screen.getByText(account.email)).toBeTruthy();
     expect(screen.getByText("Coach")).toBeTruthy();
+    expect(storeAccessToken).toHaveBeenCalledWith(login.accessToken);
 
-    fetchMock.mockResolvedValueOnce(Response.json({ message: "Could not sign out." }, { status: 503 }));
+    fetchMock.mockResolvedValueOnce(Response.json({ status: "ok" }));
     fireEvent.click(button("Sign out"));
-    expect((await screen.findByRole("alert")).textContent).toBe("Could not sign out.");
-    expect(screen.getByText(user.name)).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe("Something went wrong. Try again.");
+    expect(screen.getByText(account.email)).toBeTruthy();
+    expect(clearAccessToken).not.toHaveBeenCalled();
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     fireEvent.click(button("Sign out"));
-    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/sign-out$/), expect.objectContaining({
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/logout$/), expect.objectContaining({
       headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     }));
-    await waitFor(() => expect(screen.getByText("Welcome back")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Book courts, lessons and classes near you.")).toBeTruthy());
+    expect(clearAccessToken).toHaveBeenCalledOnce();
   });
 
-  it("switches between Day and Night Session colors", () => {
-    render(<App />);
-    const input = screen.getByLabelText("Email, required");
+  it("shows friendly rate-limit copy without clearing the password", async () => {
+    await openForm("Sign in");
+    fill("Email", account.email);
+    fill("Password", password);
+    fetchMock.mockResolvedValueOnce(apiError("RATE_LIMITED", 429));
+    fireEvent.click(button("Sign in"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a few minutes and try again.");
+    expect(field("Password").value).toBe(password);
+  });
+
+  it("switches between Day and Night Session colors", async () => {
+    await openForm("Create account");
+    const input = field("Email");
     expect(getComputedStyle(input).backgroundColor).toBe("rgb(249, 249, 247)");
     fireEvent.click(button("Night Session"));
     expect(getComputedStyle(input).backgroundColor).toBe("rgb(17, 19, 21)");

@@ -1,5 +1,5 @@
-import { createContext, useContext, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text as NativeText, TextInput, View } from "react-native";
+import { createContext, useContext, useId, type ReactNode, type Ref } from "react";
+import { ActivityIndicator, Pressable, Text as NativeText, TextInput, View, type TextInputProps } from "react-native";
 import { getTheme, minTouchTarget, radii, spacing, typeScale, type ThemeMode } from "./tokens";
 
 type ContentProps = { children?: ReactNode };
@@ -10,7 +10,7 @@ type ButtonProps = ContentProps & {
   disabled?: boolean;
   onPress?: () => void;
 };
-type InputProps = {
+export type InputProps = {
   label: string;
   name?: string;
   placeholder?: string;
@@ -22,7 +22,9 @@ type InputProps = {
   value?: string;
   defaultValue?: string;
   onChangeText?: (value: string) => void;
-};
+  ref?: Ref<TextInput>;
+  theme?: ReturnType<typeof getTheme>;
+} & Pick<TextInputProps, "autoComplete" | "returnKeyType" | "onSubmitEditing" | "submitBehavior">;
 
 const ThemeContext = createContext(getTheme("light"));
 
@@ -82,19 +84,29 @@ export function Button({ variant = "primary", size = "md", loading, disabled, on
 
 const keyboard = { email: "email-address", tel: "phone-pad", url: "url", number: "numeric" } as const;
 
-export function Input({ label, placeholder, helperText, error, required, disabled, type, value, defaultValue, onChangeText }: InputProps) {
-  const theme = useTheme();
+export function Input({ label, placeholder, helperText, error, required, disabled, type, value, defaultValue, onChangeText,
+  ref, theme: themeOverride, autoComplete, returnKeyType, onSubmitEditing, submitBehavior }: InputProps) {
+  const fallbackTheme = useTheme();
+  const theme = themeOverride ?? fallbackTheme;
+  const description = useId();
   return (
     <View style={{ gap: spacing.xs }}>
       <NativeText style={{ ...textStyle("label"), color: theme.text }}>{label}{required && " *"}</NativeText>
       <TextInput
+        ref={ref}
         accessibilityLabel={required ? `${label}, required` : label}
         accessibilityHint={[helperText, error].filter(Boolean).join(". ") || undefined}
+        aria-describedby={helperText || error ? description : undefined}
         accessibilityState={{ disabled }}
         editable={!disabled}
         keyboardType={type && type in keyboard ? keyboard[type as keyof typeof keyboard] : "default"}
         autoCapitalize={type === "email" || type === "password" || type === "url" ? "none" : undefined}
         secureTextEntry={type === "password"}
+        autoComplete={autoComplete}
+        returnKeyType={returnKeyType}
+        onSubmitEditing={onSubmitEditing}
+        submitBehavior={submitBehavior}
+        blurOnSubmit={submitBehavior ? submitBehavior === "blurAndSubmit" : undefined}
         placeholder={placeholder}
         placeholderTextColor={theme.textSecondary}
         value={value}
@@ -107,8 +119,10 @@ export function Input({ label, placeholder, helperText, error, required, disable
           opacity: disabled ? 0.65 : 1,
         }}
       />
-      {helperText && <NativeText style={{ ...textStyle("caption"), color: theme.textSecondary }}>{helperText}</NativeText>}
-      {error && <NativeText accessibilityLiveRegion="assertive" style={{ ...textStyle("caption"), color: theme.error }}>{error}</NativeText>}
+      <View nativeID={description}>
+        {helperText && <NativeText style={{ ...textStyle("caption"), color: theme.textSecondary }}>{helperText}</NativeText>}
+        <NativeText accessibilityLiveRegion="assertive" style={{ ...textStyle("caption"), color: theme.error }}>{error}</NativeText>
+      </View>
     </View>
   );
 }

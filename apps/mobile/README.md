@@ -19,14 +19,15 @@ is allowed only for local development hosts. If unset, the API defaults to
 `http://localhost:4000` on other platforms. Never put secrets in an
 `EXPO_PUBLIC_*` value.
 
-The auth adapter expects the Foundation `/api/v1/auth` sign-up, sign-in,
-session and sign-out routes to be backed by Auth.js. Sign-up and sign-in return
-`{ user, token }`; session lookup may omit the existing token; sign-out may
-return an empty response. Non-2xx errors use `{ code, message, fieldErrors }`.
-Sessions are in memory for this scaffold. Tests mock HTTP; they do not verify
-a deployed API. Replace the local adapter with the generated client when
-`services/api` ships its OpenAPI contract.
+The auth adapter follows [the Foundation OpenAPI contract](https://github.com/patelneev11/courtside-v1/pull/11):
+`POST /api/v1/auth/signup` creates the account without a session; then
+`POST /api/v1/auth/login` requests a bearer session. The app restores saved
+native sessions with `GET /api/v1/auth/session` and revokes them with
+`POST /api/v1/auth/logout`. Expo SecureStore holds the native credential;
+the Expo web preview keeps it in memory only. Tests mock HTTP; they do not
+verify a deployed API. Replace the local adapter when a generated client is available.
 
 TypeScript, Metro and Vitest prefer the real `@courtside/ui` native and token
 sources from PR #5. The app-local compatibility files are only used while
-that package is absent from the checkout and can be removed after it lands.
+that package is absent from the checkout. Auth inputs keep using the local
+extension for focus and autofill until the shared native Input supports them.

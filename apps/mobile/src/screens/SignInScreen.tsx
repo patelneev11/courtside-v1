@@ -1,43 +1,57 @@
-import { useState } from "react";
-import { View } from "react-native";
-import { Alert, Button, Card, Input, Text } from "@courtside/ui/native";
+import { useRef, useState } from "react";
+import { View, type TextInput } from "react-native";
+import { Alert, Button, Card, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
-import { signIn } from "../api/auth";
-import { emailError, useAuthForm, type AuthScreenProps } from "./auth-form";
+import { signIn, type BearerLogin } from "../api/auth";
+import { AuthInput } from "./AuthInput";
+import { emailError, passwordError, useAuthForm } from "./auth-form";
 
-export function SignInScreen({ onAuthenticated, onSwitch }: AuthScreenProps) {
-  const [email, setEmail] = useState("");
+type Props = {
+  initialEmail: string;
+  accountCreated: boolean;
+  onAuthenticated: (login: BearerLogin) => Promise<void>;
+  onSwitch: () => void;
+};
+
+export function SignInScreen({ initialEmail, accountCreated, onAuthenticated, onSwitch }: Props) {
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
-  const { loading, error, fieldError, editField, submit } = useAuthForm(onAuthenticated);
+  const emailInput = useRef<TextInput>(null);
+  const passwordInput = useRef<TextInput>(null);
+  const { loading, error, fields, editField, submit } = useAuthForm((field) => {
+    (field === "password" ? passwordInput : emailInput).current?.focus();
+  });
 
   function enterAccount() {
     void submit(
-      { email: emailError(email.trim()), password: password ? undefined : "Enter your password." },
-      () => signIn({ email: email.trim(), password }),
+      { email: emailError(email, "login"), password: passwordError(password) },
+      async () => onAuthenticated(await signIn({ email: email.trim(), password })),
+      () => setPassword(""),
     );
   }
 
   return (
     <View style={{ gap: spacing.lg }}>
-      <View style={{ gap: spacing.xs }}>
-        <Text variant="display">Welcome back</Text>
-        <Text>Sign in to your Courtside account.</Text>
-      </View>
+      <Text variant="display">Sign in</Text>
+      {error ? <Alert variant="error">{error}</Alert> : accountCreated && (
+        <Alert variant="success">Account created. Sign in to continue.</Alert>
+      )}
       <Card>
         <View style={{ gap: spacing.md }}>
-          {error && <Alert variant="error">{error}</Alert>}
-          <Input
-            label="Email" placeholder="you@example.com" type="email" required disabled={loading}
-            value={email} error={fieldError("email")} onChangeText={(value) => { setEmail(value); editField("email"); }}
+          <AuthInput
+            ref={emailInput} label="Email" placeholder="you@example.com" type="email" required disabled={loading}
+            autoComplete="email" returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => passwordInput.current?.focus()}
+            value={email} error={fields.email} onChangeText={(value) => { setEmail(value); editField("email", emailError(value, "login")); }}
           />
-          <Input
-            label="Password" placeholder="Enter your password" type="password" required disabled={loading}
-            value={password} error={fieldError("password")} onChangeText={(value) => { setPassword(value); editField("password"); }}
+          <AuthInput
+            ref={passwordInput} label="Password" placeholder="Enter your password" type="password" required disabled={loading}
+            autoComplete="current-password" returnKeyType="done" submitBehavior="submit" onSubmitEditing={enterAccount}
+            value={password} error={fields.password} onChangeText={(value) => { setPassword(value); editField("password", passwordError(value)); }}
           />
-          <Button size="lg" loading={loading} onPress={enterAccount}>Sign in</Button>
+          <Button size="lg" loading={loading} onPress={enterAccount}>{loading ? "Signing in" : "Sign in"}</Button>
         </View>
       </Card>
-      <Button variant="ghost" disabled={loading} onPress={onSwitch}>New to Courtside? Sign up</Button>
+      <Button variant="ghost" disabled={loading} onPress={onSwitch}>New to Courtside? Create account</Button>
     </View>
   );
 }

@@ -234,10 +234,13 @@ export function Pill({ children, selected = false, disabled = false, onPress, ac
   const colors = selectionColors(theme, selected);
   const style: CSSProperties = {
     ...textStyle("label"), ...colors, borderStyle: "solid", borderWidth: 1, borderRadius: radii.pill,
-    display: "inline-flex", alignItems: "center", justifyContent: "center", outlineColor: theme.text,
+    display: "inline-flex", alignItems: "center", justifyContent: "center", gap: spacing.xs, outlineColor: theme.text,
     padding: `${spacing.xs}px ${spacing.md}px`, opacity: disabled ? 0.65 : 1,
   };
-  const content = <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>;
+  const content = <>
+    {selected && <span aria-hidden="true">✓</span>}
+    <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
+  </>;
   return onPress ? (
     <button
       data-courtside-pill=""
@@ -249,8 +252,10 @@ export function Pill({ children, selected = false, disabled = false, onPress, ac
   );
 }
 
-export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) {
+export function Tabs({ items, value, onChange, accessibilityLabel, idPrefix }: TabsProps) {
   const theme = useTheme();
+  const generatedId = useId();
+  const prefix = idPrefix ?? generatedId;
   const selectedIndex = items.findIndex(({ id }) => id === value);
 
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -269,11 +274,12 @@ export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) 
 
   return (
     <div role="tablist" aria-label={accessibilityLabel} style={{ display: "flex", flexWrap: "wrap", gap: spacing.sm }}>
-      {items.map(({ id, label, badge }, index) => {
+      {items.map(({ id, label, badge, panelId }, index) => {
         const selected = index === selectedIndex;
         return (
           <button
             key={id} type="button" role="tab" aria-selected={selected}
+            id={`${prefix}-tab-${id}`} aria-controls={panelId ?? `${prefix}-panel-${id}`}
             aria-label={badge ? `${label} ${badge}` : undefined}
             tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
             onClick={() => onChange(id)} onKeyDown={(event) => navigate(event, index)}
@@ -284,7 +290,8 @@ export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) 
               borderRadius: radii.control, outlineColor: theme.text, cursor: "pointer",
             }}
           >
-            {label}{badge && <span style={textStyle("caption")}>{badge}</span>}
+            <span style={selected ? { fontWeight: 700, textDecoration: "underline" } : undefined}>{label}</span>
+            {badge && <span style={textStyle("caption")}>{badge}</span>}
           </button>
         );
       })}

@@ -1,8 +1,8 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createRef, forwardRef } from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef, forwardRef, useEffect, useRef } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { AccessibilityInfo, Platform, Text as NativeText } from "react-native";
+import { AccessibilityInfo, findNodeHandle, Platform, Text as NativeText } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Alert, Avatar, Badge, Button, EmptyState, Icon, Input, Logo, Modal, Pill, RatingBadge, Sheet, Tabs, Text, ThemeProvider, iconNames } from "../native/index.js";
 import { getTheme } from "../tokens/index.js";
@@ -18,7 +18,8 @@ type MockContainer = {
 };
 
 vi.mock("react-native", () => ({
-  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  AccessibilityInfo: { announceForAccessibility: vi.fn(), setAccessibilityFocus: vi.fn() },
+  findNodeHandle: vi.fn((node: unknown) => node instanceof HTMLElement ? node.getAttribute("role") === "heading" ? 101 : 202 : null),
   Platform: { OS: "ios" },
   ActivityIndicator: () => null,
   Pressable: ({ accessibilityLabel, accessibilityRole, accessibilityState, disabled, onPress, children, style }: Omit<MockContainer, "style"> & {
@@ -30,12 +31,12 @@ vi.mock("react-native", () => ({
       data-selected={accessibilityState?.selected} aria-selected={accessibilityRole === "tab" ? accessibilityState?.selected : undefined}
       style={style?.({ pressed: false })}>{children}</button>
   ),
-  Text: ({ accessibilityLabel, accessibilityLiveRegion, accessibilityRole, children, style }: MockContainer & {
+  Text: forwardRef<HTMLSpanElement, MockContainer & {
     accessibilityLiveRegion?: "assertive" | "polite";
-  }) => (
-    <span role={accessibilityRole === "header" ? "heading" : undefined} aria-label={accessibilityLabel}
-      aria-live={accessibilityLiveRegion} style={style}>{children}</span>
-  ),
+  }>(function Text({ accessibilityLabel, accessibilityLiveRegion, accessibilityRole, children, style }, ref) {
+    return <span ref={ref} role={accessibilityRole === "header" ? "heading" : undefined} aria-label={accessibilityLabel}
+      aria-live={accessibilityLiveRegion} style={style}>{children}</span>;
+  }),
   TextInput: forwardRef<HTMLInputElement, MockContainer & {
     accessibilityLabel: string;
     accessibilityHint?: string;
@@ -46,18 +47,36 @@ vi.mock("react-native", () => ({
     return <input ref={ref} aria-label={accessibilityLabel} data-hint={accessibilityHint} autoComplete={autoComplete}
       data-keyboard={keyboardType} type={secureTextEntry ? "password" : "text"} style={style} />;
   }),
-  View: ({ accessible, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal, children, style }: MockContainer & {
+  View: ({ accessible, accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal,
+    importantForAccessibility, testID, children, style }: MockContainer & {
+    accessibilityElementsHidden?: boolean;
     accessibilityLiveRegion?: "assertive" | "polite";
+    importantForAccessibility?: string;
+    testID?: string;
   }) => (
     <div role={accessibilityRole === "image" ? "img" : accessibilityRole}
+      aria-hidden={accessibilityElementsHidden} data-important-for-accessibility={importantForAccessibility} data-testid={testID}
       aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} data-modal={accessibilityViewIsModal} data-accessible={accessible} style={style}>{children}</div>
   ),
   Image: ({ accessible, accessibilityLabel, source, style }: MockContainer & { source: { uri: string } }) => (
     <img alt={accessible === false ? "" : accessibilityLabel} src={source.uri} style={style} />
   ),
-  Modal: ({ visible, onRequestClose, children }: MockContainer & { visible: boolean; onRequestClose: () => void }) => visible
-    ? <div data-testid="native-modal" onKeyDown={(event) => { if (event.key === "Escape") onRequestClose(); }}>{children}</div>
-    : null,
+  Modal: function Modal({ visible, onRequestClose, onShow, onDismiss, children }: MockContainer & {
+    visible: boolean;
+    onRequestClose: () => void;
+    onShow: () => void;
+    onDismiss: () => void;
+  }) {
+    const wasVisible = useRef(false);
+    useEffect(() => {
+      if (visible && !wasVisible.current) onShow();
+      if (!visible && wasVisible.current && Platform.OS === "ios") onDismiss();
+      wasVisible.current = visible;
+    }, [visible, onShow, onDismiss]);
+    return visible
+      ? <div data-testid="native-modal" onKeyDown={(event) => { if (event.key === "Escape") onRequestClose(); }}>{children}</div>
+      : null;
+  },
 }));
 
 beforeEach(() => {
@@ -135,6 +154,14 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     expect(selected).toHaveAttribute("data-selected", "true");
     expect(selected).toHaveStyle({ minWidth: "44px", minHeight: "44px", backgroundColor: theme.primary });
     expect(screen.getByText("Singles")).toHaveStyle({ color: theme.onPrimary });
+    const indicator = screen.getByTestId("courtside-pill-selection");
+    expect(selected).toContainElement(indicator);
+    expect(indicator).toHaveAttribute("aria-hidden", "true");
+    expect(indicator).toHaveAttribute("data-important-for-accessibility", "no-hide-descendants");
+    expect(indicator).toHaveStyle({ borderRightWidth: "2px", borderBottomWidth: "2px", borderColor: theme.onPrimary });
+    expect(selected).not.toHaveTextContent("✓");
+    expect(inactive).not.toHaveTextContent("✓");
+    expect(inactive).not.toContainElement(indicator);
     expect(inactive).toHaveAttribute("data-selected", "false");
     expect(inactive).toHaveStyle({ backgroundColor: theme.surface, borderColor: theme.border });
     expect(screen.getByText("Doubles")).toHaveStyle({ color: theme.text });
@@ -143,6 +170,14 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     fireEvent.click(disabled);
     fireEvent.click(selected);
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the decorative selection indicator out of the fallback Pill name", () => {
+    render(<ThemeProvider mode={mode}><Pill selected onPress={vi.fn()}>Singles</Pill></ThemeProvider>);
+    const pill = screen.getByRole("button", { name: "Singles" });
+    expect(pill).not.toHaveAttribute("aria-label");
+    expect(pill).toContainElement(screen.getByTestId("courtside-pill-selection"));
+    expect(pill.textContent).toBe("Singles");
   });
 
   it("exposes named tabs and handles selection and empty lists", () => {
@@ -158,6 +193,8 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
       minWidth: "44px", minHeight: "44px", backgroundColor: theme.primary,
     });
     expect(screen.getByText("Play")).toHaveStyle({ color: theme.onPrimary });
+    expect(screen.getByText("Play")).toHaveStyle({ textDecorationLine: "underline" });
+    expect(screen.getByText("Bookings")).not.toHaveStyle({ textDecorationLine: "underline" });
     const bookings = screen.getByRole("tab", { name: "Bookings 2", selected: false });
     expect(bookings).toHaveStyle({ backgroundColor: theme.surface, borderColor: theme.border });
     expect(screen.getByText("2")).toHaveStyle({ color: theme.text });
@@ -165,6 +202,8 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     expect(onChange).toHaveBeenCalledExactlyOnceWith("book");
     rerender(fixture("book"));
     expect(bookings).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Bookings")).toHaveStyle({ textDecorationLine: "underline" });
+    expect(screen.getByText("Play")).not.toHaveStyle({ textDecorationLine: "underline" });
     rerender(fixture("", []));
     expect(screen.queryByRole("tab")).toBeNull();
   });
@@ -193,6 +232,38 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     expect(onClose).toHaveBeenCalledTimes(2);
     rerender(fixture(false));
     expect(screen.queryByTestId("native-modal")).toBeNull();
+  });
+
+  it.each([["Modal", Modal], ["Sheet", Sheet]] as const)("moves and restores %s accessibility focus on iOS and Android", async (_, Component) => {
+    for (const platform of ["ios", "android"]) {
+      Platform.OS = platform;
+      vi.clearAllMocks();
+      const opener = createRef<HTMLButtonElement>();
+      const fixture = (open: boolean) => <ThemeProvider mode={mode}>
+        <button ref={opener}>Open booking</button>
+        <Component open={open} title="Booking" onClose={vi.fn()} returnFocusRef={opener} />
+      </ThemeProvider>;
+      const { rerender, unmount } = render(fixture(false));
+      expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
+      rerender(fixture(true));
+      expect(findNodeHandle).toHaveBeenNthCalledWith(1, screen.getByRole("heading", { name: "Booking" }));
+      expect(AccessibilityInfo.setAccessibilityFocus).toHaveBeenCalledExactlyOnceWith(101);
+      rerender(fixture(false));
+      if (platform === "android") expect(AccessibilityInfo.setAccessibilityFocus).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(AccessibilityInfo.setAccessibilityFocus).toHaveBeenNthCalledWith(2, 202));
+      expect(findNodeHandle).toHaveBeenNthCalledWith(2, opener.current);
+      unmount();
+    }
+  });
+
+  it("skips accessibility focus when a native node handle is unavailable or no return ref is passed", () => {
+    const fixture = (open: boolean) => <Modal open={open} title="Booking" onClose={vi.fn()} />;
+    vi.mocked(findNodeHandle).mockReturnValueOnce(null);
+    const { rerender } = render(fixture(true));
+    expect(findNodeHandle).toHaveBeenCalledExactlyOnceWith(screen.getByRole("heading", { name: "Booking" }));
+    rerender(fixture(false));
+    expect(findNodeHandle).toHaveBeenCalledTimes(1);
+    expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
   });
 
   it("labels and sizes native photos and initials, including absent names", () => {

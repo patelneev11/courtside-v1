@@ -16,7 +16,7 @@ const pool = (connectionString: string | undefined) => new Pool({ connectionStri
 it.skipIf(!configured)("restarts with durable private sessions, social interactions and Coach consent/tombstones", async () => {
   const auth = pool(TEST_AUTH_DATABASE_URL);
   const app = pool(TEST_APP_DATABASE_URL);
-  const service = pool(TEST_SERVICE_DATABASE_URL);
+  const service = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2_000, max: 1 });
   const store = new PostgresAuthStore(auth, app, service);
   const termsFor = () => ({
     limits: { maxClipBytes: 1000, maxClipDurationMs: 1000, maxInputTokens: 100, maxOutputTokens: 100,

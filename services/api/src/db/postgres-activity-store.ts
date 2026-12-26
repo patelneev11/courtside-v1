@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import { ApiError } from "../schemas/auth.js";
 import type { ActivityLog, ActivityStore, Comment, Post, Scope, VerifiedRating } from "./activity-store.js";
 import { phaseAsUser } from "./postgres-phase-transaction.js";
+import { serviceConnection } from "./service-transaction.js";
 
 type Timestamped<T> = Omit<T, "createdAt"> & { createdAt: Date };
 type LogRow = Omit<Timestamped<ActivityLog>, "startsAt" | "endsAt"> & { startsAt: Date; endsAt: Date };
@@ -28,7 +29,7 @@ export class PostgresActivityStore implements ActivityStore {
   }
 
   async blocked(a: string, b: string) {
-    return a !== b && (await this.servicePool.query(
+    return a !== b && (await serviceConnection(this.servicePool).query(
       `SELECT 1 FROM app.blocks WHERE (blocker_id = $1 AND blocked_id = $2)
         OR (blocker_id = $2 AND blocked_id = $1)`, [a, b],
     )).rows.length > 0;

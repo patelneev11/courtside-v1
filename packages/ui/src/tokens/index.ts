@@ -43,6 +43,7 @@ export const typeScale = {
 export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
 export const radii = { control: 8, card: 16, pill: 999 } as const;
 export const minTouchTarget = 44;
+export const maxWidth = { content: 480 } as const;
 
 export type ThemeMode = "light" | "dark";
 export type Theme = (typeof palette)[keyof typeof palette];
@@ -60,6 +61,7 @@ export function toCssVariables(mode: ThemeMode): Record<`--${string}`, string> {
     ...Object.entries(spacing).map(([name, value]) => [`--cs-space-${name}`, `${value}px`]),
     ...Object.entries(radii).map(([name, value]) => [`--cs-radius-${name}`, `${value}px`]),
     ["--cs-touch-target", `${minTouchTarget}px`],
+    ["--cs-max-width-content", `${maxWidth.content}px`],
   ];
   const families = Object.entries(fonts).map(([name, family]) => [
     `--cs-font-${name}`,

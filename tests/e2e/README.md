@@ -31,7 +31,7 @@ npm run test:self     # Foundation and Phase 2 loopback fixtures; ignore inherit
 | `E2E_WEB_BASE_URL` and/or `E2E_MOBILE_BASE_URL` | `test:live` (both web and mobile URLs are required) |
 | `E2E_API_BASE_URL` | `test:phase2` |
 
-Setting URLs from both rows runs both live suites. The explicit live scripts (`test:live`, `test:web`, `test:mobile`, `test:phase2`) never fall back to self-tests. `test:self` first runs `playwright install chromium`, which downloads the browser only if it is not already cached.
+Setting URLs from both rows runs both live suites. Arguments (`npm test -- web` or `npm test -- mobile`) go straight to the sign-up suite, which needs only that target's URL. The explicit live scripts (`test:live`, `test:web`, `test:mobile`, `test:phase2`) never fall back to self-tests. `test:self` first runs `playwright install chromium`, which downloads the browser only if it is not already cached.
 
 `npm run lint` and `npm run typecheck` only syntax-check `src/*.mjs` (`node --check`); this package has no linter or type checker.
 

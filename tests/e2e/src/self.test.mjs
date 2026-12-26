@@ -133,6 +133,16 @@ test('the full smoke suite exercises working web and touch-mobile sign-up and re
     ['/mobile/submit', true, true],
   ]);
 
+  await t.test('npm test -- <target> runs only that target with only its URL set', async () => {
+    for (const target of ['web', 'mobile']) {
+      const prefix = `E2E_${target.toUpperCase()}_`;
+      const only = Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith(prefix)));
+      const { stdout } = await runSmoke(only, ['test', '--', target]);
+      assert.match(stdout, /# tests 4\b/);
+      assert.match(stdout, /# pass 4\b/);
+    }
+  });
+
   await t.test('fails when the UI hides the injected server error', async () => {
     await assert.rejects(runSmoke({
       ...env,
@@ -207,3 +217,14 @@ test('npm test runs both live suites when all target URLs are set and fails if e
     return true;
   });
 });
+
+for (const target of ['web', 'mobile']) {
+  test(`npm test -- ${target} fails loudly when its target URL is absent`, async () => {
+    await assert.rejects(runSmoke({}, ['test', '--', target]), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, new RegExp(`E2E configuration error: set E2E_${target.toUpperCase()}_BASE_URL to`));
+      assert.doesNotMatch(error.stdout, /offline self-tests/);
+      return true;
+    });
+  });
+}

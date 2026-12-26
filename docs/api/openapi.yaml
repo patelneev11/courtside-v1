@@ -1981,7 +1981,7 @@ paths:
       tags: [Safety]
       summary: Block a user from a visible context
       description: >-
-        Resolve the other user from a visible profile or feed post, a participant-visible match, or the caller’s assigned opponent in an owned Gauntlet run. The block takes effect in both directions on reads and interactions. Repeated blocks return the same block ID. Do not notify the other user.
+        For a new block, resolve the other user from a visible profile or feed post, a participant-visible match, or the caller’s assigned opponent in an owned Gauntlet run. Record the authorized context with the block. If the caller repeats that context, return their existing active block ID even if the block now hides the target. Do not look up or disclose the hidden resource, and do not bypass visibility for new blocks. Do not notify the other user.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'

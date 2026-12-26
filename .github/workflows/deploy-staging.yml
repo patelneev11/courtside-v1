@@ -45,7 +45,7 @@ jobs:
           ECS_CLUSTER_STAGING: ${{ vars.ECS_CLUSTER_STAGING || (!inputs.dry_run && secrets.ECS_CLUSTER_STAGING) || '' }}
           STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
         run: |
-          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
             echo "::error::Invalid ECR image tag."
             exit 1
           fi

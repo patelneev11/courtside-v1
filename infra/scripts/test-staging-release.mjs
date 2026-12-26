@@ -55,6 +55,25 @@ test('staging deploy is manual, dry-run by default, serialized and scoped by tar
   assert.doesNotMatch(workflow, /production/);
 });
 
+test('staging preflight rejects tags that cannot start a Sentry release version', () => {
+  const job = section(read('../../.github/workflows/deploy-staging.yml'), 2, 'deploy-api');
+  const input = section(job, 8, 'run');
+  const preflight = (tag) => spawnSync('bash', ['-e', '-o', 'pipefail'], {
+    input,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, DRY_RUN: 'true', IMAGE_TAG: tag, COMPONENT: 'api', SOURCE_PATH: 'services/api' },
+  });
+  for (const tag of ['_staging', '.staging', '-staging']) {
+    const invalid = preflight(tag);
+    assert.equal(invalid.status, 1, invalid.error);
+    assert.match(invalid.stdout, /Invalid ECR image tag/);
+    assert.doesNotMatch(invalid.stdout, /Assume AWS/);
+  }
+  const valid = preflight('staging_1.0-rc1');
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(valid.stdout, /courtside-api:staging_1\.0-rc1/);
+});
+
 test('staging records Sentry deploys only for the selected API and web targets', () => {
   const release = section(read('../../.github/workflows/deploy-staging.yml'), 2, 'sentry-release');
   assert.match(release, /if: \$\{\{ inputs\.target != 'ai-coach' &&/);

@@ -249,6 +249,26 @@ it("confirms deletion of owned posts, preserves the card on error, and removes i
   expect(screen.getByText("No activity yet.")).toBeTruthy();
 });
 
+it("rejects a nonexistent spring-forward start time instead of saving a shifted session", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  try {
+    const save = vi.fn();
+    mount({ "POST /sessions": save });
+    await screen.findByText("No activity yet.");
+    fireEvent.click(screen.getAllByRole("button", { name: "Log a session" })[0]);
+    change("Date", "2026-03-08");
+    change("Start time", "02:30");
+    change("Court time in minutes", "45");
+    submit("Save session");
+    expect(screen.getByText("Enter a valid start time.")).toBeTruthy();
+    expect(field("Start time").getAttribute("aria-invalid")).toBe("true");
+    expect(field("Start time").value).toBe("02:30");
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("validates session duration and consent-gated metrics, retains fields on failure, and prepends a successful retry", async () => {
   let resolveSave!: (value: unknown) => void;
   const save = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))

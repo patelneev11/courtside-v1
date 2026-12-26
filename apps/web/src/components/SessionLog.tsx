@@ -25,12 +25,13 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   const [failed, setFailed] = useState(false);
   const { busy, run } = useFeedWrite();
   const timeId = useId();
+  const [hour, minute] = start.split(":").map(Number);
   const startsAt = new Date(`${date}T${start}`);
   const minutes = Number(duration);
   const endsAt = new Date(startsAt.getTime() + minutes * 60_000);
-  const dateValid = Number.isFinite(startsAt.getTime());
-  const timeError = validate && !!date && !dateValid;
-  const durationValid = Number.isSafeInteger(minutes) && minutes > 0 && (!dateValid || endsAt > startsAt);
+  const startValid = startsAt.getHours() === hour && startsAt.getMinutes() === minute;
+  const timeError = validate && !!date && !startValid;
+  const durationValid = Number.isSafeInteger(minutes) && minutes > 0 && (!startValid || endsAt > startsAt);
   const distanceMeters = consent ? optionalMetric(distance) : null;
   const caloriesBurned = consent ? optionalMetric(calories) : null;
   const distanceValid = validMetric(distanceMeters);
@@ -40,7 +41,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
     event.preventDefault();
     setValidate(true);
     setFailed(false);
-    if (!dateValid || !durationValid || !distanceValid || !caloriesValid) return;
+    if (!startValid || !durationValid || !distanceValid || !caloriesValid) return;
     const input = { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), distanceMeters, caloriesBurned };
     void run(input, (key) => api.createSession(input, key), onSaved, () => setFailed(true));
   }

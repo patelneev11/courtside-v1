@@ -2,23 +2,48 @@
 
 import { createContext, forwardRef, useContext, useEffect, useId, useRef } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
-import { fonts, getTheme, maxWidth, minTouchTarget, radii, spacing } from "../tokens/index.js";
+import { fonts, getTheme, maxWidth, minTouchTarget, motion, radii, spacing, toCssVariables } from "../tokens/index.js";
 import type { Theme } from "../tokens/index.js";
+import { iconPaths, iconSizes } from "../tokens/icons.js";
+import { emblemPath, logoSizes } from "../logo.js";
 import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, selectionColors, typography } from "../styles.js";
 import type {
-  AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, InputProps, ModalProps,
+  AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, IconProps, InputProps, LogoProps, ModalProps,
   PillProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
 } from "../types.js";
 
 export type * from "../types.js";
+export { iconNames } from "../tokens/icons.js";
 
 const ThemeContext = createContext<Theme>(getTheme("light"));
 const ForegroundContext = createContext<string | undefined>(undefined);
+const serifFont = toCssVariables("light")["--cs-font-serif"];
+
+const motionStyles = `
+@keyframes cs-fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes cs-scale-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+:where([data-courtside-button], [data-courtside-card], [data-courtside-pill], [data-courtside-modal]) {
+  transition: background-color ${motion.duration.fast}ms ${motion.easing.standard},
+    color ${motion.duration.fast}ms ${motion.easing.standard}, border-color ${motion.duration.fast}ms ${motion.easing.standard},
+    transform ${motion.duration.fast}ms ${motion.easing.standard};
+}
+:where(button[data-courtside-button], button[data-courtside-pill]):not(:disabled):active { transform: scale(0.98); }
+:where([data-courtside-card]) { animation: cs-fade-up ${motion.duration.normal}ms ${motion.easing.emphasize}; }
+:where([data-courtside-modal][open]) { animation: cs-scale-in ${motion.duration.normal}ms ${motion.easing.emphasize}; }
+@media (prefers-reduced-motion: reduce) {
+  :where([data-courtside-button], [data-courtside-card], [data-courtside-pill], [data-courtside-modal]) {
+    animation: none;
+    transition: none;
+  }
+  :where(button[data-courtside-button], button[data-courtside-pill]):not(:disabled):active { transform: none; }
+}
+`;
 
 export function ThemeProvider({ mode, children }: ThemeProviderProps) {
   return (
     <ThemeContext.Provider value={getTheme(mode)}>
       <style>{":where([data-courtside-input])::placeholder { color: var(--cs-placeholder-color); opacity: 1; }"}</style>
+      <style>{motionStyles}</style>
       {children}
     </ThemeContext.Provider>
   );
@@ -29,10 +54,11 @@ export function useTheme() {
 }
 
 function textStyle(variant: NonNullable<TextProps["variant"]>): CSSProperties {
-  const { fontFamily, lineHeight, ...style } = typography(variant);
+  const { fontFamily, lineHeight, letterSpacing, ...style } = typography(variant);
   return {
     ...style,
     lineHeight: `${lineHeight}px`,
+    letterSpacing: letterSpacing === undefined ? undefined : `${letterSpacing}px`,
     fontFamily: fontFamily.map((family) => family.includes(" ") ? `"${family}"` : family).join(", "),
   };
 }
@@ -52,7 +78,7 @@ export function ScreenContainer({ children }: ContentProps) {
 export function Card({ children }: ContentProps) {
   const theme = useTheme();
   return (
-    <div style={{ backgroundColor: theme.surface, color: theme.text, borderRadius: radii.card, padding: spacing.xl }}>
+    <div data-courtside-card="" style={{ backgroundColor: theme.surface, color: theme.text, borderRadius: radii.card, padding: spacing.xl }}>
       {children}
     </div>
   );
@@ -61,8 +87,47 @@ export function Card({ children }: ContentProps) {
 export function Text({ variant = "body", children }: TextProps) {
   const theme = useTheme();
   const color = useContext(ForegroundContext) ?? theme.text;
-  const Tag = variant === "display" ? "h1" : variant === "heading" ? "h2" : variant === "subheading" ? "h3" : "span";
+  const Tag = variant === "hero" || variant === "display" ? "h1" : variant === "heading" ? "h2" : variant === "subheading" ? "h3" : "span";
   return <Tag style={{ ...textStyle(variant), color, margin: 0 }}>{children}</Tag>;
+}
+
+export function Logo({ variant = "full", size = "md", accessibilityLabel = "Courtside" }: LogoProps) {
+  const theme = useTheme();
+  const dimension = logoSizes[size];
+  return (
+    <span role="img" aria-label={accessibilityLabel} style={{
+      display: "inline-flex", flexDirection: variant === "lockup" ? "row" : "column",
+      alignItems: "center", gap: dimension / 8, verticalAlign: "middle",
+    }}>
+      {variant !== "wordmark" && (
+        <svg aria-hidden="true" viewBox="0 8 87 84" width={dimension} height={dimension * 84 / 87}>
+          <path d={emblemPath} fill={theme.primary} />
+        </svg>
+      )}
+      {variant !== "emblem" && (
+        <span aria-hidden="true" style={{
+          color: theme === getTheme("dark") ? theme.text : theme.accent,
+          fontFamily: serifFont,
+          fontSize: dimension * (variant === "lockup" ? 0.6 : 0.72), fontWeight: "700", lineHeight: 1.05,
+        }}>courtside</span>
+      )}
+    </span>
+  );
+}
+
+export function Icon({ name, size = "md", color, strokeWidth = 1.5, accessibilityLabel }: IconProps) {
+  const dimension = typeof size === "number" ? size : iconSizes[size];
+  return (
+    <svg
+      viewBox="0 0 24 24" width={dimension} height={dimension} fill="none" stroke="currentColor"
+      strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round"
+      role={accessibilityLabel ? "img" : undefined} aria-label={accessibilityLabel}
+      aria-hidden={accessibilityLabel ? undefined : true}
+      style={{ color, verticalAlign: "middle", flexShrink: 0 }}
+    >
+      <path d={iconPaths[name]} />
+    </svg>
+  );
 }
 
 export type WebButtonProps = ButtonProps & {
@@ -78,6 +143,7 @@ export function Button({
   const colors = buttonColors(theme, variant);
   return (
     <button
+      data-courtside-button=""
       type={type}
       onClick={onPress}
       disabled={disabled || loading}
@@ -177,11 +243,12 @@ export function Pill({ children, selected = false, disabled = false, onPress, ac
   </>;
   return onPress ? (
     <button
+      data-courtside-pill=""
       type="button" aria-label={accessibilityLabel} aria-pressed={selected} disabled={disabled} onClick={onPress}
       style={{ ...style, ...touchTarget, cursor: disabled ? "default" : "pointer" }}
     >{content}</button>
   ) : (
-    <span role={accessibilityLabel ? "group" : undefined} aria-label={accessibilityLabel} style={style}>{content}</span>
+    <span data-courtside-pill="" role={accessibilityLabel ? "group" : undefined} aria-label={accessibilityLabel} style={style}>{content}</span>
   );
 }
 
@@ -254,6 +321,7 @@ function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }
       ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       data-courtside-dialog=""
+      data-courtside-modal=""
       style={{
         boxSizing: "border-box", width: sheet ? "100%" : `calc(100% - ${spacing.xl * 2}px)`,
         maxWidth: maxWidth.content, maxHeight: `calc(100dvh - ${spacing.xl}px)`,

@@ -4,11 +4,12 @@ import { createRef, forwardRef, useEffect, useRef } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { AccessibilityInfo, findNodeHandle, Platform, Text as NativeText } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Alert, Avatar, Badge, Button, EmptyState, Input, Modal, Pill, RatingBadge, Sheet, Tabs, Text, ThemeProvider } from "../native/index.js";
+import { Alert, Avatar, Badge, Button, EmptyState, Icon, Input, Logo, Modal, Pill, RatingBadge, Sheet, Tabs, Text, ThemeProvider, iconNames } from "../native/index.js";
 import { getTheme } from "../tokens/index.js";
 
 type MockContainer = {
   accessibilityLabel?: string;
+  accessible?: boolean;
   accessibilityRole?: string;
   accessibilityState?: { selected?: boolean };
   accessibilityViewIsModal?: boolean;
@@ -46,7 +47,7 @@ vi.mock("react-native", () => ({
     return <input ref={ref} aria-label={accessibilityLabel} data-hint={accessibilityHint} autoComplete={autoComplete}
       data-keyboard={keyboardType} type={secureTextEntry ? "password" : "text"} style={style} />;
   }),
-  View: ({ accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal,
+  View: ({ accessible, accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal,
     importantForAccessibility, testID, children, style }: MockContainer & {
     accessibilityElementsHidden?: boolean;
     accessibilityLiveRegion?: "assertive" | "polite";
@@ -55,10 +56,10 @@ vi.mock("react-native", () => ({
   }) => (
     <div role={accessibilityRole === "image" ? "img" : accessibilityRole}
       aria-hidden={accessibilityElementsHidden} data-important-for-accessibility={importantForAccessibility} data-testid={testID}
-      aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} data-modal={accessibilityViewIsModal} style={style}>{children}</div>
+      aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} data-modal={accessibilityViewIsModal} data-accessible={accessible} style={style}>{children}</div>
   ),
-  Image: ({ accessibilityLabel, source, style }: MockContainer & { source: { uri: string } }) => (
-    <img alt={accessibilityLabel} src={source.uri} style={style} />
+  Image: ({ accessible, accessibilityLabel, source, style }: MockContainer & { source: { uri: string } }) => (
+    <img alt={accessible === false ? "" : accessibilityLabel} src={source.uri} style={style} />
   ),
   Modal: function Modal({ visible, onRequestClose, onShow, onDismiss, children }: MockContainer & {
     visible: boolean;
@@ -84,6 +85,47 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 afterEach(cleanup);
+
+it("exposes hero typography as a heading and kicker as regular text", () => {
+  render(<><Text variant="hero">Play your match</Text><Text variant="kicker">COURT ONE</Text><Text /></>);
+  expect(screen.getByRole("heading", { name: "Play your match" })).toHaveStyle({ fontSize: "56px", fontWeight: "800", letterSpacing: "-1.68px" });
+  expect(screen.getByText("COURT ONE")).not.toHaveAttribute("role");
+  expect(screen.getByText("COURT ONE")).toHaveStyle({ letterSpacing: "1.2px" });
+});
+
+it.each(["light", "dark"] as const)("renders %s logo variants with accessible names", (mode) => {
+  const theme = getTheme(mode);
+  render(<ThemeProvider mode={mode}>
+    <Logo /><Logo variant="emblem" size="sm" accessibilityLabel="Club emblem" />
+    <Logo variant="wordmark" accessibilityLabel="Club name" /><Logo variant="lockup" accessibilityLabel="Club lockup" />
+  </ThemeProvider>);
+  const full = screen.getByRole("img", { name: "Courtside" });
+  expect(full).toHaveStyle({ flexDirection: "column" });
+  expect(full.querySelector("img")).toHaveAttribute("src", expect.stringMatching(/^data:image\/png;base64,/));
+  expect(full.querySelector("img")).toHaveAttribute("alt", "");
+  const emblem = screen.getByRole("img", { name: "Club emblem" });
+  expect(emblem.querySelector("img")).toHaveStyle({ width: "36px" });
+  expect(emblem).not.toHaveTextContent("courtside");
+  const wordmark = screen.getByRole("img", { name: "Club name" });
+  expect(wordmark.querySelector("img")).toBeNull();
+  expect(wordmark.firstChild).toHaveStyle({ color: mode === "light" ? theme.accent : theme.text, fontFamily: "Georgia" });
+  expect(screen.getByRole("img", { name: "Club lockup" })).toHaveStyle({ flexDirection: "row" });
+});
+
+it("draws each native icon, excludes decorative icons from accessibility, and supports overrides", () => {
+  const { container } = render(<>
+    {iconNames.map((name) => <Icon key={name} name={name} />)}
+    <Icon name="plus" size={48} color="red" strokeWidth={2} accessibilityLabel="Add booking" />
+  </>);
+  const decorative = container.querySelectorAll('[data-accessible="false"]');
+  expect(decorative).toHaveLength(20);
+  expect(Array.from(decorative).every((icon) => icon.childElementCount > 0)).toBe(true);
+  expect(screen.getAllByRole("img")).toHaveLength(1);
+  const plus = screen.getByRole("img", { name: "Add booking" });
+  expect(plus).toHaveAttribute("data-accessible", "true");
+  expect(plus).toHaveStyle({ width: "48px", height: "48px" });
+  expect(plus.firstChild).toHaveStyle({ backgroundColor: "rgb(255, 0, 0)", height: "4px" });
+});
 
 describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode) => {
   it("forwards autocomplete and the input ref, with date entry using the default native keyboard", () => {

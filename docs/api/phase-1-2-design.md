@@ -27,8 +27,15 @@
   phase. Ages 13–17 may sign up only as players (`ROLE_INELIGIBLE` for coach).
   Do not persist or log the submitted birth date or return it in responses.
   `isMinor` is read-only and account-private; no public age or participation data.
-  Do not automatically clear the minor flag or assume adult eligibility for
-  legacy accounts without a completed age check; any recheck must be server-owned.
+- Before enabling age-gated routes, require a follow-up `packages/db` migration
+  adding nullable, server-only `app.users.age_screened_at timestamptz` with no
+  default. At signup, `courtside_auth` writes it atomically with `is_minor`, the
+  user and the role. Leave pre-screening rows null; do not backfill from
+  `is_minor = false`. Only an authorized server-side recheck may set the
+  marker and recompute `is_minor` together via narrowly scoped server privileges
+  (`courtside_auth` / `courtside_service`). Never log or serialize the marker or
+  accept it from clients. A screened adult has
+  `age_screened_at IS NOT NULL AND NOT is_minor`.
 - Signup passwords are 12–128 characters; login accepts 1–128 for credential
   verification. Any future password reset must enforce the signup bounds.
 - Login verifies the credentials server-side and establishes an Auth.js-backed
@@ -88,10 +95,13 @@ Nullable columns remain nullable in JSON; monetary amounts are integer minor uni
   (1300/1400/1500/1600, default 1500). Seed in the same transaction as setup
   using `courtside_service` for the server-owned update; PR #4 does not grant rating writes to
   `courtside_app`. Later edits cannot reseed; the Phase 3 rating system owns progression.
-- Coach profiles default to private. For an existing minor coach account, keep
-  the profile draft-only; `isPublic: true` returns `403 MINOR_COACH_PUBLICATION_FORBIDDEN`.
-  Use `app.coach_directory` as `courtside_app` to discover published adult coaches,
-  not owner profile queries or Auth.js adapter privileges. The view excludes ZIP
+- Coach profiles default to private. Require screened-adult evidence for
+  `isPublic: true` in the API and the database publication policies. With
+  missing evidence, keep the profile draft-only and return `403 AGE_INELIGIBLE`;
+  for screened minors, return `403 MINOR_COACH_PUBLICATION_FORBIDDEN`.
+  Update `app.coach_directory` to require the same evidence even for rows
+  published before screening. Read the view as `courtside_app`, not through
+  owner profile queries or Auth.js adapter privileges. The view excludes ZIP
   codes, subscription tiers and Stripe Connect IDs. Private, ineligible and missing
   coaches return `COACH_NOT_FOUND` for detail and availability.
 - Coach and club discovery APIs require a session; anonymous public pages need
@@ -121,9 +131,13 @@ Nullable columns remain nullable in JSON; monetary amounts are integer minor uni
 - Select a court slot, a published coach's bookable window, or a class. Coach
   availability projects openings only, never student appointments or private
   locations. Pass the selected timestamps and, optionally, its opaque slot reference.
-- Enforce age eligibility before reserving or charging. Minors cannot book 1-on-1
-  lessons; both class entry points enforce server-owned class age eligibility
-  (deny when it cannot be established). Use `403 MINOR_BOOKING_RESTRICTED`.
+- Enforce age eligibility before reserving or charging. A 1-on-1 lesson
+  requires screened-adult evidence for the player and an eligible published
+  coach. For a player without screening evidence, return `403 AGE_INELIGIBLE`;
+  for a screened minor, return `403 MINOR_BOOKING_RESTRICTED`.
+  Both class entry points enforce server-owned class age eligibility; deny
+  unknown age with `403 AGE_INELIGIBLE` and minor eligibility failures with
+  `403 MINOR_BOOKING_RESTRICTED`.
   A class code is an invitation, not a bypass of admission or payment. Rate-limit
   code attempts per account and IP; on exhaustion return `429 RATE_LIMITED` with
   `Retry-After` in seconds. Generate codes uniformly with at least 48 bits of
@@ -137,9 +151,13 @@ Nullable columns remain nullable in JSON; monetary amounts are integer minor uni
 - Server-only club adapters declare hold, cancellation and webhook capabilities.
   Use a hold where supported and reconcile ambiguous provider writes before
   retrying. Confirm only after resource confirmation and required payment.
-  On the transition to `confirmed`, atomically enqueue one push or email
-  confirmation in a durable outbox keyed by booking and transition; deduplicate
-  delivery retries. Replays and webhook duplicates do not enqueue another.
+  On the authoritative transition to `confirmed`, atomically enqueue both push
+  (OneSignal) and email (Resend) confirmation deliveries in a durable outbox.
+  Use a unique `(booking_id, channel)` key and deduplicate dispatch retries per
+  channel so webhook or provider replays cannot send either confirmation twice.
+  If push is unavailable because there is no registered token or the player
+  opted out, record push as skipped and still deliver email. Delivery failures
+  or skips never fail or roll back the confirmed booking.
 - Scope `Idempotency-Key` to the authenticated caller and operation, including
   the booking ID on cancellation. Store the request fingerprint and outcome
   durably for at least 24 hours after completion. The same request replays

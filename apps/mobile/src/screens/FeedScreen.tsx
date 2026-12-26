@@ -103,7 +103,7 @@ export function FeedScreen({ token, isMinor, navigation: navigationOverride, ini
             {feed.page?.items.map((post) => (
               <Card key={post.id}>
                 <View style={{ gap: spacing.md }}>
-                  <PostContent post={post} />
+                  <PostContent post={post} focusTitle={feed.finalPageFocusId === post.id} />
                   <Button variant="ghost" accessibilityLabel={`View post by ${post.authorDisplayName}`}
                     onPress={() => go({ name: "post", id: post.id }, true)}>View post</Button>
                 </View>

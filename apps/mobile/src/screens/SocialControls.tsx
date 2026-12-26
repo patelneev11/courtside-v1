@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
-import { AccessibilityInfo, findNodeHandle, Platform, Pressable, TextInput, useWindowDimensions, View } from "react-native";
+import { AccessibilityInfo, findNodeHandle, Platform, Pressable, Text as NativeText, TextInput, useWindowDimensions, View } from "react-native";
 import { Alert, Button, Icon, Text, useTheme } from "@courtside/ui/native";
 import { fonts, minTouchTarget, radii, spacing, typeScale } from "@courtside/ui/tokens";
 import type { SocialIssue } from "./social-request";
@@ -39,6 +39,26 @@ export function SocialError({ issue }: { issue: SocialIssue }) {
   </View>;
 }
 
+export function focusSocialControl(control: NativeText | View | null) {
+  if (Platform.OS === "web") {
+    control?.focus();
+  } else {
+    const handle = findNodeHandle(control);
+    if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
+  }
+}
+
+export function SocialPageItemTitle({ children, focus }: { children: string; focus?: boolean }) {
+  const title = useRef<NativeText>(null);
+  const theme = useTheme();
+  useEffect(() => {
+    if (focus) focusSocialControl(title.current);
+  }, [focus]);
+  return <NativeText ref={title} accessibilityRole="header"
+    {...(Platform.OS === "web" ? { tabIndex: -1 } : { accessible: true })}
+    style={{ ...typeScale.subheading, fontFamily: fonts.sans[0], color: theme.text }}>{children}</NativeText>;
+}
+
 export function PageActions({ issue, busy, limited, hasPage, hasMore, reload, more, loading }: {
   issue?: SocialIssue; busy: boolean; limited: boolean; hasPage: boolean; hasMore: boolean;
   reload: () => void; more: () => void; loading: string;
@@ -65,9 +85,9 @@ export function WriteIssue({ issue, blocked, onStartOver }: { issue?: SocialIssu
   );
 }
 
-export function SocialPressable({ children, label, onPress, checked, selected, disabled, controlRef }: {
+export function SocialPressable({ children, label, onPress, checked, selected, disabled, controlRef, hint, describedBy }: {
   children: string; label?: string; onPress: () => void; checked?: boolean; selected?: boolean;
-  disabled?: boolean; controlRef?: RefObject<View | null> | ((view: View | null) => void);
+  disabled?: boolean; controlRef?: RefObject<View | null> | ((view: View | null) => void); hint?: string; describedBy?: string;
 }) {
   const theme = useTheme();
   const active = checked ?? selected ?? false;
@@ -77,6 +97,7 @@ export function SocialPressable({ children, label, onPress, checked, selected, d
       if (typeof controlRef === "function") controlRef(view);
       else if (controlRef) controlRef.current = view;
     }} accessibilityLabel={label} accessibilityRole={checked === undefined ? "button" : "radio"}
+      accessibilityHint={hint} aria-describedby={describedBy}
       accessibilityState={{ checked, selected, disabled }} aria-checked={checked} {...pressedState}
       disabled={disabled} onPress={onPress}
       style={({ pressed, focused }: { pressed: boolean; focused?: boolean }) => ({
@@ -111,7 +132,9 @@ export function SocialTextArea({ inputRef, label, value, onChangeText, maxLength
         }} />
       <View nativeID={descriptionId}>
         <Text variant="caption">{`${Array.from(value.trim()).length.toLocaleString()} / ${maxLength.toLocaleString()} characters`}</Text>
-        {error && <Text variant="caption">{error}</Text>}
+        <View accessibilityLiveRegion="assertive">
+          {error && <NativeText style={{ ...typeScale.caption, fontFamily: fonts.sans[0], color: theme.error }}>{error}</NativeText>}
+        </View>
       </View>
     </View>
   );

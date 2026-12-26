@@ -63,6 +63,7 @@ describe("feed screens", () => {
     expect(screen.getByText(otherPost.text)).toBeTruthy();
     click("Try again");
     await screen.findByText(ownPost.text);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: ownPost.authorDisplayName }));
     expect(live?.textContent).toBe("1 more post loaded.");
     expect(requestPath(1)).toBe("/api/v1/feed?cursor=opaque%2F%2B");
     expect(requestPath(2)).toBe(requestPath(1));
@@ -74,6 +75,14 @@ describe("feed screens", () => {
     await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith(250));
   });
 
+  it("focuses the last existing post when the final page adds no items", async () => {
+    fetchMock.mockResolvedValueOnce(page([otherPost], "next")).mockResolvedValueOnce(page([otherPost]));
+    render(<FeedScreen token="test" isMinor={false} onSessionExpired={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: otherPost.authorDisplayName })));
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   it("defaults to private, preserves a failed draft, and retries with the original key", async () => {
     openFeed(true);
     await screen.findByText("No posts yet.");
@@ -82,8 +91,11 @@ describe("feed screens", () => {
     expect(screen.queryByRole("radio", { name: "Community" })).toBeNull();
     click("Publish post");
     expect(screen.getByText("Enter a post between 1 and 2,000 characters.")).toBeTruthy();
+    expect(screen.getByText("Enter a post between 1 and 2,000 characters.").closest('[aria-live="assertive"]')).toBeTruthy();
+    expect(field("Post text, required").getAttribute("aria-invalid")).toBe("true");
     expect(document.activeElement).toBe(field("Post text, required"));
     change("Post text, required", ownPost.text);
+    expect(screen.queryByText("Enter a post between 1 and 2,000 characters.")).toBeNull();
     fetchMock.mockResolvedValueOnce(apiError("IDEMPOTENCY_IN_PROGRESS", 409)).mockResolvedValueOnce(Response.json(ownPost, { status: 201 }));
     click("Publish post");
     await screen.findByText(/Your request is still being processed/);
@@ -188,6 +200,33 @@ describe("feed screens", () => {
 });
 
 describe("private sessions and safety", () => {
+  const later = "2027-01-03T18:00:00Z";
+  const session = { id: "session-1", startsAt: createdAt, endsAt: "2027-01-02T19:00:00Z", distanceMeters: null, caloriesBurned: null, createdAt };
+  const comment = { id: "comment-1", authorDisplayName: "Pat", text: "First comment", createdAt };
+  const block = { id: "block-1", displayLabel: "First player", createdAt };
+
+  it.each([
+    { route: { name: "post", id: otherPost.id }, path: "/feed/posts/post-1/comments",
+      initial: comment, added: { ...comment, id: "comment-2", authorDisplayName: "Casey" }, name: "Casey" },
+    { route: { name: "sessions" }, path: "/sessions",
+      initial: session, added: { ...session, id: "session-2", startsAt: later, endsAt: "2027-01-03T19:00:00Z" },
+      name: new Date(later).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) },
+    { route: { name: "safety" }, path: "/safety/blocks",
+      initial: block, added: { ...block, id: "block-2", displayLabel: "Second player" }, name: "Second player" },
+  ] as const)("focuses the first new row after the final page of $path", async ({ route, path, initial, added, name }) => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/v1" + path) {
+        return url.searchParams.has("cursor") ? page([initial, added, { ...added, id: "extra" }]) : page([initial], "next");
+      }
+      return url.pathname === "/api/v1/feed/posts/post-1" ? Response.json(otherPost) : page([]);
+    });
+    render(<FeedScreen token="test" isMinor={false} initialRoute={route} onSessionExpired={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole("heading", { name })[0]));
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   it("validates time and units, then saves a private session without creating a post", async () => {
     openFeed(true);
     await screen.findByText("No posts yet.");
@@ -236,7 +275,17 @@ describe("private sessions and safety", () => {
     click("Report this item");
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getAllByRole("radio").every((option) => option.getAttribute("aria-checked") === "false")).toBe(true);
+    const firstReason = dialog.getByRole("radio", { name: "Harassment" });
+    expect(firstReason.getAttribute("aria-describedby")).toBeNull();
+    click("Send report");
+    const error = dialog.getByRole("alert");
+    expect(error.textContent).toBe("Choose a report reason.");
+    expect(error.getAttribute("aria-live")).toBe("assertive");
+    expect(document.getElementById(firstReason.getAttribute("aria-describedby") ?? "")?.contains(error)).toBe(true);
+    expect(document.activeElement).toBe(firstReason);
     fireEvent.click(dialog.getByRole("radio", { name: "Harassment" }));
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(firstReason.getAttribute("aria-describedby")).toBeNull();
     change("Details (optional)", "Test report");
     fetchMock.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(Response.json({ id: "report-receipt" }, { status: 201 }));
     click("Send report");

@@ -1,13 +1,13 @@
-import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ScrollView, View, useWindowDimensions, type TextInput } from "react-native";
-import { Button, Card, Modal, Text } from "@courtside/ui/native";
+import { Alert, Button, Card, Modal, Text } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
 import {
   createSafetyReport, deleteSafetyBlock, listSafetyBlocks,
   type CreateSafetyReportInput, type SafetyBlockSummary, type SafetyReportReason,
 } from "../api/safety";
 import { RouteHeading } from "./RouteHeading";
-import { PageActions, SocialColumns, SocialError, SocialLiveStatus, SocialLoading, SocialPressable, SocialTextArea, WriteIssue, socialDate } from "./SocialControls";
+import { PageActions, SocialColumns, SocialError, SocialLiveStatus, SocialLoading, SocialPageItemTitle, SocialPressable, SocialTextArea, WriteIssue, focusSocialControl, socialDate } from "./SocialControls";
 import { errorCode, useSocialPage, useSocialWrite, type Announce, type SessionExpired, type SocialIssue } from "./social-request";
 
 export function SafetyScreen({ token, announce, onSessionExpired, onBack, onChanged }: {
@@ -30,7 +30,7 @@ export function SafetyScreen({ token, announce, onSessionExpired, onBack, onChan
           <SocialLoading active={!blocks.page && blocks.busy} message="Loading blocked players…" />
           {blocks.page?.items.length === 0 && <Text>No blocked players.</Text>}
           {blocks.page?.items.map((block) => (
-            <BlockRow key={block.id} token={token} block={block} onSessionExpired={onSessionExpired}
+            <BlockRow key={block.id} token={token} block={block} focusTitle={blocks.finalPageFocusId === block.id} onSessionExpired={onSessionExpired}
               onRemoved={() => {
                 blocks.update((items) => items.filter(({ id }) => id !== block.id));
                 setStale(undefined);
@@ -51,8 +51,8 @@ export function SafetyScreen({ token, announce, onSessionExpired, onBack, onChan
   );
 }
 
-function BlockRow({ token, block, onSessionExpired, onRemoved, onNotFound }: {
-  token: string; block: SafetyBlockSummary; onSessionExpired: SessionExpired; onRemoved: () => void; onNotFound: () => void;
+function BlockRow({ token, block, focusTitle, onSessionExpired, onRemoved, onNotFound }: {
+  token: string; block: SafetyBlockSummary; focusTitle: boolean; onSessionExpired: SessionExpired; onRemoved: () => void; onNotFound: () => void;
 }) {
   const write = useSocialWrite(onSessionExpired);
   const blocked = write.blocked(block.id);
@@ -61,7 +61,7 @@ function BlockRow({ token, block, onSessionExpired, onRemoved, onNotFound }: {
   return (
     <Card>
       <View style={{ gap: spacing.sm }}>
-        <Text variant="subheading">{label}</Text>
+        <SocialPageItemTitle focus={focusTitle}>{label}</SocialPageItemTitle>
         <Text variant="caption">{socialDate(block.createdAt)}</Text>
         <WriteIssue issue={write.issue} blocked={blocked} onStartOver={write.startOver} />
         <Button variant="secondary" loading={write.busy} disabled={write.limited || blocked}
@@ -121,6 +121,7 @@ const reasons: [SafetyReportReason, string][] = [
   ["inappropriate_content", "Inappropriate content"],
   ["other", "Other"],
 ];
+const reasonRequired = "Choose a report reason.";
 
 export function ReportModal({ token, target, open, returnFocusRef, onClose, onSessionExpired }: {
   token: string; target: CreateSafetyReportInput["target"]; open: boolean; returnFocusRef: RefObject<View | null>;
@@ -129,6 +130,7 @@ export function ReportModal({ token, target, open, returnFocusRef, onClose, onSe
   const [reason, setReason] = useState<SafetyReportReason>();
   const [details, setDetails] = useState("");
   const [reasonError, setReasonError] = useState(false);
+  const reasonErrorId = useId();
   const [detailsError, setDetailsError] = useState<string>();
   const [receipt, setReceipt] = useState<string>();
   const reasonInput = useRef<View>(null);
@@ -136,6 +138,10 @@ export function ReportModal({ token, target, open, returnFocusRef, onClose, onSe
   const write = useSocialWrite(onSessionExpired);
   const fingerprint = JSON.stringify({ target, reason, details: details.trim() });
   const blocked = write.blocked(fingerprint);
+
+  useEffect(() => {
+    if (reasonError) focusSocialControl(reasonInput.current);
+  }, [reasonError]);
 
   function close() {
     if (write.busy) return;
@@ -149,8 +155,8 @@ export function ReportModal({ token, target, open, returnFocusRef, onClose, onSe
 
   function submit() {
     if (!reason) {
+      if (reasonError) focusSocialControl(reasonInput.current);
       setReasonError(true);
-      reasonInput.current?.focus();
       return;
     }
     if (Array.from(details.trim()).length > 2000) {
@@ -180,9 +186,11 @@ export function ReportModal({ token, target, open, returnFocusRef, onClose, onSe
             <Text>Your report goes to moderation. The other player won't be notified.</Text>
             <View accessibilityRole="radiogroup" accessibilityLabel="Report reason" style={{ gap: spacing.sm }}>
               <Text variant="label">Report reason</Text>
-              {reasonError && <Text>Choose a report reason.</Text>}
+              {reasonError && <View nativeID={reasonErrorId}><Alert variant="error">{reasonRequired}</Alert></View>}
               {reasons.map(([value, label], index) => (
                 <SocialPressable key={value} checked={reason === value} disabled={write.busy} controlRef={index === 0 ? reasonInput : undefined}
+                  hint={index === 0 && reasonError ? reasonRequired : undefined}
+                  describedBy={index === 0 && reasonError ? reasonErrorId : undefined}
                   onPress={() => { setReason(value); setReasonError(false); write.clear(); }}>{label}</SocialPressable>
               ))}
             </View>

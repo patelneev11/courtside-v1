@@ -7,7 +7,7 @@ import { ApiError } from "../api/client";
 import { AuthInput } from "./AuthInput";
 import type { FeedRoute } from "./FeedScreen";
 import { RouteHeading } from "./RouteHeading";
-import { PageActions, SocialColumns, SocialError, SocialForm, SocialLoading, WriteIssue, socialDate } from "./SocialControls";
+import { PageActions, SocialColumns, SocialError, SocialForm, SocialLoading, SocialPageItemTitle, WriteIssue, socialDate } from "./SocialControls";
 import { useSocialDetail, useSocialPage, useSocialWrite, type Announce, type SessionExpired } from "./social-request";
 
 const privateSession = "Only you can see this session.";
@@ -46,7 +46,7 @@ export function SessionsScreen({ token, route, go, announce, onSessionExpired }:
             {sessions.page?.items.map((session) => (
               <Card key={session.id}>
                 <View style={{ gap: spacing.sm }}>
-                  <Text variant="subheading">{socialDate(session.startsAt)}</Text>
+                  <SocialPageItemTitle focus={sessions.finalPageFocusId === session.id}>{socialDate(session.startsAt)}</SocialPageItemTitle>
                   <Text variant="metric">{duration(session.startsAt, session.endsAt)}</Text>
                   <Button variant="ghost" accessibilityLabel={`View session from ${socialDate(session.startsAt)}`}
                     onPress={() => go({ name: "session", id: session.id })}>View session</Button>
@@ -191,12 +191,10 @@ export function SessionDetail({ token, id, saved, onSessionExpired, onBack }: {
       {detail.issue && <SocialError issue={detail.issue} />}
       {detail.issue && detail.issue.code !== "SESSION_NOT_FOUND" &&
         <Button variant="secondary" disabled={detail.limited} onPress={() => detail.refresh()}>Try again</Button>}
-      {session && <SocialColumns aside={<View style={{ gap: spacing.sm, alignItems: "flex-start" }}>
-        <Badge>Private</Badge>
-        <Text>{privateSession}</Text>
-      </View>}>
+      {session && <SocialColumns aside={<Text>{privateSession}</Text>}>
         <Card>
           <View style={{ gap: spacing.lg }}>
+            <Badge>Private</Badge>
             <View><Text variant="label">Start</Text><Text>{socialDate(session.startsAt)}</Text></View>
             <View><Text variant="label">End</Text><Text>{socialDate(session.endsAt)}</Text></View>
             <View><Text variant="label">Duration</Text><Text variant="metric">{duration(session.startsAt, session.endsAt)}</Text></View>

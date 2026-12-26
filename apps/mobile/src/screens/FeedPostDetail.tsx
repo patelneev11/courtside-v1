@@ -9,13 +9,13 @@ import {
 import { createSafetyBlock, type SafetyFeedCommentTarget, type SafetyTarget } from "../api/safety";
 import { ConfirmSocialModal, ReportModal } from "./SafetyScreen";
 import { RouteHeading } from "./RouteHeading";
-import { PageActions, SocialColumns, SocialError, SocialLoading, SocialPressable, SocialTextArea, WriteIssue, socialDate } from "./SocialControls";
+import { PageActions, SocialColumns, SocialError, SocialLoading, SocialPageItemTitle, SocialPressable, SocialTextArea, WriteIssue, socialDate } from "./SocialControls";
 import { errorCode, isCommunityRestricted, useSocialDetail, useSocialPage, useSocialWrite, type Announce, type SessionExpired } from "./social-request";
 
-export function PostContent({ post }: { post: FeedPost }) {
+export function PostContent({ post, focusTitle }: { post: FeedPost; focusTitle?: boolean }) {
   return (
     <View style={{ gap: spacing.sm }}>
-      <Text variant="subheading">{post.authorDisplayName}</Text>
+      <SocialPageItemTitle focus={focusTitle}>{post.authorDisplayName}</SocialPageItemTitle>
       <Text variant="caption">{socialDate(post.createdAt)}</Text>
       <View style={{ alignSelf: "flex-start" }}>
         <Badge variant={post.visibility === "community" ? "accent" : "neutral"}>
@@ -186,7 +186,7 @@ function PostComments({ token, postId, canShare, ownComments, onRestricted, onSe
       {rows.map((comment) => (
         <Card key={comment.id}>
           <View style={{ gap: spacing.sm }}>
-            <Text variant="subheading">{comment.authorDisplayName}</Text>
+            <SocialPageItemTitle focus={comments.finalPageFocusId === comment.id}>{comment.authorDisplayName}</SocialPageItemTitle>
             <Text variant="caption">{socialDate(comment.createdAt)}</Text>
             <Text>{comment.text}</Text>
             {!ownComments.has(comment.id) && <SocialPressable

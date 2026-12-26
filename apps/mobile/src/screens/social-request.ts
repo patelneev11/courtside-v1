@@ -111,6 +111,7 @@ export function useSocialPage<T extends { id: string }>(
   const callbacks = useRef({ recovery, onAdded, onFailure });
   callbacks.current = { recovery, onAdded, onFailure };
   const [page, setPage] = useState<Page<T>>();
+  const [finalPageFocusId, setFinalPageFocusId] = useState<string>();
   const current = useRef<Page<T>>(undefined);
   const [busy, setBusy] = useState(true);
   const [revision, setRevision] = useState(0);
@@ -120,6 +121,7 @@ export function useSocialPage<T extends { id: string }>(
   async function request(fetchPage: typeof load, marker: number, cursor?: string) {
     pending.current = true;
     setBusy(true);
+    setFinalPageFocusId(undefined);
     callbacks.current.recovery.clear();
     try {
       const next = await fetchPage(cursor);
@@ -129,7 +131,10 @@ export function useSocialPage<T extends { id: string }>(
       const added = next.items.filter(({ id }) => !ids.has(id));
       current.current = { items: [...existing, ...added], nextCursor: next.nextCursor };
       setPage(current.current);
-      if (cursor) callbacks.current.onAdded(added.length);
+      if (cursor) {
+        if (next.nextCursor === null) setFinalPageFocusId(added[0]?.id ?? existing.at(-1)?.id);
+        callbacks.current.onAdded(added.length);
+      }
     } catch (cause) {
       if (marker === generation.current && !callbacks.current.onFailure?.(cause)) callbacks.current.recovery.handle(cause);
     } finally {
@@ -170,7 +175,7 @@ export function useSocialPage<T extends { id: string }>(
     }
   }
 
-  return { page, busy, issue: recovery.issue, limited: recovery.limited, reload, update, more };
+  return { page, finalPageFocusId, busy, issue: recovery.issue, limited: recovery.limited, reload, update, more };
 }
 
 export function useSocialDetail<T>(load: () => Promise<T>, onSessionExpired: SessionExpired, onFailure?: (error: unknown) => void) {

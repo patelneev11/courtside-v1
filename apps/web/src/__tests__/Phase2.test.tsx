@@ -156,6 +156,23 @@ it("keeps the other clubs visible if one club's live inventory fails", async () 
   expect(await screen.findByText("No times available for these filters.")).toBeTruthy();
 });
 
+it("reloads availability after a slot conflict when searching with the same filters", async () => {
+  const availability = vi.fn().mockReturnValueOnce(page(slot)).mockReturnValueOnce(page());
+  backend({
+    "/clubs": () => page(club), "/clubs/club/availability": availability,
+    "POST /bookings": () => fail("BOOKING_CONFLICT", 409),
+  });
+  render(<Courts city="Austin" />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  await screen.findByText("That time is no longer available. Choose another.");
+  await userEvent.click(screen.getByRole("button", { name: "Change" }));
+  await userEvent.click(screen.getByRole("button", { name: "Search courts" }));
+  expect(await screen.findByText("No times available for these filters.")).toBeTruthy();
+  expect(availability).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: /Court 3, Metro Tennis/ })).toBeNull();
+});
+
 it("filters published coach cards by hourly rate", async () => {
   backend({ "/coaches": () => page(coach) });
   render(<CoachDirectory standalone />);

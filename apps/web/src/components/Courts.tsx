@@ -63,6 +63,7 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFilter(location.trim());
+    results.retry();
   }
 
   return <>

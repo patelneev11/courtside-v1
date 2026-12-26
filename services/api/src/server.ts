@@ -9,6 +9,9 @@ if (!AUTH_SECRET || !AUTH_URL || !DATABASE_URL) {
 
 const origin = new URL(AUTH_URL).origin;
 const pool = new Pool({ connectionString: DATABASE_URL });
+pool.on("error", (error) => {
+  console.error("Unexpected idle PostgreSQL client error", error);
+});
 const server = createApiServer({ store: new PostgresAuthStore(pool), origin, secret: AUTH_SECRET });
 server.listen(Number(PORT));
 

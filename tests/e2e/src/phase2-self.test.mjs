@@ -21,8 +21,8 @@ const env = {
 };
 const now = () => new Date().toISOString();
 
-function runPhase2(overrides = {}, extraEnv = {}) {
-  return exec(process.execPath, [process.env.npm_execpath, 'run', 'test:phase2'], {
+function runPhase2(overrides = {}, extraEnv = {}, args = ['run', 'test:phase2']) {
+  return exec(process.execPath, [process.env.npm_execpath, ...args], {
     cwd: new URL('../', import.meta.url),
     env: { ...cleanEnv, ...extraEnv, ...overrides },
     timeout: 30_000,
@@ -270,6 +270,16 @@ test('Phase 2 runs with only required settings and skips optional scenarios', as
   assert.equal(audit.appliedEvents, 0);
   assert.deepEqual([...bookings.values()].map(({ status, paymentState }) => [status, paymentState]),
     [['cancelled', 'canceled']]);
+});
+
+test('npm test runs only the live Phase 2 suite when only the API origin is set', async (t) => {
+  const { base, audit } = await listen(t);
+  const { stdout } = await runPhase2({
+    E2E_API_BASE_URL: base, E2E_PLAYER_TOKEN: tokens.player, E2E_COACH_TOKEN: tokens.coach,
+  }, {}, ['test']);
+  assert.match(stdout, /ℹ pass 5\b/);
+  assert.doesNotMatch(stdout, /offline self-tests|test:live/);
+  assert(audit.requests > 0, 'expected requests to the configured target');
 });
 
 async function expectConfigFailure(overrides, message, extraEnv) {

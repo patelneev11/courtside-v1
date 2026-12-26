@@ -6,13 +6,14 @@ import type {
   ClubCancelled,
   ClubCapabilities,
   ClubHeld,
+  ClubHoldReleased,
   ClubProviderId,
   ClubSlot,
   ClubWriteFailure,
   ClubWriteOutcome,
 } from "./types.js";
 
-type ClubWriteResult = ClubHeld | ClubBooked | ClubCancelled | ClubWriteFailure;
+type ClubWriteResult = ClubHeld | ClubHoldReleased | ClubBooked | ClubCancelled | ClubWriteFailure;
 
 export function createFakeClubAdapter(
   { clubId, slots, provider = "fake", capabilities: configured, ambiguousRequestIds = [], availabilityFault }: {
@@ -122,6 +123,17 @@ export function createFakeClubAdapter(
         holds.set(holdRef, slotRef);
         return { status: "held", holdRef };
       });
+    },
+    releaseHold(holdRef, requestId) {
+      const release = (): ClubHoldReleased | ClubWriteFailure => {
+        if (!capabilities.bookable || !capabilities.holds) return { status: "unsupported" };
+        const slotRef = holds.get(holdRef);
+        if (slotRef === undefined) return { status: "unavailable" };
+        holds.delete(holdRef);
+        occupiedSlots.delete(slotRef);
+        return { status: "released", holdRef };
+      };
+      return requestId === undefined ? withRetryAndTimeout(release, options) : write("release_hold", requestId, holdRef, release);
     },
     book(slotOrHoldRef, requestId) {
       return write("book", requestId, slotOrHoldRef, () => {

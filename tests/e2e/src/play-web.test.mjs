@@ -17,6 +17,8 @@ const match = { id: "match", source: "league", playerA: { userId: "self", displa
   playerB: { userId: "opponent", displayName: "Sam" }, status: "awaiting_confirmation", scheduledStartsAt: at, scheduledEndsAt: at,
   scheduleProposal: null, result: null,
   scoreReports: [{ reportedByUserId: "opponent", reportedAt: at, sets: [{ playerAGames: 6, playerBGames: 2 }] }] };
+const booking = { id: "booking", item: { kind: "court", clubId: "club", slotRef: "slot" }, status: "confirmed",
+  startsAt: "2030-05-05T00:00:00Z", endsAt: "2030-05-07T00:00:00Z" };
 const run = { id: "run", status: "in_progress", completedMatches: 1, currentMatchId: "match", ...stamps };
 const entry = { id: "entry", leagueId: "league", divisionId: null, status: "pending", paymentState: "requires_action",
   pricing: { currency: "USD", totalCents: 1000, subtotalCents: 1000, feeCents: 0 }, retryable: true, failureReason: null,
@@ -41,6 +43,7 @@ async function open(scheme, width, routes = {}) {
     "GET /matches": page_(match), "GET /matches/match": match, "GET /leagues": page_(league),
     "GET /leagues/league/divisions": page_({ id: "division", name: "Division A" }), "GET /gauntlet/runs": page_(run),
     "GET /leaderboards/me/visibility": { visible: false }, "GET /clubs": page_({ id: "club", name: "Courtside Club" }),
+    "GET /bookings": page_(booking),
     "GET /leaderboards": page_({ rank: 1, displayName: "Ace", courtsideRating: 1542 }),
     "POST /safety/blocks": { id: "block" }, "POST /safety/reports": { id: "report" },
   };
@@ -50,7 +53,7 @@ async function open(scheme, width, routes = {}) {
     const name = `${request.method()} ${url.pathname.replace("/api/v1", "")}`;
     requests.push({ name, search: url.search, key: request.headers()["idempotency-key"] });
     const found = routes[name] ?? defaults[name] ?? refusal("NOT_FOUND", 404);
-    const value = typeof found === "function" ? found() : found;
+    const value = typeof found === "function" ? found(request) : found;
     await route.fulfill({ status: value.body ? value.status : 200, json: value.body ?? value });
   });
   await page.goto("/play");
@@ -138,7 +141,7 @@ for (const scheme of ["light", "dark"]) {
       await context.close();
     });
 
-    test(`${id}: replayed join reads the enrollment; entitlement refusal has no plan link`, async () => {
+    test(`${id}: replayed join reads the enrollment; entitlement refusal claims no plan lock`, async () => {
       let joins = 0;
       const { page, context, requests } = await open(scheme, width, {
         "POST /leagues/league/enrollments": () => (++joins === 1 ? refusal("UNKNOWN", 503) : entry),
@@ -160,10 +163,41 @@ for (const scheme of ["light", "dark"]) {
       const locked = await open(scheme, width, { "POST /leagues/league/enrollments": refusal("ENTITLEMENT_REQUIRED") });
       await press(locked.page, locked.page.getByRole("button", { name: "View Summer League" }));
       await press(locked.page, locked.page.getByRole("button", { name: "Join league" }));
-      await locked.page.getByText("Your current plan doesn’t include entry to this league.").waitFor();
+      await locked.page.getByText("League entry is unavailable.").waitFor();
       await focusKept(locked.page);
       assert.equal(await locked.page.getByRole("link", { name: "View current plan" }).count(), 0);
+      assert.equal(await locked.page.getByText(/current plan/i).count(), 0);
+      assert.equal(await locked.page.getByRole("button", { name: "Join league" }).count(), 1);
       await locked.context.close();
+    });
+
+    test(`${id}: proposer replaces a proposal with a court booking; failed eligibility hides opt-in`, async () => {
+      const open_ = { ...match, status: "unscheduled", scheduledStartsAt: null, scheduledEndsAt: null, scoreReports: [],
+        scheduleProposal: { id: "proposal", proposedByUserId: "self", startsAt: at, endsAt: at } };
+      let sent;
+      const { page, context } = await open(scheme, width, {
+        "GET /matches": page_(open_), "GET /matches/match": open_,
+        "POST /matches/match/schedule": (request) => { sent = request.postDataJSON(); return open_; },
+      });
+      await press(page, page.getByRole("button", { name: "View match" }));
+      await press(page, page.getByRole("button", { name: "Propose another time" }));
+      await page.getByLabel("Court booking (optional)").selectOption("booking");
+      await focusKept(page);
+      await page.getByLabel("Start date and time").fill("2030-05-06T10:00");
+      await page.getByLabel("End date and time").fill("2030-05-06T11:00");
+      await audit(page, `${id}-schedule`);
+      await press(page, page.getByRole("button", { name: "Send proposal" }));
+      await page.getByText("Proposal sent. Waiting for your opponent.").waitFor();
+      await focusKept(page);
+      assert.equal(sent.bookingId, "booking");
+      await context.close();
+
+      const failed = await open(scheme, width, { "GET /matches": refusal("UNKNOWN", 503) });
+      await press(failed.page, failed.page.getByRole("tab", { name: "Leaderboards" }));
+      await failed.page.getByText("We couldn’t check your eligibility.").waitFor();
+      assert.equal(await failed.page.getByRole("checkbox").count(), 0);
+      await audit(failed.page, `${id}-eligibility`);
+      await failed.context.close();
     });
 
     test(`${id}: Gauntlet safety actions, Court leaderboard and unscreened restriction`, async () => {

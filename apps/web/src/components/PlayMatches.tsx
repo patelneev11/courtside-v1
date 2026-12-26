@@ -6,7 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, type MatchSetScore, type SinglesMatch } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
-import { day, Feedback, Panel, StepTitle, time, useResource } from "./Phase2";
+import { collect, day, Feedback, Panel, SelectField, StepTitle, time, useResource } from "./Phase2";
 import { SafetyActions, type SafetyHandoff } from "./PlaySafety";
 import { competitionRefused, errorCode, PlayNotice, usePlayWrite } from "./PlayShared";
 
@@ -57,6 +57,7 @@ function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & 
   const [feedback, setFeedback] = useState<{ error?: string; status?: string }>({});
   const [unavailable, setUnavailable] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [bookingId, setBookingId] = useState("");
   const write = usePlayWrite();
   const proposal = match.scheduleProposal;
   const otherProposal = proposal && proposal.proposedByUserId !== viewerId;
@@ -68,6 +69,10 @@ function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & 
   const forfeitWinner = match.result?.resolution === "forfeit" ?
     [match.playerA, match.playerB].find(({ userId }) => userId === match.result?.winnerUserId) : undefined;
   const disabled = write.busy || needsRefresh;
+  const showForm = canSchedule && (!proposal || formOpen);
+  const bookings = useResource(async () => (await collect((cursor) => api.bookings({ cursor }))).filter((booking) =>
+    booking.item.kind === "court" && booking.status === "confirmed" && Date.parse(booking.endsAt) > Date.now()),
+  showForm ? "match-bookings" : null);
   useEffect(() => {
     if (match.status !== "scheduled" || endedAt === undefined || endedAt <= now) return;
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, endedAt - Date.now()), 2_147_483_647));
@@ -126,7 +131,12 @@ function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & 
       setFeedback({ error: "Choose a match end time after the start time." });
       return;
     }
-    const input = { startsAt: start.toISOString(), endsAt: end.toISOString() };
+    const booking = bookings.data?.find((item) => item.id === bookingId);
+    if (booking && (Date.parse(booking.startsAt) > +start || Date.parse(booking.endsAt) < +end)) {
+      setFeedback({ error: "Choose a court booking that covers this time." });
+      return;
+    }
+    const input = { startsAt: start.toISOString(), endsAt: end.toISOString(), ...(booking && { bookingId: booking.id }) };
     void save(`proposal:${JSON.stringify(input)}`, "Sending proposal", (key) => api.proposeMatchSchedule(match.id, input, key),
       "We couldn’t save this time. Try again.", "Proposal sent. Waiting for your opponent.");
   }
@@ -142,24 +152,29 @@ function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & 
       <Text variant="heading">Schedule match</Text>
       <Text>{matchEvent(match)} · {opponentName(match, viewerId)}</Text>
       <div><Badge>{matchStatus(match)}</Badge></div>
-      {match.scheduledStartsAt && <Text>Agreed time: {matchDateTime(match.scheduledStartsAt)}</Text>}
+      {match.scheduledStartsAt && <Text>Agreed time: {matchDateTime(match.scheduledStartsAt)}
+        {match.scheduledEndsAt && ` – ${matchDateTime(match.scheduledEndsAt)}`}</Text>}
       {canSchedule && <>
         {proposal ? <>
           <Text>Proposed time: {matchDateTime(proposal.startsAt)} – {matchDateTime(proposal.endsAt)}</Text>
           <Text>{otherProposal ? "Your opponent proposed this time. It’s your turn to respond." : "Waiting for your opponent to respond."}</Text>
-          {otherProposal && <div className="cs-row cs-cta">
-            <Button disabled={disabled} onPress={() => void save(`accept:${proposal.id}`, "Accepting time",
+          <div className="cs-row cs-cta">
+            {otherProposal && <Button disabled={disabled} onPress={() => void save(`accept:${proposal.id}`, "Accepting time",
               (key) => api.acceptMatchSchedule(match.id, { proposalId: proposal.id }, key),
-              "We couldn’t save this time. Try again.", "Match scheduled.")}>Accept time</Button>
+              "We couldn’t save this time. Try again.", "Match scheduled.")}>Accept time</Button>}
             {!formOpen && <Button variant="secondary" disabled={disabled} onPress={() => setFormOpen(true)}>Propose another time</Button>}
-          </div>}
+          </div>
         </> : <Text>No time proposed yet.</Text>}
-        {(!proposal || formOpen) && <form onSubmit={propose} className="cs-stack" aria-label="Propose a time">
+        {showForm && <form onSubmit={propose} className="cs-stack" aria-label="Propose a time">
           <Text>Times use your device time zone: {Intl.DateTimeFormat().resolvedOptions().timeZone}.</Text>
           <fieldset disabled={disabled} className="cs-fieldset cs-grid">
-            <label className="cs-field">Start date and time<input name="startsAt" type="datetime-local" required /></label>
+            <label className="cs-field">Start date and time<input name="startsAt" type="datetime-local" required autoFocus={!!proposal} /></label>
             <label className="cs-field">End date and time<input name="endsAt" type="datetime-local" required /></label>
+            {!!bookings.data?.length && <SelectField label="Court booking (optional)" value={bookingId} onChange={setBookingId}
+              options={[["", "No court booking"], ...bookings.data.map((booking) =>
+                [booking.id, `${matchDateTime(booking.startsAt)} – ${time(booking.endsAt)}`] as const)]} />}
           </fieldset>
+          <PlayNotice resource={bookings} loading="Loading court bookings…" error="We couldn’t load your court bookings." />
           <Text>Sending a proposal doesn’t book a court.</Text>
           <div className="cs-row cs-cta"><Button type="submit" disabled={disabled}>Send proposal</Button>
             <Link href="/book" className="cs-link cs-action">Book a court</Link></div>

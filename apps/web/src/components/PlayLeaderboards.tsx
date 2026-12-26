@@ -6,15 +6,18 @@ import { api, type LeaderboardQuery, type LeaderboardVisibility } from "@/lib/ap
 import { collect, Feedback, Panel, SelectField, useResource } from "./Phase2";
 import { errorCode, PlayNotice, PlayTable, PlayTabs, usePlayWrite } from "./PlayShared";
 
-export function PlayLeaderboards({ restricted, checking }: { restricted: boolean; checking: boolean }) {
+type Eligibility = { data: unknown; error: unknown; loading: boolean; retry: () => void };
+
+export function PlayLeaderboards({ restricted, eligibility }: { restricted: boolean; eligibility: Eligibility }) {
   const [tab, setTab] = useState("city");
   const [revision, setRevision] = useState(0);
   return <>
     <Text variant="heading">Leaderboards</Text>
     <Panel>
       <Text variant="subheading">Leaderboard privacy</Text>
-      {restricted ? <Text>Your activity is private.</Text> : checking ? <Feedback loading="Checking eligibility…" /> :
-        <Visibility onChange={() => setRevision((previous) => previous + 1)} />}
+      {restricted ? <Text>Your activity is private.</Text> :
+        eligibility.data ? <Visibility onChange={() => setRevision((previous) => previous + 1)} /> :
+          <PlayNotice resource={eligibility} loading="Checking eligibility…" error="We couldn’t check your eligibility." />}
     </Panel>
     <PlayTabs label="Leaderboard scope" value={tab} onChange={setTab} tabs={[
       { id: "city", label: "City", content: <CityLeaderboard revision={revision} /> },

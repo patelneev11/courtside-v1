@@ -80,7 +80,6 @@ function LeagueDetail({ league, restricted, onBack }: { league: League; restrict
   const [storedId, setStoredId] = useState(() => savedEnrollment(enrollmentKey));
   const [created, setCreated] = useState<LeagueEnrollment>();
   const [selectedDivisionId, setSelectedDivisionId] = useState<string>();
-  const [locked, setLocked] = useState(false);
   const [refused, setRefused] = useState(false);
   const [error, setError] = useState("");
   const write = usePlayWrite();
@@ -93,7 +92,7 @@ function LeagueDetail({ league, restricted, onBack }: { league: League; restrict
   const divisionId = selectedDivisionId ?? (entry?.status === "confirmed" ? entry.divisionId : null);
 
   async function join() {
-    if (!canJoin || locked || ineligible || write.busy) return;
+    if (!canJoin || ineligible || write.busy) return;
     setError("");
     let submitted = false;
     let replay = false;
@@ -119,9 +118,8 @@ function LeagueDetail({ league, restricted, onBack }: { league: League; restrict
       if (submitted && !isAmbiguous(failure) && code !== "RATE_LIMITED") {
         try { sessionStorage.removeItem(attemptKey); } catch {}
       }
-      if (code === "ENTITLEMENT_REQUIRED") setLocked(true);
-      else if (competitionRefused(code)) setRefused(true);
-      else setError(code === "LEAGUE_ENROLLMENT_UNAVAILABLE" ? "League entry is unavailable." :
+      if (competitionRefused(code)) setRefused(true);
+      else setError(code === "LEAGUE_ENROLLMENT_UNAVAILABLE" || code === "ENTITLEMENT_REQUIRED" ? "League entry is unavailable." :
         code === "LEAGUE_ENROLLMENT_CONFLICT" ? "You already have an entry in this league." :
         code === "BOOKING_PROVIDER_UNAVAILABLE" ? "Payment is unavailable. Try again to recover your entry." :
         notFound(code) ? unavailableLeague : "We couldn’t confirm your entry. Try again.");
@@ -137,10 +135,9 @@ function LeagueDetail({ league, restricted, onBack }: { league: League; restrict
       <Text>Entry fee: {league.feeCents ? money(league.feeCents, league.currency) : "Free"}</Text>
       <Text>Your Courtside rating helps place you in a division.</Text>
       {ineligible && <Text>This account isn’t eligible to join this league.</Text>}
-      {!ineligible && canJoin && !locked && <div className="cs-cta">
+      {!ineligible && canJoin && <div className="cs-cta">
         <Button loading={write.busy} onPress={join}>{write.busy ? "Joining" : "Join league"}</Button>
       </div>}
-      {locked && <Text>Your current plan doesn’t include entry to this league.</Text>}
       <Feedback error={error} />
     </Panel>
     {!competitionRefused(lookupCode) && <PlayNotice resource={lookup} loading="Checking entry status…"

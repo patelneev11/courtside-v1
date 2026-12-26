@@ -276,7 +276,7 @@ it.each([true, false])("only starts a fresh enrollment after a failed entry when
 
 it.each([
   ["LEAGUE_ENROLLMENT_UNAVAILABLE", 409, "League entry is unavailable."],
-  ["ENTITLEMENT_REQUIRED", 403, "Your current plan doesn’t include entry to this league."],
+  ["ENTITLEMENT_REQUIRED", 403, "League entry is unavailable."],
   ["AGE_INELIGIBLE", 403, "This account isn’t eligible to join this league."],
 ])("presents the league refusal %s without starting payment", async (code, status, message) => {
   backend({ "POST /leagues/league/enrollments": () => fail(code, status) });
@@ -286,6 +286,76 @@ it.each([
   await screen.findByText(message);
   expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
   expect(screen.queryByRole("link", { name: "View current plan" })).toBeNull();
+  expect(screen.queryByText(/current plan|tier/i)).toBeNull();
+  expect(!!screen.queryByRole("button", { name: "Join league" })).toBe(code !== "AGE_INELIGIBLE");
+});
+
+const courtBooking = { id: "booking", item: { kind: "court", clubId: "club", slotRef: "slot" }, status: "confirmed",
+  startsAt: new Date("2030-05-05T09:00").toISOString(), endsAt: new Date("2030-05-05T12:00").toISOString() };
+
+function enterTimes(start: string, end: string) {
+  fireEvent.change(screen.getByLabelText("Start date and time"), { target: { value: start } });
+  fireEvent.change(screen.getByLabelText("End date and time"), { target: { value: end } });
+}
+
+it("attaches only a confirmed court booking that covers the proposed time", async () => {
+  const post = vi.fn<Routes[string]>(() => fixture);
+  await openMatch(fixture, { "POST /matches/match/schedule": post, "/bookings": () => page(courtBooking,
+    { ...courtBooking, id: "pending", status: "pending" }, { ...courtBooking, id: "lesson", item: { kind: "lesson" } }) });
+  const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Court booking (optional)" });
+  expect([...picker.options].map((option) => option.value)).toEqual(["", "booking"]);
+  await userEvent.selectOptions(picker, "booking");
+  enterTimes("2030-05-05T11:30", "2030-05-05T12:30");
+  await userEvent.click(screen.getByRole("button", { name: "Send proposal" }));
+  await screen.findByText("Choose a court booking that covers this time.");
+  expect(post).not.toHaveBeenCalled();
+  enterTimes("2030-05-05T10:00", "2030-05-05T11:00");
+  await userEvent.click(screen.getByRole("button", { name: "Send proposal" }));
+  await screen.findByText("Proposal sent. Waiting for your opponent.");
+  expect(JSON.parse(String(post.mock.lastCall?.[1]?.body)).bookingId).toBe("booking");
+});
+
+it("keeps proposing available when court bookings fail to load", async () => {
+  await openMatch(fixture, { "/bookings": () => fail("UNKNOWN", 503) });
+  await screen.findByText("We couldn’t load your court bookings.");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send proposal" }).disabled).toBe(false);
+});
+
+it("lets the proposer replace their own pending proposal without accepting it", async () => {
+  const post = vi.fn<Routes[string]>(() => fixture);
+  await openMatch({ ...fixture, scheduleProposal: { id: "proposal", proposedByUserId: account.id, startsAt, endsAt } },
+    { "POST /matches/match/schedule": post });
+  expect(screen.queryByRole("button", { name: "Accept time" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Propose another time" }));
+  expect(document.activeElement).toBe(screen.getByLabelText("Start date and time"));
+  enterTimes("2030-05-05T10:00", "2030-05-05T11:00");
+  await userEvent.click(screen.getByRole("button", { name: "Send proposal" }));
+  await screen.findByText("Proposal sent. Waiting for your opponent.");
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it("shows the agreed start and end", async () => {
+  await openMatch(scheduled);
+  expect(screen.getByText(/^Agreed time: .+ – .+/)).toBeTruthy();
+});
+
+it.each([true, false])("hides leaderboard opt-in until eligibility is read (recovers: %s)", async (recovers) => {
+  const matches = vi.fn().mockReturnValueOnce(fail("UNKNOWN", 503))
+    .mockReturnValue(recovers ? page() : fail("UNKNOWN", 503));
+  const visibility = vi.fn(() => ({ visible: false }));
+  backend({ "/matches": matches, "/leaderboards/me/visibility": visibility });
+  openPlay();
+  await userEvent.click(await screen.findByRole("tab", { name: "Leaderboards" }));
+  await screen.findByText("We couldn’t check your eligibility.");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(visibility).not.toHaveBeenCalled();
+  const panel = within(screen.getByRole("tabpanel", { name: "Leaderboards" }));
+  await userEvent.click(panel.getByRole("button", { name: "Try again" }));
+  if (recovers) await screen.findByRole("checkbox", { name: "Show me on leaderboards" });
+  else {
+    await screen.findAllByText("We couldn’t check your eligibility.");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  }
 });
 
 it("sends a scheduling proposal without booking a court or marking the match scheduled", async () => {

@@ -106,7 +106,7 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
         <PlayTabs key={safetyRevision} label="Play activities" idPrefix="play" value={tab} onChange={setTab} tabs={[
           { id: "leagues", label: "Leagues", content: <PlayLeagues initialLeagueId={initialLeagueId} restricted={restricted} /> },
           { id: "gauntlet", label: "Gauntlet", content: <PlayGauntlet onOpenMatch={openMatch} onHidden={hideFixture} /> },
-          { id: "leaderboards", label: "Leaderboards", content: <PlayLeaderboards restricted={restricted} checking={matches.loading} /> },
+          { id: "leaderboards", label: "Leaderboards", content: <PlayLeaderboards restricted={restricted} eligibility={matches} /> },
         ]} />
       </section>
     </div>

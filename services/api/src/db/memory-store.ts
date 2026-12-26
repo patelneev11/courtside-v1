@@ -92,6 +92,13 @@ export class MemoryAuthStore implements AuthStore {
     return user ? accountRecord(user, this.roles.get(userId) ?? []) : null;
   }
 
+  setAgeScreening(userId: string, ageScreenedAt: Date | null, isMinor: boolean) {
+    const user = this.users.get(userId);
+    if (!user) throw new Error("User not found");
+    user.isMinor = isMinor;
+    user.ageScreenedAt = ageScreenedAt;
+  }
+
   async updateAccount(userId: string, input: AccountUpdate) {
     const user = this.users.get(userId);
     if (!user) return null;

@@ -1,12 +1,12 @@
 import {
   InMemoryQueue, MockClipProvider, ProviderError, admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema,
-  runWorker, publishOutbox, queueMessageSchema, validateClipUploadGrant,
+  runWorker, publishOutbox, providerResultSchema, queueMessageSchema, validateClipUploadGrant,
   type AdmissionTerms, type ClipAnalysisJob, type ClipProvider, type RejectionReason, type WorkerDeps,
 } from "@courtside/ai-coach";
-import type { ActivityStore, Reply } from "./db/activity-store.js";
+import type { Reply } from "./db/activity-store.js";
 import { SandboxCoachStore, type ClipRecord, type JobRecord } from "./db/ai-coach-store.js";
 import type { AccountRecord } from "./db/types.js";
-import { created, noContent, ok, parse, requireAdult, route, type Mutate } from "./phase-http.js";
+import { created, noContent, ok, parse, requireAdult, route, screenedAdult, type Mutate } from "./phase-http.js";
 import { consentInput, uuid } from "./schemas/activity.js";
 import { ApiError } from "./schemas/auth.js";
 
@@ -73,22 +73,43 @@ function ownedJob(store: SandboxCoachStore, ownerId: string, id: string, replay?
   return job;
 }
 
-export function coachRoutes(activity: ActivityStore, mutate: Mutate, options: CoachOptions = {}) {
-  const store = options.store ?? new SandboxCoachStore(activity, options.policyVersion ?? "v1");
-  const provider = options.provider ?? new MockClipProvider({
+function sandboxProvider(): ClipProvider {
+  const provider = new MockClipProvider({
     usage: { inputTokens: 0, outputTokens: 0, modelCostMicroUsd: 0, videoCostMicroUsd: 0 },
   });
+  return { mode: provider.mode, async analyze(input) {
+    const response = await provider.analyze(input);
+    if (input.clip.durationMs > 1100) return response;
+    const result = providerResultSchema.parse(JSON.parse(response.result));
+    const last = input.clip.durationMs - 1;
+    const offsets = [0, Math.floor(last / 2), last];
+    for (const stroke of result.strokes) {
+      stroke.phases.forEach((phase, i) => { phase.atMs = offsets[i]; });
+      stroke.swingPath.forEach((point, i) => { point.atMs = offsets[i]; });
+    }
+    return { ...response, result: JSON.stringify(result) };
+  } };
+}
+
+export function coachRoutes(getAccount: (id: string) => Promise<AccountRecord | null>, mutate: Mutate, options: CoachOptions = {}) {
+  const store = options.store ?? new SandboxCoachStore(options.policyVersion ?? "v1");
+  store.setEligibilityCheck(async (id) => {
+    const account = await getAccount(id);
+    return !!account && screenedAdult(account);
+  });
+  const provider = options.provider ?? sandboxProvider();
   const queue = new class extends InMemoryQueue {
     override async send(body: string) {
       const { jobId } = queueMessageSchema.parse(JSON.parse(body));
       const job = store.job(jobId);
-      if (job && store.activeJob(job)) await super.send(body);
+      if (job && await store.eligibleJob(job) && store.activeJob(job)) await super.send(body);
     }
   }({ maxReceiveCount: 5, visibilityTimeoutSeconds: 1 });
   const worker: WorkerDeps = {
     workerId: "api-sandbox", store: store.pipeline, queue, retryBackoffMs: 1_000, onEvent: () => {},
-    provider: { mode: provider.mode, analyze(input) {
-      if (!store.canAnalyze(input.clip.uploadId)) throw new ProviderError("consent_withdrawn", false);
+    provider: { mode: provider.mode, async analyze(input) {
+      const job = store.jobForUpload(input.clip.uploadId);
+      if (!job || !(await store.eligibleJob(job)) || !store.activeJob(job)) throw new ProviderError("consent_withdrawn", false);
       return provider.analyze(input);
     } },
   };
@@ -107,13 +128,13 @@ export function coachRoutes(activity: ActivityStore, mutate: Mutate, options: Co
   }
 
   function requireConsent(actor: AccountRecord) {
-    requireAdult(activity, actor, "MINOR_AI_COACH_RESTRICTED");
+    requireAdult(actor, "MINOR_AI_COACH_RESTRICTED");
     const grant = store.current(actor.id);
     if (!grant) throw new ApiError("CONSENT_REQUIRED");
     return grant;
   }
   function termsFor(actor: AccountRecord) {
-    requireAdult(activity, actor, "MINOR_AI_COACH_RESTRICTED");
+    requireAdult(actor, "MINOR_AI_COACH_RESTRICTED");
     const terms = options.termsFor?.(actor);
     if (!terms) throw new ApiError("ENTITLEMENT_REQUIRED");
     const parsed = admissionTermsSchema.safeParse(terms);
@@ -135,15 +156,15 @@ export function coachRoutes(activity: ActivityStore, mutate: Mutate, options: Co
         return mutate(ctx, input, () => {
           store.grant(ctx.actor.id);
           return noContent;
-        }, { limited: true, retain: true, authorize: () => {
-          requireAdult(activity, ctx.actor, "MINOR_AI_COACH_RESTRICTED");
+        }, { limited: true, authorize: () => {
+          requireAdult(ctx.actor, "MINOR_AI_COACH_RESTRICTED");
           if (input.policyVersion !== store.policyVersion) throw new ApiError("CONSENT_VERSION_MISMATCH");
         } });
       }),
       route("DELETE", "/ai-coach/consent", (ctx) => mutate(ctx, null, () => {
         store.revoke(ctx.actor.id);
         return noContent;
-      }, { retain: true })),
+      }, { limited: true })),
       route("POST", "/ai-coach/clips/uploads", async (ctx) => {
         const input = parse(clipUploadRequestSchema, await ctx.readJson());
         const terms = termsFor(ctx.actor);
@@ -186,9 +207,10 @@ export function coachRoutes(activity: ActivityStore, mutate: Mutate, options: Co
           const media = await store.upload(uploadId);
           if (!store.active(clip)) throw new ApiError("CONSENT_REQUIRED");
           if (!media || ("pending" in media && clip.expiresAt <= Date.now())) throw new ApiError("CLIP_UPLOAD_EXPIRED");
+          if (!("pending" in media) && media.durationMs < 3) throw new ApiError("CLIP_INVALID");
           const now = Date.now();
           const result = await store.pipeline.admit(ctx.actor.id, {
-            uploadId, idempotencyKey: ctx.request.headers["idempotency-key"], statedInjuries: [],
+            uploadId, idempotencyKey: uploadId, statedInjuries: [],
           }, terms, now);
           if (!result.ok) {
             if (result.reason === "quota_exhausted" || result.reason === "user_spend_cap") {
@@ -196,8 +218,13 @@ export function coachRoutes(activity: ActivityStore, mutate: Mutate, options: Co
             }
             throw new ApiError(admissionErrors[result.reason]);
           }
-          if (result.duplicate) throw new ApiError("CLIP_UPLOAD_CONSUMED");
           const jobId = result.job.id;
+          if (result.duplicate) {
+            const prior = store.job(jobId);
+            if (!prior || prior.deletedAt !== undefined) throw new ApiError("CLIP_UPLOAD_CONSUMED");
+            if (!store.activeJob(prior)) throw new ApiError("CONSENT_REQUIRED");
+            return { status: 202, body: { jobId }, location: `/api/v1/ai-coach/jobs/${jobId}` };
+          }
           store.addJob(jobId, clip);
           if (!store.active(clip)) {
             await store.pipeline.cancel(jobId);
@@ -213,7 +240,7 @@ export function coachRoutes(activity: ActivityStore, mutate: Mutate, options: Co
       }),
       route("GET", "/ai-coach/jobs/:id", async ({ actor }, id) => {
         const row = ownedJob(store, actor.id, parse(uuid, id).toLowerCase());
-        requireAdult(activity, actor, "MINOR_AI_COACH_RESTRICTED");
+        requireAdult(actor, "MINOR_AI_COACH_RESTRICTED");
         const job = await readable(row);
         const withdrawn = row.grant.revokedAt !== undefined &&
           (job.finishedAt === undefined || job.failureReason === "consent_withdrawn");

@@ -12,12 +12,12 @@ const dateKey = (row: { id: string; createdAt: string }): [number, string] => [D
 const displayName = (account: AccountRecord | null) => account?.name?.trim().slice(0, 120) || "Player";
 
 export function activityRoutes(store: ActivityStore, getAccount: (id: string) => Promise<AccountRecord | null>, mutate: Mutate, page: Paginate) {
-  const socialAdult = (actor: AccountRecord) => requireAdult(store, actor, "MINOR_SOCIAL_RESTRICTED");
+  const socialAdult = (actor: AccountRecord) => requireAdult(actor, "MINOR_SOCIAL_RESTRICTED");
 
   async function visibleIdentity(actor: AccountRecord, id: string) {
     if (store.blocked(actor.id, id)) return null;
     const account = id === actor.id ? actor : await getAccount(id);
-    return account && !store.blocked(actor.id, id) && screenedAdult(store, account) ? account : null;
+    return account && !store.blocked(actor.id, id) && screenedAdult(account) ? account : null;
   }
 
   async function lookUpPost(actor: AccountRecord, id: string, communityOnly = false) {
@@ -36,7 +36,7 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
       return author && { comment, author };
     }));
     return comments.filter((row) => row !== null)
-      .filter(({ author }) => !store.blocked(actor.id, author.id) && screenedAdult(store, author));
+      .filter(({ author }) => !store.blocked(actor.id, author.id) && screenedAdult(author));
   }
 
   function commentView({ comment, author }: { comment: Comment; author: AccountRecord }) {
@@ -50,13 +50,13 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
         visibleComments(actor, post),
       ]) : [[], []];
     if (store.post(post.id) !== post || (post.visibility === "community" &&
-        (store.blocked(actor.id, author.id) || !screenedAdult(store, author)))) throw new ApiError("POST_NOT_FOUND");
+        (store.blocked(actor.id, author.id) || !screenedAdult(author)))) throw new ApiError("POST_NOT_FOUND");
     const visibleKudos = kudos.filter((account) => account !== null)
-      .filter((account) => !store.blocked(actor.id, account.id) && screenedAdult(store, account));
+      .filter((account) => !store.blocked(actor.id, account.id) && screenedAdult(account));
     return {
       id: post.id, authorDisplayName: displayName(author), text: post.text, visibility: post.visibility,
       kudosCount: visibleKudos.length, viewerHasKudos: visibleKudos.some((account) => account.id === actor.id),
-      commentCount: comments.filter(({ author }) => !store.blocked(actor.id, author.id) && screenedAdult(store, author)).length,
+      commentCount: comments.filter(({ author }) => !store.blocked(actor.id, author.id) && screenedAdult(author)).length,
       viewerIsAuthor: actor.id === post.authorId, createdAt: post.createdAt,
     };
   }
@@ -131,7 +131,7 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
         store.setKudos(id, ctx.actor.id, method === "PUT");
         return noContent;
       }, { limited: true, authorize: () => {
-        if (store.post(id) !== post || store.blocked(ctx.actor.id, author.id) || !screenedAdult(store, author)) {
+        if (store.post(id) !== post || store.blocked(ctx.actor.id, author.id) || !screenedAdult(author)) {
           throw new ApiError("POST_NOT_FOUND");
         }
         if (method === "PUT") socialAdult(ctx.actor);
@@ -153,7 +153,7 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
         store.createComment(id, comment);
         return created(commentView({ comment, author: ctx.actor }));
       }, { limited: true, authorize: () => {
-        if (store.post(id) !== post || store.blocked(ctx.actor.id, author.id) || !screenedAdult(store, author)) {
+        if (store.post(id) !== post || store.blocked(ctx.actor.id, author.id) || !screenedAdult(author)) {
           throw new ApiError("POST_NOT_FOUND");
         }
         socialAdult(ctx.actor);
@@ -171,7 +171,7 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
       }));
       const ranked = eligible.filter((entry) => entry !== null)
         .filter((entry) => store.visible(entry.playerId) && !store.blocked(actor.id, entry.playerId) &&
-          screenedAdult(store, entry.account))
+          screenedAdult(entry.account))
         .sort((a, b) => b.courtsideRating - a.courtsideRating || a.playerId.localeCompare(b.playerId))
         .map((entry, index) => ({ ...entry, rank: index + 1 }));
       const result = page(ranked, (row) => [row.courtsideRating, row.playerId], -1, [actor.id, "leaderboard", scope], filters);
@@ -179,14 +179,14 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
         ({ displayName: displayName(account), rank, courtsideRating })) });
     }),
     route("GET", "/leaderboards/me/visibility", ({ actor }) =>
-      ok({ visible: screenedAdult(store, actor) && store.visible(actor.id) })),
+      ok({ visible: screenedAdult(actor) && store.visible(actor.id) })),
     route("PUT", "/leaderboards/me/visibility", async (ctx) => {
       const input = parse(visibilityInput, await ctx.readJson());
       return mutate(ctx, input, () => {
         store.setVisible(ctx.actor.id, input.visible);
         return ok(input);
       }, { authorize: () => {
-        if (input.visible) requireAdult(store, ctx.actor, "MINOR_LEADERBOARD_RESTRICTED");
+        if (input.visible) requireAdult(ctx.actor, "MINOR_LEADERBOARD_RESTRICTED");
       } });
     }),
   ];

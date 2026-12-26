@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, type JobOutcome } from "@courtside/ai-coach";
-import type { ActivityStore } from "./activity-store.js";
 
 type Grant = { id: string; policyVersion: string; grantedAt: number; revokedAt?: number };
 type Owned = { ownerId: string; grant: Grant; deletedAt?: number };
@@ -25,14 +24,19 @@ const withdrawn = { status: "failed", reason: "consent_withdrawn" } as const;
 class FencedJobs extends InMemoryJobStore {
   constructor(
     records: ConstructorParameters<typeof InMemoryJobStore>[0],
+    private readonly isEligible: (id: string) => Promise<boolean>,
     private readonly isActive: (id: string) => boolean,
     private readonly durationFor: (id: string) => number | undefined,
   ) { super(records); }
 
   override async pendingOutbox() {
     const pending = await super.pendingOutbox();
-    for (const id of pending) if (!this.isActive(id)) await this.cancel(id);
-    return pending.filter(this.isActive);
+    const active: string[] = [];
+    for (const id of pending) {
+      if (await this.isEligible(id) && this.isActive(id)) active.push(id);
+      else await this.cancel(id);
+    }
+    return active;
   }
 
   async cancel(id: string) {
@@ -44,19 +48,20 @@ class FencedJobs extends InMemoryJobStore {
   }
 
   override async claim(id: string, owner: string, now: number, leaseMs: number) {
-    if (!this.isActive(id)) {
+    if (!(await this.isEligible(id)) || !this.isActive(id)) {
       await this.cancel(id);
       return { kind: "done" as const };
     }
     return super.claim(id, owner, now, leaseMs);
   }
 
-  override startAttempt(id: string, owner: string, now: number) {
-    return this.isActive(id) ? super.startAttempt(id, owner, now) : Promise.resolve("consent_withdrawn" as const);
+  override async startAttempt(id: string, owner: string, now: number) {
+    return await this.isEligible(id) && this.isActive(id)
+      ? super.startAttempt(id, owner, now) : "consent_withdrawn" as const;
   }
 
-  override finish(id: string, owner: string, outcome: JobOutcome, now: number) {
-    if (!this.isActive(id)) return super.finish(id, owner, withdrawn, now);
+  override async finish(id: string, owner: string, outcome: JobOutcome, now: number) {
+    if (!(await this.isEligible(id)) || !this.isActive(id)) return super.finish(id, owner, withdrawn, now);
     if (outcome.status === "succeeded") {
       const duration = this.durationFor(id);
       if (duration === undefined || outcome.result.strokes.some((stroke) =>
@@ -68,8 +73,8 @@ class FencedJobs extends InMemoryJobStore {
     return super.finish(id, owner, outcome, now);
   }
 
-  override release(id: string, owner: string, retryAt: number, now: number) {
-    if (this.isActive(id)) return super.release(id, owner, retryAt, now);
+  override async release(id: string, owner: string, retryAt: number, now: number) {
+    if (await this.isEligible(id) && this.isActive(id)) return super.release(id, owner, retryAt, now);
     return super.finish(id, owner, withdrawn, now).then(() => false);
   }
 }
@@ -84,7 +89,9 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly uploads = new InMemoryClipUploads(MAX_UPLOAD_GRANT_TTL_MS);
   readonly pipeline: FencedJobs;
 
-  constructor(private readonly activity: ActivityStore, readonly policyVersion: string) {
+  private eligible: (ownerId: string) => Promise<boolean> = async () => false;
+
+  constructor(readonly policyVersion: string) {
     this.pipeline = new FencedJobs({
       subject: (ownerId) => {
         const grant = this.current(ownerId);
@@ -97,6 +104,9 @@ export class SandboxCoachStore implements CoachLifecycleStore {
         const clip = this.clips.get(id);
         return clip && this.active(clip) ? this.uploads.upload(id) : undefined;
       },
+    }, async (id) => {
+      const job = this.jobs.get(id);
+      return !!job && await this.eligibleJob(job);
     }, (id) => {
       const job = this.jobs.get(id);
       return !!job && this.activeJob(job);
@@ -108,8 +118,7 @@ export class SandboxCoachStore implements CoachLifecycleStore {
 
   current(ownerId: string) {
     const grant = this.grants.get(ownerId);
-    return this.activity.screening(ownerId) === "adult" && grant?.revokedAt === undefined &&
-      grant?.policyVersion === this.policyVersion ? grant : undefined;
+    return grant?.revokedAt === undefined && grant?.policyVersion === this.policyVersion ? grant : undefined;
   }
 
   grant(ownerId: string) {
@@ -136,19 +145,22 @@ export class SandboxCoachStore implements CoachLifecycleStore {
     return this.active(job) && !!clip && this.active(clip);
   }
 
+  setEligibilityCheck(check: (ownerId: string) => Promise<boolean>) {
+    this.eligible = check;
+  }
+
+  async eligibleJob(job: JobRecord) {
+    return this.activeJob(job) && await this.eligible(job.ownerId) && this.activeJob(job);
+  }
+
   clip(id: string) { return this.clips.get(id); }
   job(id: string) { return this.jobs.get(id); }
+  jobForUpload(id: string) { return this.uploadJobs.get(id); }
   addJob(id: string, clip: ClipRecord) {
     const job = { id, uploadId: clip.id, ownerId: clip.ownerId, grant: clip.grant };
     this.jobs.set(id, job);
     this.uploadJobs.set(clip.id, job);
   }
-
-  canAnalyze(uploadId: string) {
-    const job = this.uploadJobs.get(uploadId);
-    return !!job && this.activeJob(job);
-  }
-
   async presign(ownerId: string, grant: Grant, input: Parameters<InMemoryClipUploads["presign"]>[1], now: number) {
     const issued = await this.uploads.presign(ownerId, input, now);
     this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt });

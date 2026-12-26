@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiServer } from "../../src/app.js";
 import { sessionCookieName, sessionCsrfToken } from "../../src/auth/session.js";
-import { MemoryActivityStore, type Screening } from "../../src/db/activity-store.js";
+import { MemoryActivityStore } from "../../src/db/activity-store.js";
 import { SandboxCoachStore } from "../../src/db/ai-coach-store.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
 
@@ -26,13 +26,13 @@ let player: Actor;
 let other: Actor;
 let outsider: Actor;
 
-async function actor(name: string, screening: Screening = "adult", role: "player" | "coach" = "player") {
+async function actor(name: string, screening: "adult" | "minor" | "unknown" = "adult", role: "player" | "coach" = "player") {
   const { id } = await auth.register({
     name, email: `${name}@example.test`, passwordHash: "unused", role, isMinor: screening === "minor",
+    ageScreenedAt: screening === "unknown" ? null : new Date(),
   });
   const token = randomBytes(32).toString("base64url");
   await auth.createSession({ sessionToken: token, userId: id, expires: new Date(Date.now() + 60_000) });
-  activity.recordScreening(id, screening);
   return { id, token };
 }
 
@@ -51,7 +51,7 @@ async function start(provider?: ClipProvider, perActor = 30) {
 beforeEach(async () => {
   auth = new MemoryAuthStore();
   activity = new MemoryActivityStore();
-  coach = new SandboxCoachStore(activity, policyVersion);
+  coach = new SandboxCoachStore(policyVersion);
   terms = {
     limits: {
       maxClipBytes: 1_000, maxClipDurationMs: 5_000, maxInputTokens: 10, maxOutputTokens: 10,
@@ -190,7 +190,7 @@ describe("social feed", () => {
       activity.setBlock(from.id, to.id, false);
     }
     await error(request("GET", privatePost, player), 404, "POST_NOT_FOUND");
-    activity.recordScreening(outsider.id, "unknown");
+    auth.setAgeScreening(outsider.id, null, false);
     expect(await json(request("GET", post, player), 200)).toMatchObject({ kudosCount: 1, commentCount: 1 });
     await response(request("DELETE", post + "/kudos", outsider), 204);
     await response(request("DELETE", post, player), 204);
@@ -277,6 +277,14 @@ describe("AI Coach sandbox", () => {
     await response(request("DELETE", grantPath, minor), 204);
   });
 
+  it("throttles repeated consent withdrawals with new keys", async () => {
+    await start(undefined, 1);
+    await response(request("DELETE", grantPath, player, undefined, "withdrawal"), 204);
+    await response(request("DELETE", grantPath, player, undefined, "withdrawal"), 204);
+    const throttled = await error(request("DELETE", grantPath, player), 429, "RATE_LIMITED");
+    expect(Number(throttled.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+
   it("presigns, verifies completion, admits once, polls safe output, and invalidates playback on withdrawal", async () => {
     await start();
     await grant(player);
@@ -288,7 +296,7 @@ describe("AI Coach sandbox", () => {
     expect(coach.completeUpload(clip.uploadUrl, measurement)).toBe(true);
     const job = await admit(player, clip.id, "job");
     expect(await admit(player, clip.id, "job")).toBe(job);
-    await error(request("POST", jobsPath, player, { uploadId: clip.id }), 409, "CLIP_UPLOAD_CONSUMED");
+    expect(await admit(player, clip.id)).toBe(job);
     await error(request("GET", job, other), 404, "AI_COACH_JOB_NOT_FOUND");
     await error(request("GET", job + "/feedback", other), 404, "AI_COACH_JOB_NOT_FOUND");
     await vi.waitFor(async () => {
@@ -339,7 +347,7 @@ describe("AI Coach sandbox", () => {
       });
       expect(await json(request("GET", job, player), 200)).toMatchObject({ status: "failed", failureCode: "CONSENT_REVOKED" });
       terms = undefined;
-      activity.recordScreening(player.id, "minor");
+      auth.setAgeScreening(player.id, new Date(), true);
       await error(request("GET", job, player), 403, "MINOR_AI_COACH_RESTRICTED");
       await error(request("DELETE", job, other), 404, "AI_COACH_JOB_NOT_FOUND");
       await response(request("DELETE", job, player), 204);
@@ -347,6 +355,24 @@ describe("AI Coach sandbox", () => {
     } finally {
       abort(new Error("test finished"));
     }
+  });
+
+  it("analyzes short uploads with in-bounds markers and never readmits a deleted job", async () => {
+    await start();
+    await grant(player);
+    const tooShort = await upload(player, false);
+    expect(coach.completeUpload(tooShort.uploadUrl, { ...measurement, durationMs: 2 })).toBe(true);
+    await error(request("POST", jobsPath, player, { uploadId: tooShort.id }), 422, "CLIP_INVALID");
+    const clip = await upload(player, false);
+    expect(coach.completeUpload(clip.uploadUrl, { ...measurement, durationMs: 800 })).toBe(true);
+    const job = await admit(player, clip.id);
+    await vi.waitFor(async () => {
+      expect(await json(request("GET", job, player), 200)).toMatchObject({ status: "succeeded" });
+    });
+    const { hud } = await json(request("GET", job + "/feedback", player), 200);
+    expect(hud.markers.map(({ offsetMs }: { offsetMs: number }) => offsetMs)).toEqual([0, 399, 799]);
+    await response(request("DELETE", job, player), 204);
+    await error(request("POST", jobsPath, player, { uploadId: clip.id }), 409, "CLIP_UPLOAD_CONSUMED");
   });
 
   it("rejects out-of-bounds HUD points before publishing feedback", async () => {

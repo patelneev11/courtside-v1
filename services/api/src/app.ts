@@ -78,7 +78,7 @@ export function createApiServer({
     perIp: activityRateLimit.perActor, perEmail: activityRateLimit.perActor, windowMs: activityRateLimit.windowMs,
   });
   const mutate = mutations(activity, limitActivity);
-  const coaching = coachRoutes(activity, mutate, coach);
+  const coaching = coachRoutes((id) => store.getAccount(id), mutate, coach);
   const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
@@ -146,7 +146,6 @@ export function createApiServer({
         const account = await store.register({
           name: name ?? null, email, passwordHash: await hashPassword(password), role, isMinor,
         });
-        activity.recordScreening(account.id, isMinor ? "minor" : "adult");
         return json(response, 201, publicAccount(account));
       }
 

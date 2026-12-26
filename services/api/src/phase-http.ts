@@ -35,19 +35,19 @@ export function query(url: URL) {
 }
 
 type MinorCode = "MINOR_SOCIAL_RESTRICTED" | "MINOR_LEADERBOARD_RESTRICTED" | "MINOR_AI_COACH_RESTRICTED";
-export function screenedAdult(store: ActivityStore, actor: AccountRecord) {
-  return !actor.isMinor && actor.roles.includes("player") && store.screening(actor.id) === "adult";
+export function screenedAdult(actor: AccountRecord) {
+  return !actor.isMinor && actor.roles.includes("player") && actor.ageScreenedAt !== null;
 }
-export function requireAdult(store: ActivityStore, actor: AccountRecord, minor: MinorCode) {
-  if (actor.isMinor || store.screening(actor.id) === "minor") throw new ApiError(minor);
-  if (!screenedAdult(store, actor)) throw new ApiError("AGE_INELIGIBLE");
+export function requireAdult(actor: AccountRecord, minor: MinorCode) {
+  if (actor.isMinor) throw new ApiError(minor);
+  if (!screenedAdult(actor)) throw new ApiError("AGE_INELIGIBLE");
 }
 
 const receiptLifetimeMs = 24 * 60 * 60 * 1000;
 export function mutations(store: ActivityStore, rateLimit: (actor: string) => number) {
   return async (
     ctx: Context, input: unknown, execute: () => Reply | Promise<Reply>,
-    options: { limited?: boolean; retain?: boolean; authorize?: (replay?: Reply) => void } = {},
+    options: { limited?: boolean; authorize?: (replay?: Reply) => void } = {},
   ) => {
     const key = ctx.request.headers["idempotency-key"];
     if (typeof key !== "string" || !key.length || key.length > 255) throw new ApiError("VALIDATION_ERROR");
@@ -72,11 +72,14 @@ export function mutations(store: ActivityStore, rateLimit: (actor: string) => nu
         throw new ApiError("RATE_LIMITED");
       }
     }
-    store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });
+    if (!store.reserveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs }, now)) {
+      ctx.response.setHeader("Retry-After", 60);
+      throw new ApiError("RATE_LIMITED");
+    }
     try {
       const response = await execute();
       store.saveReceipt(scope, {
-        fingerprint, response, expiresAt: options.retain ? Infinity : Date.now() + receiptLifetimeMs,
+        fingerprint, response, expiresAt: Date.now() + receiptLifetimeMs,
       });
       return response;
     } catch (error) {

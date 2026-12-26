@@ -8,13 +8,10 @@ export type Post = {
 export type Comment = { id: string; authorId: string; text: string; createdAt: string };
 export type Scope = { city: string; state: string } | { clubId: string; courtName?: string };
 export type VerifiedRating = { playerId: string; courtsideRating: number };
-export type Screening = "adult" | "minor" | "unknown";
 export type Reply = { status: number; body?: unknown; location?: string; expiresAt?: number };
 export type Receipt = { fingerprint: string; response?: Reply; expiresAt: number };
 
 export interface ActivityStore {
-  screening(userId: string): Screening;
-  recordScreening(userId: string, screening: Screening): void;
   hasActivityHealthConsent(userId: string): boolean;
   blocked(a: string, b: string): boolean;
   logs(ownerId: string): ActivityLog[];
@@ -32,12 +29,12 @@ export interface ActivityStore {
   visible(userId: string): boolean;
   setVisible(userId: string, visible: boolean): void;
   receipt(key: string, now: number): Receipt | undefined;
+  reserveReceipt(key: string, receipt: Receipt, now: number): boolean;
   saveReceipt(key: string, receipt: Receipt): void;
   clearReceipt(key: string): void;
 }
 
 export class MemoryActivityStore implements ActivityStore {
-  private readonly screenings = new Map<string, Screening>();
   private readonly healthConsent = new Set<string>();
   private readonly blocks = new Map<string, Set<string>>();
   private readonly sessions = new Map<string, ActivityLog>();
@@ -49,8 +46,7 @@ export class MemoryActivityStore implements ActivityStore {
   private readonly receipts = new Map<string, Receipt>();
   private nextSweep = 0;
 
-  screening(id: string) { return this.screenings.get(id) ?? "unknown"; }
-  recordScreening(id: string, screening: Screening) { this.screenings.set(id, screening); }
+  constructor(private readonly maxReceipts = 10_000) {}
   hasActivityHealthConsent(id: string) { return this.healthConsent.has(id); }
   setActivityHealthConsent(id: string, granted: boolean) {
     if (granted) this.healthConsent.add(id);
@@ -107,14 +103,23 @@ export class MemoryActivityStore implements ActivityStore {
   }
 
   receipt(key: string, now: number) {
-    if (now >= this.nextSweep) {
-      for (const [key, receipt] of this.receipts) {
-        if (receipt.response && receipt.expiresAt <= now) this.receipts.delete(key);
-      }
-      this.nextSweep = now + 60_000;
-    }
+    if (now >= this.nextSweep) this.pruneReceipts(now);
     const receipt = this.receipts.get(key);
     return receipt && (!receipt.response || receipt.expiresAt > now) ? receipt : undefined;
+  }
+
+  private pruneReceipts(now: number) {
+    for (const [key, receipt] of this.receipts) {
+      if (receipt.response && receipt.expiresAt <= now) this.receipts.delete(key);
+    }
+    this.nextSweep = now + 60_000;
+  }
+
+  reserveReceipt(key: string, receipt: Receipt, now: number) {
+    if (this.receipts.size >= this.maxReceipts) this.pruneReceipts(now);
+    if (this.receipts.size >= this.maxReceipts) return false;
+    this.receipts.set(key, receipt);
+    return true;
   }
   saveReceipt(key: string, receipt: Receipt) { this.receipts.set(key, receipt); }
   clearReceipt(key: string) { this.receipts.delete(key); }

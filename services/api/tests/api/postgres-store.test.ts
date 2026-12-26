@@ -71,7 +71,22 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
         body: JSON.stringify({ email: email.toUpperCase(), password: "isolated fixture password", transport: "bearer" }),
       });
       expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ transport: "bearer", session: { account } });
+      const login = await response.json();
+      expect(login).toMatchObject({ transport: "bearer", session: { account } });
+      await service.query("UPDATE app.users SET age_screened_at = NULL WHERE id = $1", [account.id]);
+      const publish = () => fetch(base + "/feed", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${login.accessToken}`, "content-type": "application/json",
+          "idempotency-key": randomUUID(),
+        },
+        body: JSON.stringify({ text: "Stored age screening", visibility: "community" }),
+      });
+      const unscreened = await publish();
+      expect(unscreened.status).toBe(403);
+      expect(await unscreened.json()).toMatchObject({ error: { code: "AGE_INELIGIBLE" } });
+      await service.query("UPDATE app.users SET age_screened_at = now() WHERE id = $1", [account.id]);
+      expect((await publish()).status).toBe(201);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

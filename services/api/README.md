@@ -71,8 +71,9 @@ Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a
 password of at least 12 characters, and applies the following eligibility rules:
 under-13 signup is blocked (`AGE_INELIGIBLE`) until verified parental
-consent exists, and coaches must be at least 18 (`ROLE_INELIGIBLE`). Only
-the computed `isMinor` flag is stored; a client consent flag is not accepted.
+consent exists, and coaches must be at least 18 (`ROLE_INELIGIBLE`). The date
+of birth is not stored; only the computed `isMinor` flag and screening time
+are retained when the store supports screening. A client consent flag is not accepted.
 
 Login uses the Auth.js adapter's database sessions and requires an explicit
 `transport`. Only the bearer response contains `accessToken`. The cookie
@@ -103,9 +104,9 @@ entry reaching the API is the verified client IP, not another proxy's address.
 The Phase 4–5 routes default to a process-local store. This sandbox does not
 provide PostgreSQL persistence, cross-replica consistency or a durable purge
 queue. A local caller can inject a `MemoryActivityStore` into `createApiServer`
-to supply trusted screening evidence, activity-health consent, blocks and
-verified ratings for configured venues. AI Coach consent does not grant
-activity-health consent.
+to supply activity-health consent, blocks and verified ratings for configured
+venues. Eligibility uses the server-owned age screening record in the auth
+store. AI Coach consent does not grant activity-health consent.
 
 To enable sandbox clip analysis, supply `coach.termsFor` with server-owned
 entitlement and quota/spend limits, and configure the approved sandbox policy

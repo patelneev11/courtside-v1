@@ -435,7 +435,7 @@ export async function dispatch(
     }
     case "blocks": return ok(paginate((await tx.blocks(actor)).map((item) => ({
       id: blockId(actor, item.blockedId), displayLabel: null, createdAt: item.createdAt,
-    })).sort(compareId), page));
+    })).sort((a, b) => +b.createdAt - +a.createdAt || compareId(a, b)), page));
     case "block": {
       const known = await tx.blockContext(actor, action.input);
       if (known) return ok({ id: blockId(actor, known) });

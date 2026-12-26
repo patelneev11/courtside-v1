@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApiServer } from "../../src/app.js";
-import type { EnrollmentPayment } from "../../src/compete/domain.js";
+import { blockId, type EnrollmentPayment } from "../../src/compete/domain.js";
 import { applyElo } from "../../src/compete/elo.js";
 import { PostgresCompeteStore } from "../../src/compete/postgres-store.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
@@ -213,5 +213,17 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(await request(`/leagues/${league}/enrollments`, c, 201, "POST")).toMatchObject({ divisionId: spare });
     const { rows } = await setup.query("SELECT player_id FROM app.enrollments WHERE division_id=$1", [division]);
     expect(rows.map((row) => row.player_id).sort()).toEqual([a, b].sort());
+  });
+
+  it("paginates blocks newest first even when block IDs sort in the opposite order", async () => {
+    const [a, b, c] = players;
+    const [older, newer] = [a, b].sort((x, y) => blockId(c, x).localeCompare(blockId(c, y)));
+    await setup.query(`INSERT INTO app.blocks (blocker_id,blocked_id,created_at)
+      VALUES ($1,$2,now()-interval '1 day'),($1,$3,now())`, [c, older, newer]);
+    const endpoint = "/safety/blocks?limit=1";
+    const first = await request(endpoint, c, 200);
+    expect(first).toMatchObject({ items: [{ id: blockId(c, newer) }], nextCursor: expect.any(String) });
+    expect(await request(`${endpoint}&cursor=${encodeURIComponent(first.nextCursor)}`, c, 200))
+      .toMatchObject({ items: [{ id: blockId(c, older) }], nextCursor: null });
   });
 });

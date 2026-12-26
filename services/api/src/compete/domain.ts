@@ -83,8 +83,8 @@ export type EnrollmentPayment = {
   failureReason: "provider_rejected" | null; retryable: boolean;
 };
 export interface SandboxEnrollmentPayments {
-  state(enrollmentId: string): Promise<EnrollmentPayment>;
-  start(enrollmentId: string, playerId: string, currency: string, amountCents: number): Promise<EnrollmentPayment>;
+  state(paymentIntentId: string): Promise<EnrollmentPayment>;
+  start(enrollmentId: string, currency: string, amountCents: number): Promise<EnrollmentPayment & { paymentIntentId: string }>;
 }
 
 type ErrorCode = ConstructorParameters<typeof ApiError>[0];
@@ -230,8 +230,8 @@ export async function authorizeReplay(tx: CompeteTransaction, actor: string, act
 }
 
 export async function dispatch(
-  tx: CompeteTransaction, actor: string, action: Action, payments?: SandboxEnrollmentPayments,
-): Promise<Result> {
+  tx: CompeteTransaction, actor: string, action: Action, payments?: SandboxEnrollmentPayments, paymentIntentId?: string,
+): Promise<Result & { paymentIntentId?: string }> {
   const [id, secondId] = action.ids;
   const { page } = action;
   const current = new Date();
@@ -254,7 +254,14 @@ export async function dispatch(
     if (feeCents) {
       if (!payments) fail("BOOKING_PROVIDER_UNAVAILABLE");
       try {
-        payment = create ? await payments.start(row.id, actor, currency, feeCents) : await payments.state(row.id);
+        if (create) {
+          const { paymentIntentId: intent, ...state } = await payments.start(row.id, currency, feeCents);
+          paymentIntentId = intent;
+          payment = state;
+        } else {
+          if (!paymentIntentId) fail("BOOKING_PROVIDER_UNAVAILABLE");
+          payment = await payments.state(paymentIntentId);
+        }
       } catch { fail("BOOKING_PROVIDER_UNAVAILABLE"); }
       const status = row.status !== "pending" ? row.status : payment.paymentState === "succeeded" ? "confirmed"
         : payment.paymentState === "failed" && !payment.retryable ? "failed"
@@ -316,8 +323,8 @@ export async function dispatch(
       const enrollmentId = stableId("courtside-enrollment", actor, division.id, action.idempotency?.key ?? "");
       const enrollment = await tx.enroll(division.id, actor, feeCents ? "pending" : "confirmed", enrollmentId);
       if (!enrollment) fail("LEAGUE_ENROLLMENT_CONFLICT");
-      return ok(await enrollmentBody(enrollment, feeCents, division.currency ?? row.currency, true),
-        201, `/api/v1/leagues/${id}/enrollments/${enrollment.id}`);
+      const body = await enrollmentBody(enrollment, feeCents, division.currency ?? row.currency, true);
+      return { ...ok(body, 201, `/api/v1/leagues/${id}/enrollments/${enrollment.id}`), paymentIntentId };
     }
     case "enrollment": {
       const item = (await tx.enrollments(id, actor)).find((row) => row.id === secondId);

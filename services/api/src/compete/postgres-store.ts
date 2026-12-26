@@ -105,7 +105,7 @@ export class PostgresCompeteStore implements CompeteStore {
       if (idempotency) {
         const ledger = await privileged();
         const scope = namespace + idempotency.scope;
-        const { rows: [existing] } = await ledger.query<{ fingerprint: string; outcome: Result | null }>(`
+        const { rows: [existing] } = await ledger.query<{ fingerprint: string; outcome: (Result & { paymentIntentId?: string }) | null }>(`
           SELECT request_fingerprint fingerprint, response_body outcome FROM app.idempotency_keys
           WHERE user_id=$1 AND operation=$2 AND key=$3`, [account.id, scope, idempotency.key]);
         if (existing) {
@@ -114,19 +114,29 @@ export class PostgresCompeteStore implements CompeteStore {
           if (existing.fingerprint !== idempotency.fingerprint) throw new ApiError("IDEMPOTENCY_CONFLICT");
           if (action.name === "enroll") {
             const id = (outcome.body as { id: string }).id;
-            const enrollment = await dispatch(tx, account.id, { ...action, name: "enrollment", ids: [...action.ids, id] }, this.payments);
+            const enrollment = await dispatch(tx, account.id, { ...action, name: "enrollment", ids: [...action.ids, id] },
+              this.payments, existing.outcome.paymentIntentId);
             outcome = { ...outcome, body: enrollment.body };
           }
         } else {
           await ledger.query(`INSERT INTO app.idempotency_keys (user_id,operation,key,request_fingerprint)
             VALUES ($1,$2,$3,$4)`, [account.id, scope, idempotency.key, idempotency.fingerprint]);
-          outcome = await dispatch(tx, account.id, action, this.payments);
-          const stored = action.name === "enroll" ? { ...outcome, body: { id: (outcome.body as { id: string }).id } } : outcome;
+          const dispatched = await dispatch(tx, account.id, action, this.payments);
+          outcome = dispatched;
+          const stored = action.name === "enroll" ? { ...dispatched, body: { id: (outcome.body as { id: string }).id } } : outcome;
           await ledger.query(`UPDATE app.idempotency_keys SET response_body=$4,response_status=$5,completed_at=clock_timestamp()
             WHERE user_id=$1 AND operation=$2 AND key=$3`, [account.id, scope, idempotency.key, stored, outcome.status]);
         }
       } else {
-        outcome = await dispatch(tx, account.id, action, this.payments);
+        let paymentIntentId: string | undefined;
+        if (action.name === "enrollment" && this.payments) {
+          const { rows: [receipt] } = await (await privileged()).query<{ paymentIntentId: string }>(`
+            SELECT response_body->>'paymentIntentId' "paymentIntentId" FROM app.idempotency_keys
+            WHERE user_id=$1 AND operation=$2 AND response_body->'body'->>'id'=$3 LIMIT 1`,
+          [account.id, `${namespace}enroll:${action.ids[0]}`, action.ids[1]]);
+          paymentIntentId = receipt?.paymentIntentId;
+        }
+        outcome = await dispatch(tx, account.id, action, this.payments, paymentIntentId);
       }
       await client.query("COMMIT");
       await service?.query("COMMIT");
@@ -398,7 +408,7 @@ export class PostgresCompeteStore implements CompeteStore {
               WHERE m.club_id=p.club_id AND m.user_id=$2 AND m.status='active')))`, target.id, actor, reporting);
         return row?.author;
       },
-      safetyReport: async (actor, target, reason, details) => (await app.one<{ id: string }>(`
+      safetyReport: async (actor, target, reason, details) => (await one<{ id: string }>(`
         INSERT INTO app.reports (reporter_id,target_type,target_id,reason,details) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
       actor, target.type, target.id, reason, details))!.id,
     };

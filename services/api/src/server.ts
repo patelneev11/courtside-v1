@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createDeepLinkClubAdapter } from "@courtside/integrations";
 import { Pool } from "pg";
 import { createApiServer } from "./app.js";
-import { createSandboxEnrollmentPayments } from "./compete/enrollment-fixture.js";
+import { createStripeEnrollmentPayments } from "./compete/enrollment-stripe.js";
 import { PostgresCompeteStore } from "./compete/postgres-store.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
@@ -16,7 +16,7 @@ import { ApiError } from "./schemas/auth.js";
 
 const {
   AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
-  BOOKING_SANDBOX, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
+  BOOKING_SANDBOX, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
   E2E_MINOR_COACH_TOKEN, E2E_INTEGRATED_CLUB_ID, E2E_UNAVAILABLE_CLUB_ID,
 } = process.env;
 if (!AUTH_URL || !AUTH_SECRET) {
@@ -40,13 +40,14 @@ function postgresStores(sandbox: boolean) {
   if (!AUTH_DATABASE_URL || !APP_DATABASE_URL || !SERVICE_DATABASE_URL) {
     throw new Error("Set AUTH_DATABASE_URL, APP_DATABASE_URL and SERVICE_DATABASE_URL before starting the API.");
   }
+  const enrollmentPayments = sandbox && STRIPE_SECRET_KEY ? createStripeEnrollmentPayments(STRIPE_SECRET_KEY) : undefined;
   const auth = createPool(AUTH_DATABASE_URL);
   const app = createPool(APP_DATABASE_URL);
   const service = createPool(SERVICE_DATABASE_URL);
   pools.push(auth, app, service);
   return {
     store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox),
-    compete: new PostgresCompeteStore(app, service, sandbox ? createSandboxEnrollmentPayments() : undefined),
+    compete: new PostgresCompeteStore(app, service, enrollmentPayments),
     activity: new PostgresActivityStore(app, service), phaseReceipts: new PostgresPhaseReceipts(service),
     postgresCoach: new PostgresCoachStore(app, service),
   };

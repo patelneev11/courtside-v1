@@ -49,6 +49,7 @@ DROP FUNCTION app_private.keep_minor_posts_private();
 DROP FUNCTION app_private.copy_partner_rating();
 DROP FUNCTION app_private.sync_partner_rating();
 DROP FUNCTION app_private.require_on_insert();
+DROP FUNCTION app_private.one_pairing_per_week();
 DROP SCHEMA app_private;
 
 COMMIT;

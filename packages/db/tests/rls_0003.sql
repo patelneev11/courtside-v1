@@ -371,6 +371,24 @@ BEGIN
   PERFORM pg_temp.expect_denied('DELETE FROM app.matches');
   PERFORM pg_temp.expect_denied('INSERT INTO app.blocks (blocker_id, blocked_id) VALUES (gen_random_uuid(), gen_random_uuid())');
   PERFORM pg_temp.expect_rows(format(junior_match, junior, other_junior), 1);
+  -- Week 1 already pairs adult (side A) with other_adult (side B).
+  PERFORM pg_temp.expect_error(format(
+    'INSERT INTO app.weekly_pairings (division_id, week_number, player_a_id, player_b_id,
+       window_starts_at, window_ends_at)
+     VALUES (''30200000-0000-4000-8000-000000000001'', 1, %L, %L, now(), now() + interval ''7 days'')',
+    other_adult, '00000000-0000-4000-8000-000000000003'), '23505');
+  PERFORM pg_temp.expect_error(format(
+    'INSERT INTO app.weekly_pairings (division_id, week_number, player_a_id, player_b_id,
+       window_starts_at, window_ends_at)
+     VALUES (''30200000-0000-4000-8000-000000000001'', 1, %L, %L, now(), now() + interval ''7 days'')',
+    '00000000-0000-4000-8000-000000000003', adult), '23505');
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.weekly_pairings (division_id, week_number, player_a_id, player_b_id,
+       window_starts_at, window_ends_at)
+     VALUES (''30200000-0000-4000-8000-000000000001'', 2, %L, %L, now(), now() + interval ''7 days'')',
+    other_adult, adult), 1);
+  PERFORM pg_temp.expect_error(
+    'UPDATE app.weekly_pairings SET week_number = 1 WHERE week_number = 2', '23505');
   PERFORM pg_temp.expect_error(format(junior_match, adult, junior), '23514');
   PERFORM pg_temp.expect_error(format(
     'INSERT INTO app.matches (source, player_a_id, player_b_id) VALUES (''casual'', %L, %L)', adult, junior), '23514');

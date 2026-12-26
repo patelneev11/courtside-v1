@@ -697,6 +697,24 @@ BEGIN
 END;
 $$;
 
+-- The lock serialises writers of one division week so two cannot book the same player at once.
+CREATE FUNCTION app_private.one_pairing_per_week() RETURNS trigger
+LANGUAGE plpgsql SET search_path = ''
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(NEW.division_id::text || ':' || NEW.week_number, 0));
+  IF EXISTS (
+    SELECT FROM app.weekly_pairings p
+    WHERE p.division_id = NEW.division_id AND p.week_number = NEW.week_number AND p.id <> NEW.id
+      AND (NEW.player_a_id IN (p.player_a_id, p.player_b_id)
+        OR NEW.player_b_id IN (p.player_a_id, p.player_b_id))
+  ) THEN
+    RAISE EXCEPTION 'Player already paired this week' USING ERRCODE = 'unique_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
 CREATE FUNCTION app_private.keep_minor_posts_private() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
@@ -738,6 +756,9 @@ CREATE TRIGGER enrollments_age BEFORE INSERT OR UPDATE OF division_id, player_id
 CREATE TRIGGER weekly_pairings_age BEFORE INSERT OR UPDATE OF division_id, player_a_id, player_b_id
   ON app.weekly_pairings FOR EACH ROW
   EXECUTE FUNCTION app_private.enforce_age_separation('player_a_id', 'player_b_id');
+CREATE TRIGGER weekly_pairings_one_per_week
+  BEFORE INSERT OR UPDATE OF division_id, week_number, player_a_id, player_b_id
+  ON app.weekly_pairings FOR EACH ROW EXECUTE FUNCTION app_private.one_pairing_per_week();
 CREATE TRIGGER matches_age
   BEFORE INSERT OR UPDATE OF division_id, player_a_id, player_b_id, partner_a_id, partner_b_id
   ON app.matches FOR EACH ROW

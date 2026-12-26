@@ -23,6 +23,7 @@ export class InMemoryClipUploads implements ClipUploads {
       expiresAt: now + this.ttlMs,
     };
     this.pending.set(uploadId, { grant, ownerUserId, sizeBytes: request.sizeBytes });
+    setTimeout(() => this.pending.delete(uploadId), this.ttlMs).unref();
     return structuredClone(grant);
   }
 

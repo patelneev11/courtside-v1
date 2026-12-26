@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createClipApi } from '../api.js';
+import { createClipApi, MAX_UPLOAD_GRANT_CACHE_ENTRIES } from '../api.js';
 import { InMemoryJobStore } from '../sandbox/store.js';
 import { InMemoryClipUploads } from '../sandbox/uploads.js';
 import type { ClipUploadGrant } from '../upload.js';
@@ -92,6 +92,27 @@ describe('sandbox clip API', () => {
     vi.setSystemTime(NOW + ttl);
     expect(await api.presign(owner, file, 'key')).toEqual({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
     expect((await api.presign(owner, file, 'new-key')).ok).toBe(true);
+  });
+
+  it('bounds active grants without evicting live replays and frees slots at expiry', async () => {
+    const { api, uploads } = setup();
+    const presign = vi.spyOn(uploads, 'presign');
+    const grants = await Promise.all(Array.from({ length: MAX_UPLOAD_GRANT_CACHE_ENTRIES }, (_, i) =>
+      api.presign(owner, file, `key-${i}`)));
+    expect(grants.every(({ ok }) => ok)).toBe(true);
+    expect(await api.presign(owner, file, 'overflow')).toEqual({ ok: false, code: 'CLIP_UPLOAD_UNAVAILABLE' });
+    expect(await api.presign(owner, file, 'key-0')).toEqual(grants[0]);
+    expect(presign).toHaveBeenCalledTimes(MAX_UPLOAD_GRANT_CACHE_ENTRIES);
+
+    await vi.advanceTimersByTimeAsync(ttl);
+    const first = grants[0]!;
+    if (!first.ok) throw new Error(first.code);
+    expect(await uploads.upload(first.value.id)).toBeUndefined();
+    vi.setSystemTime(NOW);
+    expect(await api.presign(owner, file, 'key-0')).toEqual({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+    expect((await api.presign(owner, file, 'overflow')).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(ttl);
+    expect((await api.presign(owner, file, 'key-0')).ok).toBe(true);
   });
 
   it.each([

@@ -4,6 +4,8 @@ import type { AdmissionRecords } from './records.js';
 import { createClipJobInputSchema, idempotencyKeySchema, type ClipAnalysisJob, type JobStatus } from './schema.js';
 import { clipUploadRequestSchema, validateClipUploadGrant, type ClipUpload, type ClipUploadRequest, type ClipUploads } from './upload.js';
 
+export const MAX_UPLOAD_GRANT_CACHE_ENTRIES = 1_024;
+
 export interface ClipJobView {
   id: string;
   uploadId: string;
@@ -59,6 +61,15 @@ export function createClipApi(deps: {
     request: ClipUploadRequest;
     issued: Promise<ReturnType<typeof success<ClipUpload>> | ReturnType<typeof fail<'CLIP_UPLOAD_UNAVAILABLE'>>>;
   }>();
+  const expiredKeys = new Set<string>();
+
+  function expireGrant(key: string) {
+    grants.delete(key);
+    if (expiredKeys.size === MAX_UPLOAD_GRANT_CACHE_ENTRIES) {
+      expiredKeys.delete(expiredKeys.values().next().value!);
+    }
+    expiredKeys.add(key);
+  }
 
   return {
     async presign(session: Session, input: unknown, idempotencyKey: unknown) {
@@ -69,6 +80,7 @@ export function createClipApi(deps: {
       if (!consent.ok) return reject(consent.reason);
       const key = JSON.stringify([session.userId, idempotencyKey]);
       const { limits } = await deps.termsFor(session.userId);
+      if (expiredKeys.has(key)) return fail('IDEMPOTENCY_CONFLICT');
       const existing = grants.get(key);
       if (existing) {
         if (existing.request.contentType !== parsed.data.contentType || existing.request.sizeBytes !== parsed.data.sizeBytes) {
@@ -79,6 +91,7 @@ export function createClipApi(deps: {
         return replay.ok ? success({ ...replay.value }) : replay;
       }
       if (parsed.data.sizeBytes > limits.maxClipBytes) return fail('CLIP_INVALID');
+      if (grants.size >= MAX_UPLOAD_GRANT_CACHE_ENTRIES) return fail('CLIP_UPLOAD_UNAVAILABLE');
       const issued = Promise.resolve().then(async () => {
         const issuedAt = Date.now();
         const grant = await deps.uploads.presign(session.userId, { ...parsed.data }, issuedAt);
@@ -90,8 +103,17 @@ export function createClipApi(deps: {
       }).catch(() => fail('CLIP_UPLOAD_UNAVAILABLE'));
       grants.set(key, { request: parsed.data, issued });
       const outcome = await issued;
-      if (!outcome.ok) grants.delete(key);
-      return outcome.ok ? success({ ...outcome.value }) : outcome;
+      if (!outcome.ok) {
+        grants.delete(key);
+        return outcome;
+      }
+      const remainingMs = Date.parse(outcome.value.expiresAt) - Date.now();
+      if (remainingMs <= 0) {
+        expireGrant(key);
+        return fail('IDEMPOTENCY_CONFLICT');
+      }
+      setTimeout(expireGrant, remainingMs, key).unref();
+      return success({ ...outcome.value });
     },
 
     async admit(session: Session, input: unknown, idempotencyKey: unknown) {

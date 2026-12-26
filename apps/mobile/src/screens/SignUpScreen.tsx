@@ -39,9 +39,15 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (email: strin
     editField("role");
   }
 
-  function moveRole(event: KeyboardEvent, index: number) {
+  function handleRoleKeyDown(event: KeyboardEvent, index: number) {
+    if (loading) return;
+    if (event.key === " " || event.key === "Spacebar") {
+      event.preventDefault();
+      selectRole(roles[index].value);
+      return;
+    }
     const direction = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
-    if (!direction || loading) return;
+    if (!direction) return;
     event.preventDefault();
     const next = (index + direction + roles.length) % roles.length;
     selectRole(roles[next].value);
@@ -93,7 +99,7 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (email: strin
                   accessibilityState={{ checked: role === value, selected: role === value }}
                   {...(Platform.OS === "web" ? {
                     tabIndex: (role ? role === value : index === 0) ? 0 : -1,
-                    onKeyDown: (event: KeyboardEvent) => moveRole(event, index),
+                    onKeyDown: (event: KeyboardEvent) => handleRoleKeyDown(event, index),
                   } : {})}
                   disabled={loading}
                   onPress={() => selectRole(value)}

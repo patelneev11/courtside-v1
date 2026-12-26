@@ -150,6 +150,19 @@ describe("mobile authentication", () => {
     expect(player.getAttribute("aria-checked")).toBe("true");
   });
 
+  it.each([" ", "Spacebar"])("selects the focused role with the %j key", async (key) => {
+    await openForm("Create account");
+    const player = role(/I'm a player/);
+    const coach = role(/I'm a coach/);
+    player.focus();
+    expect(player.getAttribute("aria-checked")).toBe("false");
+    expect(fireEvent.keyDown(player, { key })).toBe(false);
+    expect(player.getAttribute("aria-checked")).toBe("true");
+    expect(coach.getAttribute("aria-checked")).toBe("false");
+    expect(document.activeElement).toBe(player);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("submits the selected role, maps account errors and moves to sign-in after signup", async () => {
     const response = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(response.promise);

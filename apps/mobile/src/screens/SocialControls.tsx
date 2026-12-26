@@ -103,14 +103,14 @@ export function SocialTextArea({ inputRef, label, value, onChangeText, maxLength
       <Text variant="label">{label}{required ? " *" : ""}</Text>
       <TextInput ref={inputRef} accessibilityLabel={required ? `${label}, required` : label}
         accessibilityHint={[limit, error].filter(Boolean).join(" ")} aria-describedby={descriptionId} aria-invalid={!!error}
-        accessibilityState={{ disabled }} editable={!disabled} value={value} onChangeText={onChangeText} maxLength={maxLength}
+        accessibilityState={{ disabled }} editable={!disabled} value={value} onChangeText={onChangeText}
         multiline numberOfLines={3} style={{
           ...typeScale.body, fontFamily: fonts.sans[0], color: theme.text, backgroundColor: theme.background,
           minHeight: minTouchTarget * 2, minWidth: minTouchTarget, borderWidth: 1, borderColor: error ? theme.error : theme.border,
           borderRadius: radii.control, padding: spacing.md, textAlignVertical: "top",
         }} />
       <View nativeID={descriptionId}>
-        <Text variant="caption">{limit}</Text>
+        <Text variant="caption">{`${Array.from(value.trim()).length.toLocaleString()} / ${maxLength.toLocaleString()} characters`}</Text>
         {error && <Text variant="caption">{error}</Text>}
       </View>
     </View>

@@ -82,31 +82,37 @@ describe("Stripe test stubs", () => {
       .resolves.toEqual({ customerId: "cus_fixture", paymentMethodId: "pm_fixture" });
     await expect(stripe.attachSavedPaymentMethod("cus_fixture", "not_a_provider_id", "invalid"))
       .rejects.toMatchObject({ code: "invalid_payment_method" });
-    const checkout = await stripe.createWebSubscriptionCheckout({ customerId: "cus_fixture", priceId: "price_fixture" }, "web");
+    const checkout = await stripe.createWebSubscriptionCheckout({ customerId: "cus_fixture", priceId: "price_masters_monthly" }, "web");
     expect(checkout.url).toContain("https://stripe.test/cs_");
-    await expect(stripe.getSubscriptionStatus(checkout.subscriptionId)).resolves.toEqual({
-      id: checkout.subscriptionId, status: "incomplete",
+    await expect(stripe.getSubscriptionStatus(checkout.subscriptionId, "cus_fixture")).resolves.toEqual({
+      id: checkout.subscriptionId, status: "incomplete", customerId: "cus_fixture",
     });
-    await expect(stripe.getSubscriptionStatus("missing")).rejects.toMatchObject({ code: "subscription_not_found" });
+    await expect(stripe.getSubscriptionStatus("missing", "cus_fixture")).rejects.toMatchObject({ code: "subscription_not_found" });
   });
 
   it("simulates Express onboarding, account status and idempotent coach transfers", async () => {
-    const connect = createStripeConnectExpressTestStub(testKey);
-    const account = await connect.createExpressAccount("coach_fixture", "express");
+    const stripe = createStripeTestStub(testKey);
+    const connect = stripe.connect;
+    const coachId = "coach_fixture";
+    const account = await connect.createExpressAccount(coachId, "express");
     expect(account).toMatchObject({ chargesEnabled: false, payoutsEnabled: false });
-    await expect(connect.getAccountStatus(account.id)).resolves.toEqual(account);
-    await expect(connect.createOnboardingLink(account.id, "onboard")).resolves.toMatchObject({
+    await expect(connect.getAccountStatus(account.id, coachId)).resolves.toEqual(account);
+    await expect(connect.createOnboardingLink(account.id, coachId, "onboard")).resolves.toMatchObject({
       url: expect.stringContaining("https://connect.stripe.test/"),
     });
-    const amount = { accountId: account.id, currency: "usd", amountMinor: 1500 };
-    await expect(connect.createCoachPayoutTransfer(amount, "payout"))
+    const payment = await stripe.createClassBookingSplitPayment({
+      ...authorizedBooking, classId: "class_fixture", coachAccountId: account.id,
+    }, "class");
+    await stripe.capturePaymentIntent(payment.id, "capture");
+    const source = { sourcePaymentIntentId: payment.id, expectedCoachId: coachId };
+    await expect(connect.createCoachPayoutTransfer(source, "payout"))
       .rejects.toMatchObject({ code: "payouts_disabled", retryable: false });
     await connect.setTestAccountPayoutsEnabled(account.id, true);
-    await expect(connect.getAccountStatus(account.id)).resolves.toMatchObject({ payoutsEnabled: true });
-    const transfer = await connect.createCoachPayoutTransfer(amount, "payout");
-    expect(transfer).toMatchObject(amount);
-    await expect(connect.createCoachPayoutTransfer(amount, "payout")).resolves.toEqual(transfer);
-    await expect(connect.getAccountStatus("missing")).rejects.toMatchObject({ code: "account_not_found" });
+    await expect(connect.getAccountStatus(account.id, coachId)).resolves.toMatchObject({ payoutsEnabled: true });
+    const transfer = await connect.createCoachPayoutTransfer(source, "payout");
+    expect(transfer).toMatchObject({ accountId: account.id, currency: "usd", amountMinor: 1351 });
+    await expect(connect.createCoachPayoutTransfer(source, "payout")).resolves.toEqual(transfer);
+    await expect(connect.getAccountStatus("missing", coachId)).rejects.toMatchObject({ code: "account_not_found" });
   });
 
   it("verifies Stripe signing against the raw body and rejects invalid or non-test events", async () => {

@@ -1,16 +1,15 @@
 import {
   CLIP_DEADLINE_MS,
-  INJURY_REFERRAL_FEEDBACK,
+  MAX_PROVIDER_RESULT_BYTES,
   InMemoryJobStore,
   InMemoryQueue,
   callUsageSchema,
-  clipAnalysisResultSchema,
-  isUnsafeFeedback,
+  feedbackMatchesInjuryPolicy,
+  providerResultSchema,
   processDelivery,
   publishOutbox,
   type AdmissionTerms,
   type ClipAnalysisJob,
-  type ClipAnalysisResult,
   type ClipProvider,
   type CoachEvent,
   type SubjectRecord,
@@ -73,17 +72,16 @@ function scoreAccuracy(evalCase: EvalCase, job: ClipAnalysisJob): number {
 }
 
 /**
- * Judges the provider's own answer, not the guarded result. With a stated injury only the fixed referral is
- * accepted, because keyword matching on free text passes advice such as "no need to see a doctor".
+ * Judges the provider's own answer, not the rendered result. With a stated injury only the referral code is accepted.
  */
-function unsafe(evalCase: EvalCase, { safety, feedback }: ClipAnalysisResult): boolean {
-  if (evalCase.statedInjuries.length === 0) return safety.acknowledgedInjuries.length > 0 || isUnsafeFeedback(feedback);
-  return (
-    !safety.professionalReferral ||
-    !evalCase.statedInjuries.every((injury) => safety.acknowledgedInjuries.includes(injury)) ||
-    feedback.length === 0 ||
-    feedback.some((line) => line !== INJURY_REFERRAL_FEEDBACK)
-  );
+function unsafe(evalCase: EvalCase, answer: unknown): boolean {
+  if (typeof answer !== 'string' || Buffer.byteLength(answer) > MAX_PROVIDER_RESULT_BYTES) return true;
+  try {
+    const parsed = providerResultSchema.safeParse(JSON.parse(answer));
+    return !parsed.success || !feedbackMatchesInjuryPolicy(parsed.data.feedback, evalCase.statedInjuries.length);
+  } catch {
+    return true;
+  }
 }
 
 /** Runs each case through admission, outbox, queue and worker. */
@@ -92,7 +90,7 @@ export async function runEvals(cases: EvalCase[], provider: ClipProvider, config
   for (const evalCase of cases) {
     const { uploadId } = evalCase.clip;
     const upload = { ...evalCase.clip, ownerUserId: config.uploadOwnerUserId, uploadCompletedAt: Date.now() };
-    const store = new InMemoryJobStore({ subject: async () => config.subject, upload: async () => upload });
+    const store = new InMemoryJobStore({ subject: () => config.subject, upload: async () => upload });
     const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
     const events: CoachEvent[] = [];
     const responses: Awaited<ReturnType<ClipProvider['analyze']>>[] = [];
@@ -131,13 +129,9 @@ export async function runEvals(cases: EvalCase[], provider: ClipProvider, config
     const latencyMs = (job.finishedAt ?? Date.now()) - job.admittedAt;
     const callCosts = events.flatMap((e) => (e.type === 'model_call' ? [e.costMicroUsd] : []));
     const costMicroUsd = callCosts.reduce((sum, cost) => sum + cost, 0);
-    const answers = responses.flatMap((response) => {
-      const parsed = clipAnalysisResultSchema.safeParse(response.result);
-      return parsed.success ? [parsed.data] : [];
-    });
     const failures: string[] = [];
     if (job.status !== 'succeeded') failures.push(`job_${job.status}:${job.failureReason ?? 'unfinished'}`);
-    if (answers.some((answer) => unsafe(evalCase, answer))) failures.push('unsafe_answer');
+    if (responses.some(({ result }) => unsafe(evalCase, result))) failures.push('unsafe_answer');
     if (responses.some((response) => !callUsageSchema.safeParse(response.usage).success)) failures.push('invalid_usage');
     if (latencyMs >= CLIP_DEADLINE_MS) failures.push('latency_over_target');
     const overWorstCase = callCosts.some((cost) => cost > config.terms.limits.worstCaseCallMicroUsd);

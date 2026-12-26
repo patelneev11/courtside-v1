@@ -1,21 +1,28 @@
 # Courtside database
 
-The Foundation migration creates the `app` schema on PostgreSQL (including local Supabase).
+Migration 0001 creates the `app` schema on PostgreSQL (including local Supabase).
+Migration 0002 adds venues, slot holds and bookings, coaching, verified reviews, payments,
+refunds, memberships and the virtual bag.
 Run these commands from `packages/db` against a disposable sandbox database only.
-The connection applying the migration needs permission to create roles and schema objects;
+The connection applying the migration needs permission to create roles and schema objects
+and to install the trusted `btree_gist` extension if it is absent;
 fixture loading needs a local administrative role that can bypass forced RLS.
 
 ```sh
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.up.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.sql
 ```
 
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.
 Set `DATABASE_URL` to test a **fresh, disposable local database** using `psql` instead.
-The test applies the migration, seeds twice, asserts RLS, rolls back and reapplies the migration;
-the external database is left with the empty `app` schema. Rollback removes the schema and its
-grants, leaving the cluster-wide group roles in place.
+The test applies both migrations, loads the northwest Chicago suburbs fixtures twice, asserts
+RLS, rolls back in reverse order and reapplies both migrations. The external database is left
+with unseeded `app` tables. Rolling back both migrations removes the schema and its grants,
+leaving the cluster-wide group roles in place.
 
 ## Backend handoff
 
@@ -56,3 +63,50 @@ explicit column lists for coach, user, OAuth account and session reads. Only the
 role can read OAuth and session tokens and create or update OAuth accounts and sessions.
 The request role cannot delete profiles; they are removed when the server deletes the
 associated user account.
+
+For Book & Profile queries, use explicit columns: signed-in users discover active public venues,
+open slots, published public classes and approved public reviews. Holds, booking details, lesson
+notes, class membership, billing records and virtual bag items are limited to their owners or
+participants. Reviews never expose player or lesson/class IDs to the request role. No health data,
+precise player home location or card data belongs in these tables. The Auth.js role has no direct
+Phase 2 table access.
+
+Only `courtside_service` creates court bookings; pending bookings require an expiry before the
+slot starts. To convert a hold, set it to `converted` and link the new booking to it in the same
+transaction. Reservations serialize across the same court or coach, and replacement writes expire
+stale holds and pending court bookings. Cancellations must start before the reservation;
+the service can finalize a pending cancellation after the slot starts.
+
+The service stores provider reconciliation in `court_bookings.provider_booking_ref`,
+`provider_sync_status`, and `provider_synced_at`. Players can read their own sync status,
+not the provider reference or timestamp. Clubs expose `external_booking_url` under ordinary
+club visibility; `adapter_config` is service-only and must not contain credentials.
+
+Signed-in users can discover open availability for adult coaches in `coach_openings` through
+the published coach directory. Coaches can create, edit, or cancel their own open slots
+without a court; the service manages court-linked openings and marks openings booked.
+Open or booked openings for the same coach cannot overlap. Openings are inventory, not
+court reservations; lesson confirmation still checks court and coach reservations.
+
+The service role manages provider and Stripe IDs, invite-code admissions, age eligibility and
+review moderation, but cannot read the player's virtual bag or edit settled amounts. Only the
+booking owner can pay for a non-split booking; split bookings allow one successful payment per
+payer, with non-failed and non-canceled payments capped at the booking total. Refunds require
+a successful payment. Account deletion must anonymize identities referenced by retained financial records
+rather than deleting them. Persist only a sanitized retry outcome in `idempotency_keys`; never include payment-action
+secrets. Scope cancellation keys to the booking and keep completed outcomes for at least 24
+hours. Store only verified Stripe event identifiers/metadata in `payment_events`. Confirmation
+writes enqueue push and email rows separately; workers must deduplicate delivery per row.
+
+Auth.js sets `age_screened_at` and `is_minor` together at signup. A null marker is unscreened;
+never backfill from a default `is_minor = false`. One-on-one lessons and non-draft coaching
+require screened adults, but a coach can cancel an existing class after losing eligibility.
+The service can insert a player profile and its initial `courtside_rating` in one statement
+once the user has the player role, including when the role is granted in the same transaction.
+Classes may admit screened adults, screened juniors, or both, and enrollment requires the coach
+to remain eligible. Only the service can publish a class with a court, after verifying club and
+court authorization. Classes are limited to eight hours and cannot recur.
+Players can submit verified review drafts after completing a lesson or attending an enrolled class.
+The service checks attendance for invite-only classes, moderates comments and approves publication.
+Coaches cannot read unpublished reviews about them. Players can edit drafts but cannot edit a
+published review until it is unpublished.

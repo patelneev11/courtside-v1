@@ -7,7 +7,7 @@ import { runWorker } from './worker.js';
 
 // Made-up server records; a real store reads these from the database.
 const store = new InMemoryJobStore({
-  subject: async () => ({
+  subject: () => ({
     ageYears: 30,
     consent: { version: 'sandbox', healthData: true, video: true },
     verifiedParentalConsent: false,

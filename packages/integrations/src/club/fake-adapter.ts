@@ -1,12 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { IntegrationError, withRetryAndTimeout } from "../resilience.js";
-import type { ClubAdapter, ClubCapabilities, ClubSlot } from "./types.js";
+import type {
+  ClubAdapter,
+  ClubBooked,
+  ClubCancelled,
+  ClubCapabilities,
+  ClubHeld,
+  ClubSlot,
+  ClubWriteFailure,
+  ClubWriteOutcome,
+} from "./types.js";
+
+type ClubWriteResult = ClubHeld | ClubBooked | ClubCancelled | ClubWriteFailure;
 
 export function createFakeClubAdapter(
-  { clubId, slots, capabilities: configured }: {
+  { clubId, slots, capabilities: configured, ambiguousRequestIds = [], availabilityFault }: {
     clubId: string;
     slots: readonly ClubSlot[];
     capabilities?: Partial<ClubCapabilities>;
+    ambiguousRequestIds?: readonly string[];
+    availabilityFault?: "outage" | "timeout";
   },
 ): ClubAdapter {
   const bookable = configured?.bookable ?? true;
@@ -20,10 +33,14 @@ export function createFakeClubAdapter(
   const holds = new Map<string, string>();
   const bookings = new Map<string, string>();
   const occupiedSlots = new Set<string>();
-  const writes = new Map<string, { fingerprint: string; result: unknown }>();
+  const writes = new Map<string, { fingerprint: string; result: ClubWriteResult }>();
+  const bookingOutcomes = new Map<string, ClubBooked | ClubCancelled>();
+  const lostResponses = new Set(ambiguousRequestIds);
   const options = { provider: "fake" };
 
-  function write<T>(operation: string, requestId: string, ref: string, fn: () => T): Promise<T> {
+  function write<T extends ClubWriteResult>(
+    operation: string, requestId: string, ref: string, fn: () => T,
+  ): Promise<ClubWriteOutcome<T>> {
     return withRetryAndTimeout(() => {
       if (!requestId.trim()) {
         throw new IntegrationError({
@@ -42,11 +59,18 @@ export function createFakeClubAdapter(
             userMessage: "This request ID was already used for another club operation.",
           });
         }
-        return structuredClone(previous.result) as T;
       }
-      const result = fn();
-      writes.set(requestId, { fingerprint, result: structuredClone(result) });
-      return result;
+      const result = previous?.result ?? fn();
+      if (!previous) {
+        writes.set(requestId, { fingerprint, result });
+        if (result.status === "booked" || result.status === "cancelled") {
+          bookingOutcomes.set(result.bookingRef, result);
+        }
+      }
+      if (lostResponses.has(requestId) && result.status !== "unsupported" && result.status !== "unavailable") {
+        return { status: "ambiguous", reconciliationRequired: true };
+      }
+      return structuredClone(result) as T;
     }, options);
   }
 
@@ -55,7 +79,20 @@ export function createFakeClubAdapter(
     provider: "fake",
     capabilities,
     getAvailability({ startAt, endAt }) {
-      return withRetryAndTimeout(() => {
+      return withRetryAndTimeout((signal) => {
+        if (availabilityFault === "outage") {
+          throw new IntegrationError({
+            code: "club_unavailable",
+            provider: "fake",
+            userMessage: "The club booking service is temporarily unavailable.",
+            retryable: true,
+          });
+        }
+        if (availabilityFault === "timeout") {
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
         const start = Date.parse(startAt);
         const end = Date.parse(endAt);
         if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
@@ -108,6 +145,12 @@ export function createFakeClubAdapter(
         occupiedSlots.delete(slotRef);
         return { status: "cancelled", bookingRef };
       });
+    },
+    reconcileOperation(ref) {
+      return withRetryAndTimeout(() => {
+        const result = "requestId" in ref ? writes.get(ref.requestId)?.result : bookingOutcomes.get(ref.bookingRef);
+        return structuredClone(result ?? { status: "not_found" });
+      }, options);
     },
   };
 }

@@ -8,6 +8,21 @@ import type {
   StripeWebhookEvent,
 } from "./types.js";
 
+const supportedWebhookTypes = new Set([
+  "payment_intent.amount_capturable_updated",
+  "payment_intent.succeeded",
+  "payment_intent.payment_failed",
+  "payment_intent.canceled",
+  "charge.refunded",
+  "checkout.session.completed",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "invoice.paid",
+  "invoice.payment_failed",
+  "account.updated",
+]);
+
 function createTestOperations(provider: "stripe" | "stripe_connect", testKey: string) {
   assertTestModeKey(testKey, "sk_test_", provider);
   let sequence = 0;
@@ -71,17 +86,32 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
   const { fail, read, write, id, requirePaymentMethodId, requireAmount } = createTestOperations("stripe", testKey);
   const payments = new Map<string, StripePaymentIntent & { refunded?: boolean }>();
   const subscriptions = new Set<string>();
+  const seenWebhookEvents = new Set<string>();
+
+  function requireCustomerId(customerId: string): void {
+    if (!customerId.trim()) fail("invalid_customer_id", "A Stripe customer ID is required.");
+  }
 
   function getPayment(id: string) {
     return payments.get(id) ?? fail("payment_not_found", "The payment was not found.");
   }
 
   return {
-    createBookingPaymentIntent({ bookingId, currency, amountMinor, paymentMethodId }, key) {
-      return write("booking", key, [bookingId, currency, amountMinor, paymentMethodId], () => {
+    createBookingPaymentIntent({ bookingId, customerId, currency, amountMinor, paymentMethodId }, key) {
+      return write("booking", key, [bookingId, customerId, currency, amountMinor, paymentMethodId], () => {
         requireAmount(amountMinor);
+        requireCustomerId(customerId);
         if (paymentMethodId !== undefined) requirePaymentMethodId(paymentMethodId);
-        const intent: StripePaymentIntent = { id: id("pi"), currency, amountMinor, status: "requires_capture" };
+        if (paymentMethodId === "pm_card_expired") fail("CARD_EXPIRED", "This card has expired. Use another card.");
+        const paymentIntentId = id("pi");
+        const intent: StripePaymentIntent = {
+          id: paymentIntentId,
+          customerId,
+          currency,
+          amountMinor,
+          client_secret: `${paymentIntentId}_secret_fixture`,
+          status: paymentMethodId === undefined ? "requires_payment_method" : "requires_capture",
+        };
         payments.set(intent.id, intent);
         return { ...intent };
       });
@@ -93,6 +123,15 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
         payment.status = "succeeded";
         return { ...payment };
       });
+    },
+    cancelPaymentIntent(paymentIntentId, key) {
+      const cancel = () => {
+        const payment = getPayment(paymentIntentId);
+        if (payment.status === "succeeded") fail("invalid_payment_state", "The payment cannot be canceled.");
+        payment.status = "canceled";
+        return { ...payment };
+      };
+      return key === undefined ? read(cancel) : write("cancel", key, [paymentIntentId], cancel);
     },
     refundPayment(paymentIntentId, key) {
       return write("refund", key, [paymentIntentId], () => {
@@ -108,20 +147,23 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
       return write("split", key, [bookingId, currency, amountMinor], () => {
         requireAmount(amountMinor, 2);
         const firstShare = Math.ceil(amountMinor / 2);
-        return [
-          { currency, amountMinor: firstShare, url: `https://stripe.test/${id("plink")}` },
-          { currency, amountMinor: amountMinor - firstShare, url: `https://stripe.test/${id("plink")}` },
-        ];
+        const link = (amountMinor: number) => {
+          const paymentLinkId = id("plink");
+          return { paymentLinkId, currency, amountMinor, url: `https://stripe.test/${paymentLinkId}` };
+        };
+        return [link(firstShare), link(amountMinor - firstShare)];
       });
     },
     attachSavedPaymentMethod(customerId, paymentMethodId, key) {
       return write("attach", key, [customerId, paymentMethodId], () => {
+        requireCustomerId(customerId);
         requirePaymentMethodId(paymentMethodId);
         return { customerId, paymentMethodId };
       });
     },
     createWebSubscriptionCheckout({ customerId, priceId }, key) {
       return write("web_checkout", key, [customerId, priceId], () => {
+        requireCustomerId(customerId);
         const sessionId = id("cs");
         const subscriptionId = id("sub");
         subscriptions.add(subscriptionId);
@@ -157,13 +199,22 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
           return fail("invalid_webhook_event", "The Stripe event payload could not be read.");
         }
         if (!isTestWebhookEvent(event)) return fail("invalid_webhook_event", "A valid test-mode Stripe event is required.");
-        return event;
+        if (!supportedWebhookTypes.has(event.type)) {
+          return { status: "ignored", eventId: event.id, reason: "unknown_event" };
+        }
+        if (seenWebhookEvents.has(event.id)) {
+          return { status: "ignored", eventId: event.id, reason: "duplicate" };
+        }
+        seenWebhookEvents.add(event.id);
+        return { status: "accepted", event };
       });
     },
   };
 }
 
-export function createStripeConnectExpressTestStub(testKey: string): StripeConnectExpressAdapter {
+export function createStripeConnectExpressTestStub(testKey: string): StripeConnectExpressAdapter & {
+  setTestAccountPayoutsEnabled(accountId: string, enabled: boolean): Promise<void>;
+} {
   const { fail, read, write, id, requireAmount } = createTestOperations("stripe_connect", testKey);
   const accounts = new Map<string, StripeConnectAccountStatus>();
 
@@ -188,9 +239,16 @@ export function createStripeConnectExpressTestStub(testKey: string): StripeConne
     getAccountStatus(accountId) {
       return read(() => ({ ...getAccount(accountId) }));
     },
+    setTestAccountPayoutsEnabled(accountId, enabled) {
+      return read(() => {
+        getAccount(accountId).payoutsEnabled = enabled;
+      });
+    },
     createCoachPayoutTransfer({ accountId, currency, amountMinor }, key) {
       return write("transfer", key, [accountId, currency, amountMinor], () => {
-        getAccount(accountId);
+        if (!getAccount(accountId).payoutsEnabled) {
+          fail("payouts_disabled", "The coach account is not enabled for payouts.");
+        }
         requireAmount(amountMinor);
         return { id: id("tr"), accountId, currency, amountMinor };
       });

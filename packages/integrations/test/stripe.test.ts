@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createStripeConnectExpressTestStub, createStripeTestStub } from "../src/index.js";
 
 const testKey = "sk_test_fixture";
-const booking = { bookingId: "booking_1", amountMinor: 1501, currency: "usd" };
+const booking = { bookingId: "booking_1", customerId: "cus_fixture", amountMinor: 1501, currency: "usd" };
+const authorizedBooking = { ...booking, paymentMethodId: "pm_fixture" };
 
 describe("Stripe test stubs", () => {
   it("requires test keys on both factories", () => {
@@ -13,18 +14,53 @@ describe("Stripe test stubs", () => {
 
   it("authorizes, captures and refunds an in-person booking with idempotent results", async () => {
     const stripe = createStripeTestStub(testKey);
-    const intent = await stripe.createBookingPaymentIntent(booking, "authorize");
+    const intent = await stripe.createBookingPaymentIntent(authorizedBooking, "authorize");
     expect(intent).toMatchObject({ status: "requires_capture", amountMinor: 1501 });
     await expect(stripe.capturePaymentIntent(intent.id, "capture")).resolves.toMatchObject({
       status: "succeeded",
     });
-    await expect(stripe.createBookingPaymentIntent(booking, "authorize")).resolves.toEqual(intent);
-    await expect(stripe.createBookingPaymentIntent({ ...booking, amountMinor: 2000 }, "authorize"))
+    await expect(stripe.createBookingPaymentIntent(authorizedBooking, "authorize")).resolves.toEqual(intent);
+    await expect(stripe.createBookingPaymentIntent({ ...authorizedBooking, amountMinor: 2000 }, "authorize"))
       .rejects.toMatchObject({ code: "idempotency_conflict" });
     const refund = await stripe.refundPayment(intent.id, "refund");
     expect(refund).toMatchObject({ paymentIntentId: intent.id, status: "succeeded" });
     await expect(stripe.refundPayment(intent.id, "refund")).resolves.toEqual(refund);
     await expect(stripe.refundPayment(intent.id, "duplicate")).rejects.toMatchObject({ code: "invalid_payment_state" });
+    await expect(stripe.cancelPaymentIntent(intent.id)).rejects.toMatchObject({ code: "invalid_payment_state" });
+  });
+
+  it("links a payment-method-less intent to the customer without authorizing it", async () => {
+    const stripe = createStripeTestStub(testKey);
+    const intent = await stripe.createBookingPaymentIntent(booking, "prepare");
+    expect(intent).toMatchObject({
+      customerId: booking.customerId, client_secret: `${intent.id}_secret_fixture`, status: "requires_payment_method",
+    });
+    await expect(stripe.capturePaymentIntent(intent.id, "capture")).rejects.toMatchObject({ code: "invalid_payment_state" });
+    await expect(stripe.cancelPaymentIntent(intent.id)).resolves.toMatchObject({ status: "canceled" });
+  });
+
+  it("voids an uncaptured card hold idempotently and prevents capture after voiding", async () => {
+    const stripe = createStripeTestStub(testKey);
+    const intent = await stripe.createBookingPaymentIntent(authorizedBooking, "authorize");
+    const cancelled = await stripe.cancelPaymentIntent(intent.id, "void");
+    expect(cancelled).toMatchObject({ id: intent.id, status: "canceled" });
+    await expect(stripe.cancelPaymentIntent(intent.id, "void")).resolves.toEqual(cancelled);
+    await expect(stripe.capturePaymentIntent(intent.id, "capture")).rejects.toMatchObject({ code: "invalid_payment_state" });
+    await expect(stripe.cancelPaymentIntent("missing")).rejects.toMatchObject({ code: "payment_not_found" });
+  });
+
+  it("rejects empty customer IDs and expired-card fixtures without retrying", async () => {
+    const stripe = createStripeTestStub(testKey);
+    for (const customerId of ["", " "]) {
+      await expect(stripe.createBookingPaymentIntent({ ...booking, customerId }, "invalid"))
+        .rejects.toMatchObject({ code: "invalid_customer_id", retryable: false });
+      await expect(stripe.attachSavedPaymentMethod(customerId, "pm_fixture", "attach"))
+        .rejects.toMatchObject({ code: "invalid_customer_id", retryable: false });
+      await expect(stripe.createWebSubscriptionCheckout({ customerId, priceId: "price_fixture" }, "web"))
+        .rejects.toMatchObject({ code: "invalid_customer_id", retryable: false });
+    }
+    await expect(stripe.createBookingPaymentIntent({ ...booking, paymentMethodId: "pm_card_expired" }, "expired"))
+      .rejects.toMatchObject({ code: "CARD_EXPIRED", retryable: false });
   });
 
   it("splits the full amount across two distinct test links", async () => {
@@ -32,6 +68,9 @@ describe("Stripe test stubs", () => {
     const shares = await stripe.createDoublesSplitPaymentLinks(booking, "split");
     expect(shares.map(({ amountMinor }) => amountMinor)).toEqual([751, 750]);
     expect(shares[0].url).not.toEqual(shares[1].url);
+    expect(shares[0].paymentLinkId).not.toEqual(shares[1].paymentLinkId);
+    for (const share of shares) expect(share.url).toBe(`https://stripe.test/${share.paymentLinkId}`);
+    await expect(stripe.createDoublesSplitPaymentLinks(booking, "split")).resolves.toEqual(shares);
     await expect(stripe.createDoublesSplitPaymentLinks({ ...booking, amountMinor: 1 }, "invalid"))
       .rejects.toMatchObject({ code: "invalid_amount" });
   });
@@ -59,6 +98,10 @@ describe("Stripe test stubs", () => {
       url: expect.stringContaining("https://connect.stripe.test/"),
     });
     const amount = { accountId: account.id, currency: "usd", amountMinor: 1500 };
+    await expect(connect.createCoachPayoutTransfer(amount, "payout"))
+      .rejects.toMatchObject({ code: "payouts_disabled", retryable: false });
+    await connect.setTestAccountPayoutsEnabled(account.id, true);
+    await expect(connect.getAccountStatus(account.id)).resolves.toMatchObject({ payoutsEnabled: true });
     const transfer = await connect.createCoachPayoutTransfer(amount, "payout");
     expect(transfer).toMatchObject(amount);
     await expect(connect.createCoachPayoutTransfer(amount, "payout")).resolves.toEqual(transfer);
@@ -77,7 +120,13 @@ describe("Stripe test stubs", () => {
     }
 
     await expect(stripe.verifyAndParseWebhookEvent(Buffer.from(raw), `${sign(raw)},v1=${"0".repeat(64)}`, secret))
-      .resolves.toEqual(event);
+      .resolves.toEqual({ status: "accepted", event });
+    await expect(stripe.verifyAndParseWebhookEvent(raw, sign(raw), secret))
+      .resolves.toEqual({ status: "ignored", eventId: event.id, reason: "duplicate" });
+    const unknown = { ...event, id: "evt_unknown", type: "unsupported.event" };
+    const unknownRaw = JSON.stringify(unknown);
+    await expect(stripe.verifyAndParseWebhookEvent(unknownRaw, sign(unknownRaw), secret))
+      .resolves.toEqual({ status: "ignored", eventId: unknown.id, reason: "unknown_event" });
     await expect(stripe.verifyAndParseWebhookEvent(raw + " ", sign(raw), secret))
       .rejects.toMatchObject({ code: "invalid_webhook_signature" });
     await expect(stripe.verifyAndParseWebhookEvent(raw, sign(raw, now - 301), secret))

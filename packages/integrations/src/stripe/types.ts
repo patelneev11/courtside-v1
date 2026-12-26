@@ -5,7 +5,20 @@ export interface StripeMoney {
 
 export interface StripePaymentIntent extends StripeMoney {
   id: string;
-  status: "requires_capture" | "succeeded";
+  customerId: string;
+  client_secret: string;
+  status:
+    | "requires_payment_method"
+    | "requires_confirmation"
+    | "requires_action"
+    | "requires_capture"
+    | "succeeded"
+    | "canceled";
+}
+
+export interface StripeSplitPaymentLink extends StripeMoney {
+  paymentLinkId: string;
+  url: string;
 }
 
 export interface StripeWebhookEvent {
@@ -14,6 +27,10 @@ export interface StripeWebhookEvent {
   livemode: false;
   data: { object: Record<string, unknown> };
 }
+
+export type StripeWebhookOutcome =
+  | { status: "accepted"; event: StripeWebhookEvent }
+  | { status: "ignored"; eventId: string; reason: "duplicate" | "unknown_event" };
 
 export type StripeSubscriptionStatus =
   | "incomplete"
@@ -27,10 +44,11 @@ export type StripeSubscriptionStatus =
 
 export interface StripeAdapter {
   createBookingPaymentIntent(
-    input: StripeMoney & { bookingId: string; paymentMethodId?: string },
+    input: StripeMoney & { bookingId: string; customerId: string; paymentMethodId?: string },
     idempotencyKey: string,
   ): Promise<StripePaymentIntent>;
   capturePaymentIntent(paymentIntentId: string, idempotencyKey: string): Promise<StripePaymentIntent>;
+  cancelPaymentIntent(paymentIntentId: string, idempotencyKey?: string): Promise<StripePaymentIntent>;
   refundPayment(paymentIntentId: string, idempotencyKey: string): Promise<{
     id: string;
     paymentIntentId: string;
@@ -39,7 +57,7 @@ export interface StripeAdapter {
   createDoublesSplitPaymentLinks(
     input: StripeMoney & { bookingId: string },
     idempotencyKey: string,
-  ): Promise<readonly [StripeMoney & { url: string }, StripeMoney & { url: string }]>;
+  ): Promise<readonly [StripeSplitPaymentLink, StripeSplitPaymentLink]>;
   attachSavedPaymentMethod(
     customerId: string,
     paymentMethodId: string,
@@ -54,7 +72,7 @@ export interface StripeAdapter {
     rawBody: string | Uint8Array,
     signatureHeader: string,
     webhookSecret: string,
-  ): Promise<StripeWebhookEvent>;
+  ): Promise<StripeWebhookOutcome>;
 }
 
 export interface StripeConnectAccountStatus {

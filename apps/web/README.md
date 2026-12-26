@@ -32,3 +32,7 @@ Set `NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY` to the sandbox publishable key at 
 Errors are `{ error: { code, message, details, requestId } }`; the app branches on `code` only.
 
 The server renders light mode; dark mode applies on hydration because `@courtside/ui` sets colors in JavaScript.
+
+## Phase 5 AI Coach
+
+PR #24 does not expose a clip-policy endpoint, quota balance, or personalized drill generation. To enable uploads in sandbox, set `NEXT_PUBLIC_AI_COACH_MAX_CLIP_BYTES`, `NEXT_PUBLIC_AI_COACH_MAX_CLIP_DURATION_MS`, `NEXT_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES` (comma-separated MIME types), and `NEXT_PUBLIC_AI_COACH_CONSENT_VERSION` at build time to match the connected API's configuration. Without a complete policy the upload controls stay disabled; existing jobs can still be opened. No product limits or consent version are assumed by the web app.

@@ -372,6 +372,28 @@ it("allows replaying a class-code attempt after a 5xx response and remount", asy
   expect(keys).toEqual([JSON.parse(stored)[0].key, JSON.parse(stored)[0].key]);
 });
 
+it.each(["cancelled", "unavailable"])("checks live status before showing a replayed class confirmation (%s)", async (outcome) => {
+  const original = { ...booking, item: { kind: "class", classId: "class" } };
+  const join = vi.fn().mockImplementationOnce(() => { throw new TypeError("Response lost"); }).mockReturnValue(original);
+  const read = vi.fn(() => outcome === "cancelled" ? { ...original, status: "cancelled" } : fail("UNKNOWN", 503));
+  backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": join, "/bookings/booking": read });
+  render(<Classes />);
+  await userEvent.type(screen.getByLabelText("Class code"), "PrivateCode");
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  await screen.findByText(/Retry this attempt/);
+  const saved = sessionStorage.getItem("courtside:attempts:");
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  if (outcome === "cancelled") {
+    await screen.findByRole("heading", { name: "Cancelled" });
+    expect(sessionStorage.getItem("courtside:attempts:")).toBe("[]");
+  } else {
+    await screen.findByText(/We couldn’t verify this class booking/);
+    expect(sessionStorage.getItem("courtside:attempts:")).toBe(saved);
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("heading", { name: "Confirmed" })).toBeNull();
+});
+
 it.each(["list", "detail"])("reconciles a lost reservation response from My bookings %s", async (source) => {
   const create = vi.fn(() => { throw new TypeError("Response lost"); });
   const matching: Booking = { ...booking, item: { slotRef: slot.slotRef, clubId: club.id, kind: "court" } };

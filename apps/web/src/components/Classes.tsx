@@ -53,6 +53,14 @@ export function Classes() {
         else setError(bookingRefusal(failure, true) ?? "We couldn’t find a class right now. Try again.");
         return;
       }
+      if (existing) {
+        try {
+          result = await api.booking(result.id);
+        } catch {
+          setError("We couldn’t verify this class booking. Retry the attempt or check My bookings.");
+          return;
+        }
+      }
       if (key) finishAttempt(accountId, key, result);
       setBooking(result);
       own.retry();

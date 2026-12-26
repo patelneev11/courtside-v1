@@ -1,0 +1,246 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AppShell } from "@/components/AppShell";
+import { Book } from "@/components/Book";
+import { Bookings } from "@/components/Bookings";
+import { Classes } from "@/components/Classes";
+import { CoachDashboard } from "@/components/CoachDashboard";
+import { CoachDirectory } from "@/components/Coaches";
+import { Courts } from "@/components/Courts";
+import { CoachCard, PlayerCard } from "@/components/ProfileCards";
+import { TennisBag } from "@/components/TennisBag";
+import type { Account, Booking, Club, CoachProfile, CourtSlot, PlayerProfile } from "@/lib/api";
+
+const route = vi.hoisted(() => ({ path: "/book", router: { replace: vi.fn() } }));
+vi.mock("next/navigation", () => ({ usePathname: () => route.path, useRouter: () => route.router }));
+
+const startsAt = "2099-07-16T14:00:00Z";
+const endsAt = "2099-07-16T15:00:00Z";
+const timestamps = { createdAt: startsAt, updatedAt: startsAt };
+const account: Account = {
+  id: "account", email: "coach@example.test", name: "Ace", roles: ["player", "coach"],
+  emailVerified: null, isMinor: false, image: null, ...timestamps,
+};
+const player: PlayerProfile = {
+  userId: account.id, displayName: "Ace", selfReportedUtr: 3.4, selfReportedNtrp: null, backhandStyle: null,
+  dominantHand: "right", preferredSurface: "hard", homeCity: "Austin", homeState: "TX", homeZip: null,
+  homeRadiusMiles: 15, courtsideRating: 1500, ratingConfidence: "provisional", subscriptionTier: "qualis", ...timestamps,
+};
+const coach: CoachProfile = {
+  userId: account.id, displayName: "Ace Coach", bio: "Coach bio", playingBackground: "College tennis",
+  certifications: ["PTR"], hourlyRateCents: 6000, homeCity: "Austin", homeState: "TX", isPublic: true,
+  stripeConnectAccountId: null, subscriptionTier: "starter_coach", ...timestamps,
+};
+const club: Club = {
+  id: "club", name: "Metro Tennis", city: "Austin", state: "TX", timezone: "UTC", bookingMode: "integrated",
+  capabilities: { supportsHold: true, supportsCancel: true, supportsWebhooks: false }, externalBookingUrl: null,
+};
+const slot: CourtSlot = { slotRef: "slot", courtName: "Court 3", startsAt, endsAt, timezone: "UTC", priceCents: 2400, currency: "USD" };
+const booking: Booking = {
+  id: "booking", item: { kind: "court", clubId: club.id, slotRef: slot.slotRef },
+  status: "confirmed", startsAt, endsAt, timezone: "UTC",
+  pricing: { currency: "USD", subtotalCents: 2400, feeCents: 350, totalCents: 2750 },
+  paymentState: "succeeded", failureReason: null, retryable: false, paymentAction: null, ...timestamps,
+};
+
+const page = <T,>(...items: T[]) => ({ items, nextCursor: null });
+const fail = (code: string, status: number) => Response.json({ error: { code } }, { status });
+type Routes = Record<string, (init?: RequestInit) => unknown>;
+function backend(routes: Routes) {
+  const mock = vi.fn(async (input: string, init?: RequestInit) => {
+    const path = input.replace("/api/v1", "").split("?")[0];
+    const method = init?.method ?? "GET";
+    const route = routes[`${method} ${path}`] ?? routes[path];
+    const payload = route ? route(init) : path === "/auth/csrf" ? { csrfToken: "csrf" } : fail("NOT_MOCKED", 500);
+    return payload instanceof Response ? payload : Response.json(payload);
+  });
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+beforeEach(() => {
+  route.path = "/book";
+  Object.assign(HTMLDialogElement.prototype, {
+    close(this: HTMLDialogElement) { this.removeAttribute("open"); },
+    showModal(this: HTMLDialogElement) { this.setAttribute("open", ""); },
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  route.router.replace.mockClear();
+  localStorage.clear();
+});
+
+it("waits for session, exposes one active navigation item and moves between Book tabs with arrow keys", async () => {
+  route.path = "/book";
+  backend({ "/me": () => account, "/profiles/player/me": () => player, "/clubs": () => page(), "/coaches": () => page() });
+  render(<AppShell><Book /></AppShell>);
+  expect(screen.getByText("Checking your session…")).toBeTruthy();
+  expect(screen.queryByRole("navigation")).toBeNull();
+  const nav = await screen.findByRole("navigation", { name: "Main navigation" });
+  expect(within(nav).getAllByRole("link")).toHaveLength(6);
+  expect(within(nav).getByRole("link", { name: "Book", current: "page" })).toBeTruthy();
+  expect(screen.getByRole("main")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Skip to content" }).getAttribute("href")).toBe("#app-content");
+  const tab = screen.getByRole("tab", { name: "Courts" });
+  tab.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Coaches", selected: true }));
+  expect(await screen.findByText("No coaches nearby yet. Try another city.")).toBeTruthy();
+});
+
+it("redirects an expired session without mounting protected content", async () => {
+  backend({ "/me": () => fail("UNAUTHENTICATED", 401) });
+  render(<AppShell><p>Protected text</p></AppShell>);
+  await waitFor(() => expect(route.router.replace).toHaveBeenCalledWith("/sign-in"));
+  expect(screen.queryByText("Protected text")).toBeNull();
+});
+
+it("finds an integrated court and uses the server total; link-only clubs open outside Courtside", async () => {
+  const fetch = backend({
+    "/clubs": () => page(club, { ...club, id: "external", name: "Parkside", bookingMode: "external_link", externalBookingUrl: "https://club.example/" }),
+    "/clubs/club/availability": () => page(slot),
+    "POST /bookings": () => ({ ...booking, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "intent_secret_test" } }),
+    "/me/entitlements": () => ({ playerMembership: { tier: "qualis" }, coachMembership: null, grantedEntitlements: [] }),
+    "/bookings/booking": () => booking,
+  });
+  render(<Courts city="Austin" />);
+  const link = await screen.findByRole("link", { name: "Book on Parkside site" });
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(screen.getByText("Books on club site")).toBeTruthy();
+  expect(fetch.mock.calls.some(([url]) => url.includes("/clubs/external/availability"))).toBe(false);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis, \$24\.00/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  expect(await screen.findByRole("heading", { name: "Review and pay" })).toBeTruthy();
+  expect(screen.getByText("$27.50")).toBeTruthy();
+  expect(await screen.findByText("Booking fees (Qualis)")).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check status" }));
+  expect(await screen.findByRole("heading", { name: "Confirmed" })).toBeTruthy();
+});
+
+it("uses the accessible Grand Slam lock when the server denies access, with no payment", async () => {
+  const fetch = backend({
+    "/clubs": () => page(club), "/clubs/club/availability": () => page(slot),
+    "POST /bookings": () => fail("ENTITLEMENT_REQUIRED", 403),
+  });
+  render(<Courts city="Austin" />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  expect(await screen.findByRole("group", { name: /locked, Grand Slam priority/ })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /See plans/ }).getAttribute("href")).toBe("/profile?view=plans");
+  expect(screen.queryByRole("button", { name: /pay/i })).toBeNull();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it("keeps the other clubs visible if one club's live inventory fails", async () => {
+  backend({
+    "/clubs": () => page(club, { ...club, id: "next", name: "Independent Tennis" }),
+    "/clubs/club/availability": () => fail("BOOKING_PROVIDER_UNAVAILABLE", 503), "/clubs/next/availability": () => page(),
+  });
+  render(<Courts city="Austin" />);
+  expect(await screen.findByText("Live times unavailable for Metro Tennis.")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Independent Tennis" })).toBeTruthy();
+  expect(await screen.findByText("No times available for these filters.")).toBeTruthy();
+});
+
+it("filters published coach cards by hourly rate", async () => {
+  backend({ "/coaches": () => page(coach) });
+  render(<CoachDirectory standalone />);
+  expect(await screen.findByRole("link", { name: /Ace Coach, Austin, TX, from \$60/ })).toBeTruthy();
+  await userEvent.selectOptions(screen.getByLabelText("Price range"), "75+");
+  expect(screen.queryByText("Ace Coach")).toBeNull();
+  expect(screen.getByText("No coaches nearby yet. Try another city.")).toBeTruthy();
+});
+
+it("normalizes class codes and keeps the same attempt key when a request is retried", async () => {
+  const fetch = backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": () => fail("CLASS_CODE_NOT_FOUND", 404) });
+  render(<Classes />);
+  expect(await screen.findByText("You haven’t joined a class. Enter the code from your coach.")).toBeTruthy();
+  await userEvent.type(screen.getByLabelText("Class code"), " ace  ");
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  expect(await screen.findByText("That code didn’t match a class. Check it and try again.")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  const calls = fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"));
+  expect(calls).toHaveLength(2);
+  expect(calls[0][1]?.body).toBe(JSON.stringify({ code: "ACE" }));
+  expect(calls[1][1]?.headers).toEqual(calls[0][1]?.headers);
+});
+
+it("opens a named cancellation dialog and uses the server's cancellation-pending status", async () => {
+  backend({
+    "/bookings": () => page(booking), "/bookings/booking": () => booking,
+    "POST /bookings/booking/cancel": () => ({ ...booking, status: "cancellation_pending" }),
+  });
+  render(<Bookings />);
+  await userEvent.click(await screen.findByRole("button", { name: "View booking" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
+  const dialog = screen.getByRole("dialog", { name: "Cancel this booking?" });
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep booking" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel booking" }));
+  expect(await screen.findByRole("heading", { name: "Cancellation pending" })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("does not claim cancellation succeeded after a policy refusal", async () => {
+  backend({ "/bookings/booking": () => booking, "POST /bookings/booking/cancel": () => fail("CANCELLATION_NOT_ALLOWED", 409) });
+  render(<Bookings initialId="booking" />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
+  expect(await screen.findByText("The booking provider doesn’t allow this cancellation.")).toBeTruthy();
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep booking" }));
+  expect(screen.getByRole("heading", { name: "Confirmed" })).toBeTruthy();
+});
+
+it("keeps server-owned ratings read-only and confirms discarding dirty edits", async () => {
+  backend({ "/profiles/player/me": () => player });
+  render(<PlayerCard />);
+  expect(await screen.findByText("Provisional")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Edit player card" }));
+  expect(screen.queryByLabelText("Courtside rating")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Changed" } });
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await userEvent.click(within(screen.getByRole("dialog", { name: "Discard changes?" })).getByRole("button", { name: "Discard changes" }));
+  expect(screen.getByText("Ace")).toBeTruthy();
+  expect(screen.queryByText("Changed")).toBeNull();
+});
+
+it("sets up a missing coach profile, submits contract fields, and shows the saved result", async () => {
+  const fetch = backend({
+    "/profiles/coach/me": () => fail("PROFILE_NOT_FOUND", 404),
+    "PUT /profiles/coach/me": () => coach,
+  });
+  render(<CoachCard isMinor={false} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Set up coach profile" }));
+  await userEvent.type(screen.getByLabelText("Display name"), "Ace Coach");
+  await userEvent.type(screen.getByLabelText("Hourly rate (USD)"), "60");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Coach profile saved.")).toBeTruthy();
+  const write = fetch.mock.calls.find(([, init]) => init?.method === "PUT");
+  expect(JSON.parse(write?.[1]?.body as string)).toMatchObject({ displayName: "Ace Coach", hourlyRateCents: 6000, isPublic: false });
+});
+
+it("stores rackets on the current device and allows removal", async () => {
+  render(<TennisBag userId={account.id} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Add racket" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Racket" }), "Blade");
+  await userEvent.click(screen.getByRole("button", { name: "Save racket" }));
+  expect(screen.getByRole("heading", { name: "Blade" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Remove Blade" }));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove racket" }));
+  expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
+});
+
+it("shows the dashboard's published availability and does not invent payout status", async () => {
+  backend({
+    "/me": () => account, "/profiles/coach/me": () => coach,
+    "/coaches/account/availability": () => ({ ...page({ ...slot, durationMinutes: 60, bookable: true }), timezone: "UTC" }),
+  });
+  render(<AppShell><CoachDashboard /></AppShell>);
+  expect(await screen.findByText("60 min · $24.00")).toBeTruthy();
+  expect(screen.getByText("Not started")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Start sandbox onboarding" }) as HTMLButtonElement).disabled).toBe(true);
+});

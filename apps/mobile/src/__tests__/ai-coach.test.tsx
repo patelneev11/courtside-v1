@@ -18,7 +18,7 @@ vi.mock("expo", () => ({
   }) => <button onClick={onPlaybackError}>{playing ? "Playing" : "Paused"} at {seek.positionMs} ms</button>,
 }));
 
-type Reply = Response | (() => Response);
+type Reply = Response | (() => Response | Promise<Response>);
 let routes: Record<string, Reply[]>;
 const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
   const route = `${init?.method ?? "GET"} ${String(input).replace(/^.*\/api\/v1/, "")}`;
@@ -70,6 +70,8 @@ const feedback = {
 };
 const accepted = () => Response.json({ jobId: "job-1" }, { status: 202 });
 const empty = () => new Response(null, { status: 204 });
+const noticeUrl = "https://notices.example/ai-coach.json";
+const initialNotice = { version: "v1", text: "First approved consent notice." };
 
 const calls = (method: string, path: string) => fetchMock.mock.calls.filter(([url, init]) =>
   String(url).endsWith(`/api/v1${path}`) && (init?.method ?? "GET") === method);
@@ -103,12 +105,13 @@ beforeEach(() => {
   vi.stubEnv("EXPO_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES", "video/mp4,video/quicktime");
   vi.stubEnv("EXPO_PUBLIC_AI_COACH_MAX_CLIP_BYTES", "5000000");
   vi.stubEnv("EXPO_PUBLIC_AI_COACH_MAX_CLIP_DURATION_MS", "15000");
-  vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_VERSION", "v1");
+  vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", noticeUrl);
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("XMLHttpRequest", FakeUpload);
   vi.mocked(pickClip).mockResolvedValue({ name: "serve.mp4", size: 2_000_000, type: "video/mp4", body: "bytes" });
   FakeUpload.sent = [];
   routes = {
+    [`GET ${noticeUrl}`]: [Response.json(initialNotice)],
     "PUT /ai-coach/consent": [empty],
     "DELETE /ai-coach/consent": [empty],
     "POST /ai-coach/clips/uploads": [grant()],
@@ -128,6 +131,33 @@ afterEach(() => {
 });
 
 describe("AI Coach consent and upload", () => {
+  it("waits for the approved notice and uses its displayed version on the first grant", async () => {
+    let resolveNotice!: (response: Response) => void;
+    routes[`GET ${noticeUrl}`] = [() => new Promise((resolve) => { resolveNotice = resolve; })];
+    view();
+    await screen.findByText("Loading consent notice…");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Give consent" })).toBeNull();
+    expect(calls("PUT", "/ai-coach/consent")).toHaveLength(0);
+    resolveNotice(Response.json({ version: "approved-v4", text: "Approved notice from the server." }));
+    await screen.findByText("Approved notice from the server.");
+    expect(screen.getByText("Notice version approved-v4")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(noticeUrl, expect.objectContaining({ credentials: "omit", cache: "no-store" }));
+    await consent();
+    expect(JSON.parse(String(calls("PUT", "/ai-coach/consent")[0][1]?.body)).policyVersion).toBe("approved-v4");
+  });
+
+  it("blocks first grant on an incomplete notice and loads a complete notice on retry", async () => {
+    routes[`GET ${noticeUrl}`] = [Response.json({ version: "v1" }), Response.json(initialNotice)];
+    view();
+    await screen.findByText(/The approved consent notice isn't available yet/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Give consent" })).toBeNull();
+    click("Reload consent notice");
+    await screen.findByText(initialNotice.text);
+    await consent();
+  });
+
   it("needs both unchecked consent choices before a clip can be chosen", async () => {
     view();
     await screen.findByRole("heading", { name: "Analyze a clip" });
@@ -141,9 +171,7 @@ describe("AI Coach consent and upload", () => {
   });
 
   it("asks again with cleared choices when the notice version is stale", async () => {
-    const noticeUrl = "https://notices.example/ai-coach.json";
-    vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", noticeUrl);
-    routes[`GET ${noticeUrl}`] = [Response.json({ version: "v2", text: "Current approved consent notice." })];
+    routes[`GET ${noticeUrl}`] = [Response.json(initialNotice), Response.json({ version: "v2", text: "Current approved consent notice." })];
     routes["PUT /ai-coach/consent"] = [apiError("CONSENT_VERSION_MISMATCH", 409), empty];
     view();
     const video = await screen.findByRole("checkbox", { name: "I consent to video processing" });
@@ -151,7 +179,6 @@ describe("AI Coach consent and upload", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "I consent to health data processing" }));
     click("Give consent");
     await screen.findByText("The consent notice changed. Read it again and choose.", { exact: false });
-    expect(video.getAttribute("aria-checked")).toBe("false");
     await screen.findByText("Current approved consent notice.");
     expect(screen.getByRole("checkbox", { name: "I consent to video processing" }).getAttribute("aria-checked")).toBe("false");
     expect(button("Give consent").getAttribute("aria-disabled")).toBe("true");
@@ -160,15 +187,14 @@ describe("AI Coach consent and upload", () => {
   });
 
   it("does not resubmit the stale version when the current notice is unavailable", async () => {
-    vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", "");
     routes["PUT /ai-coach/consent"] = [apiError("CONSENT_VERSION_MISMATCH", 409)];
     view();
     fireEvent.click(await screen.findByRole("checkbox", { name: "I consent to video processing" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "I consent to health data processing" }));
     click("Give consent");
-    await screen.findByText(/The updated notice isn't available yet/);
+    await screen.findByText(/The approved consent notice isn't available yet/);
     click("Reload consent notice");
-    await screen.findByText(/The updated notice isn't available yet/);
+    await screen.findByText(/The approved consent notice isn't available yet/);
     expect(screen.queryByRole("button", { name: "Give consent" })).toBeNull();
     expect(calls("PUT", "/ai-coach/consent")).toHaveLength(1);
   });
@@ -359,7 +385,7 @@ describe("AI Coach consent and upload", () => {
   });
 
   it("keeps deletion available when limits are not configured", async () => {
-    vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_VERSION", "");
+    vi.stubEnv("EXPO_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES", "");
     sessionStorage.setItem("courtside.clip.user-1", JSON.stringify({ uploadId: "upload-1" }));
     view();
     await screen.findByText(/Upload limits haven't been configured/);
@@ -485,13 +511,23 @@ describe("AI Coach job status", () => {
 
   });
 
-  it.each(["Cancel", "Close confirmation"])("restores privacy focus on %s", async (label) => {
+  it.each(["Cancel", "Close confirmation"])("restores opener focus on %s", async (label) => {
+    view();
+    await screen.findByText("Analysis ready");
+    const opener = button("Delete clip");
+    fireEvent.click(opener);
+    click(label);
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    expect(calls("DELETE", "/ai-coach/clips/upload-1")).toHaveLength(0);
+  });
+
+  it("restores Privacy focus after deletion removes the opener", async () => {
     view();
     await screen.findByText("Analysis ready");
     click("Delete clip");
-    click(label);
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete clip" }).at(-1)!);
+    await screen.findByText("Clip deleted.");
     await waitFor(() => expect(document.activeElement?.textContent).toBe("Privacy"));
-    expect(calls("DELETE", "/ai-coach/clips/upload-1")).toHaveLength(0);
   });
 
   it("does not claim a clip was deleted when deletion is unavailable", async () => {

@@ -45,6 +45,6 @@ Expo Go doesn't include this module.
 
 Set `EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL` to the HTTPS address of the
 approved public AI Coach consent notice JSON (`version` and `text` strings).
-If the API rejects the bundled policy version, the app fetches this notice
-without credentials and requires fresh affirmative choices before retrying.
-If no newer notice is available, consent stays blocked.
+The app fetches both fields together without credentials before offering consent.
+If the API rejects the version, the app reloads the notice and requires fresh
+affirmative choices. Consent stays blocked if the approved notice can't be loaded.

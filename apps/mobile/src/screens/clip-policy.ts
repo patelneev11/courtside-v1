@@ -1,7 +1,7 @@
-export type ClipPolicy = { contentTypes: string[]; maxBytes: number; maxDurationMs: number; consentVersion: string };
+export type ClipPolicy = { contentTypes: string[]; maxBytes: number; maxDurationMs: number };
 export type ConsentNotice = { version: string; text: string };
 
-export async function refreshConsentNotice(staleVersion: string): Promise<ConsentNotice | undefined> {
+export async function fetchConsentNotice(staleVersion?: string): Promise<ConsentNotice | undefined> {
   const url = process.env.EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL?.trim();
   if (!url?.startsWith("https://")) return;
   const controller = new AbortController();
@@ -25,9 +25,8 @@ export function clipPolicy(): ClipPolicy | null {
   const contentTypes = String(process.env.EXPO_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES ?? "").split(",").map((type: string) => type.trim()).filter(Boolean);
   const maxBytes = Number(process.env.EXPO_PUBLIC_AI_COACH_MAX_CLIP_BYTES);
   const maxDurationMs = Number(process.env.EXPO_PUBLIC_AI_COACH_MAX_CLIP_DURATION_MS);
-  const consentVersion = process.env.EXPO_PUBLIC_AI_COACH_CONSENT_VERSION?.trim();
-  if (!contentTypes.length || !(maxBytes > 0) || !(maxDurationMs > 0) || !consentVersion || consentVersion.length > 64) return null;
-  return { contentTypes, maxBytes, maxDurationMs, consentVersion };
+  if (!contentTypes.length || !(maxBytes > 0) || !(maxDurationMs > 0)) return null;
+  return { contentTypes, maxBytes, maxDurationMs };
 }
 
 const amount = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value);

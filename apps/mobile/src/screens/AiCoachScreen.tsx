@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Platform, View, type View as ViewType } from "react-native";
 import { Alert, Badge, Button, Card, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
@@ -9,11 +9,11 @@ import {
 import { bookingKey } from "./booking-attempt";
 import { ClipFeedbackView } from "./ClipFeedbackView";
 import { pickClip, type PickedClip } from "./clip-picker";
-import { clipLimits, clipPolicy, clipSize, refreshConsentNotice, type ConsentNotice } from "./clip-policy";
+import { clipLimits, clipPolicy, clipSize, fetchConsentNotice, type ConsentNotice } from "./clip-policy";
 import { readClipRecord, writeClipRecord, type ClipRecord, type OwnedClip } from "./clip-store";
 import { putClip } from "./clip-transfer";
 import {
-  Checkbox, clipRestriction, clockTime, Confirm, errorCode, Failure, Progress, retryTime, Status, supportText, useCooldown, useForeground,
+  Checkbox, clipRestriction, clockTime, Confirm, ConfirmTrigger, errorCode, Failure, Progress, retryTime, Status, supportText, useCooldown, useForeground,
 } from "./controls";
 import { RouteHeading } from "./RouteHeading";
 
@@ -67,11 +67,10 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   token: string; userId: string; isMinor: boolean; active?: boolean; onSeePlans: () => void;
 }) {
   const [policy] = useState(clipPolicy);
-  const [consentNotice, setConsentNotice] = useState<ConsentNotice>(() => ({
-    version: policy?.consentVersion ?? "",
-    text: "Courtside processes your video and health data only to analyze your clip. You can withdraw consent to stop new uploads, analysis, retries, playback and results, including work in progress. Withdrawal doesn't delete your media. You can delete clips separately.",
-  }));
-  const [staleConsent, setStaleConsent] = useState(false);
+  const [consentNotice, setConsentNotice] = useState<ConsentNotice>();
+  const [staleVersion, setStaleVersion] = useState<string>();
+  const [noticeUnavailable, setNoticeUnavailable] = useState(false);
+  const [noticeRevision, setNoticeRevision] = useState(0);
   const [record, setRecord] = useState<ClipRecord>();
   const [checks, setChecks] = useState({ video: false, health: false });
   const [consented, setConsented] = useState(false);
@@ -97,6 +96,8 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const transfer = useRef<{ cancel: () => void }>(undefined);
   const runs = useRef(0);
   const privacyHeading = useRef<ViewType>(null);
+  const actionOpener = useRef<RefObject<ViewType | null>>(null);
+  const returnFocus = useRef({ get current() { return actionOpener.current?.current ?? privacyHeading.current; } });
   const consentKey = useRef<string>(undefined);
   const actionKeys = useRef<Record<string, string>>({});
   const history = useRef<OwnedClip[]>([]);
@@ -158,6 +159,19 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const blocked = isMinor || !!restricted;
   const currentJob = job && job.id === jobId ? job : undefined;
   const missingJob = pollError?.code === "AI_COACH_JOB_NOT_FOUND";
+  const choosing = !jobId || replacing;
+  const showConsent = !!(record && policy && choosing && !blocked && !feedback && !consented && !locked);
+
+  useEffect(() => {
+    if (!active || !showConsent || consentNotice) return;
+    let current = true;
+    void fetchConsentNotice(staleVersion).then((updated) => {
+      if (!current) return;
+      setConsentNotice(updated);
+      setNoticeUnavailable(!updated);
+    });
+    return () => { current = false; };
+  }, [active, showConsent, consentNotice, staleVersion, noticeRevision]);
 
   function clipLabel(uploadId: string) {
     const name = record?.names?.[uploadId];
@@ -188,22 +202,16 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       // Revocation fences earlier upload grants, so a retry after regranting needs new keys.
       if (attempt.current) attempt.current = { uploadKey: bookingKey(), jobKey: bookingKey() };
     }
+    if (code === "CONSENT_VERSION_MISMATCH") {
+      setStaleVersion(consentNotice?.version);
+      setConsentNotice(undefined);
+      setNoticeUnavailable(false);
+    }
     setNotice({ code, message: (refusals[code] ?? "We couldn't finish. Check your connection and try again.") + supportText(cause) });
   }
 
-  async function reloadNotice() {
-    setStaleConsent(true);
-    const updated = await refreshConsentNotice(consentNotice.version);
-    if (updated) {
-      setConsentNotice(updated);
-      setStaleConsent(false);
-    } else {
-      setNotice({ code: "CONSENT_VERSION_MISMATCH", message: "The consent notice changed. The updated notice isn't available yet. Try again later." });
-    }
-  }
-
   async function grant() {
-    if (!policy || staleConsent || !checks.video || !checks.health || work) return;
+    if (!policy || !consentNotice || !checks.video || !checks.health || work) return;
     setWork("consent");
     setNotice(undefined);
     try {
@@ -216,7 +224,6 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       setAnnouncement("Consent saved.");
     } catch (cause) {
       refuse(cause);
-      if (errorCode(cause) === "CONSENT_VERSION_MISMATCH") await reloadNotice();
     } finally {
       setWork(undefined);
     }
@@ -350,10 +357,11 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     setAnnouncement("Upload canceled. This doesn't delete the clip.");
   }
 
-  function openAction(next: Action, target?: OwnedClip) {
+  function openAction(opener: RefObject<ViewType | null>, next: Action, target?: OwnedClip) {
     setActionError(undefined);
     setActionTarget(target);
-    if (Platform.OS === "web") privacyHeading.current?.focus();
+    actionOpener.current = opener;
+    if (Platform.OS === "web") opener.current?.focus();
     setAction(next);
   }
 
@@ -438,7 +446,6 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     setWithdrawn(true);
   }, []);
 
-  const choosing = !jobId || replacing;
   const awaitingStart = !!record?.uploadId && !!record.jobKey;
   const busyText = work === "preparing" ? "Preparing upload…" : work === "uploading" ? "Uploading clip…"
     : work === "starting" ? "Starting analysis…" : work === "consent" ? "Saving consent…" : undefined;
@@ -457,16 +464,16 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
           onConsentLost={loseConsent} onRestricted={restrict} />
       ) : !record ? <Text>Loading AI Coach…</Text> : choosing && (
         <>
-          {!consented && !locked && policy && (
+          {showConsent && (
             <Card>
               <View style={{ gap: spacing.sm }}>
                 <Text variant="heading">Consent</Text>
-                {staleConsent ? <Button variant="secondary" loading={work === "consent"} onPress={async () => {
-                  setWork("consent");
-                  setNotice(undefined);
-                  await reloadNotice();
-                  setWork(undefined);
-                }}>Reload consent notice</Button> : <>
+                {!consentNotice ? noticeUnavailable ? <Failure message="The approved consent notice isn't available yet. Try again later.">
+                  <Button variant="secondary" onPress={() => {
+                    setNoticeUnavailable(false);
+                    setNoticeRevision((value) => value + 1);
+                  }}>Reload consent notice</Button>
+                </Failure> : <Status message="Loading consent notice…" /> : <>
                 <Text>{consentNotice.text}</Text>
                 <Text variant="caption">Notice version {consentNotice.version}</Text>
                 <Checkbox label="I consent to video processing" checked={checks.video} disabled={!!work}
@@ -537,18 +544,18 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
               <Text variant="heading">Privacy</Text>
             </View>
             <Text>Withdrawing consent doesn't delete your media. Delete a clip separately.</Text>
-            <Button variant="secondary" onPress={() => openAction("withdraw")}>Withdraw consent</Button>
+            <ConfirmTrigger onPress={(opener) => openAction(opener, "withdraw")}>Withdraw consent</ConfirmTrigger>
             {record.uploadId && <Text variant="label">Latest clip: {clipLabel(record.uploadId)}</Text>}
-            {record.uploadId && <Button variant="secondary" disabled={!!work}
-              onPress={() => openAction("deleteClip", { uploadId: record.uploadId!, jobId })}>Delete clip</Button>}
-            {record.uploadId && jobId && !missingJob && <Button variant="secondary"
-              onPress={() => openAction("deleteJob", { uploadId: record.uploadId!, jobId })}>Delete analysis</Button>}
+            {record.uploadId && <ConfirmTrigger disabled={!!work}
+              onPress={(opener) => openAction(opener, "deleteClip", { uploadId: record.uploadId!, jobId })}>Delete clip</ConfirmTrigger>}
+            {record.uploadId && jobId && !missingJob && <ConfirmTrigger
+              onPress={(opener) => openAction(opener, "deleteJob", { uploadId: record.uploadId!, jobId })}>Delete analysis</ConfirmTrigger>}
             {record.history?.map((item, index) => <View key={item.uploadId} style={{ gap: spacing.sm }}>
               <Text variant="label">Earlier clip {index + 1}: {clipLabel(item.uploadId)}</Text>
-              <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete clip (earlier clip ${index + 1}, ${clipLabel(item.uploadId)})`}
-                onPress={() => openAction("deleteClip", item)}>Delete clip</Button>
-              {item.jobId && <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete analysis (earlier clip ${index + 1}, ${clipLabel(item.uploadId)})`}
-                onPress={() => openAction("deleteJob", item)}>Delete analysis</Button>}
+              <ConfirmTrigger disabled={!!work} accessibilityLabel={`Delete clip (earlier clip ${index + 1}, ${clipLabel(item.uploadId)})`}
+                onPress={(opener) => openAction(opener, "deleteClip", item)}>Delete clip</ConfirmTrigger>
+              {item.jobId && <ConfirmTrigger disabled={!!work} accessibilityLabel={`Delete analysis (earlier clip ${index + 1}, ${clipLabel(item.uploadId)})`}
+                onPress={(opener) => openAction(opener, "deleteJob", item)}>Delete analysis</ConfirmTrigger>}
             </View>)}
           </View>
         </Card>
@@ -556,7 +563,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       <Confirm open={!!action} title={actions[action ?? "withdraw"].title} body={actions[action ?? "withdraw"].body
         + (action && action !== "withdraw" && actionTarget ? ` Clip: ${clipLabel(actionTarget.uploadId)}.` : "")}
         confirm={actions[action ?? "withdraw"].confirm} busyLabel={actions[action ?? "withdraw"].busy} busy={actionBusy}
-        error={actionError} returnFocusRef={privacyHeading} onConfirm={() => { void runAction(); }} onClose={() => setAction(undefined)} />
+        error={actionError} returnFocusRef={returnFocus.current} onConfirm={() => { void runAction(); }} onClose={() => setAction(undefined)} />
     </View>
   );
 }

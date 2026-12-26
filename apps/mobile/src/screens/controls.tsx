@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { AppState, Platform, Pressable, View } from "react-native";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { AppState, Platform, Pressable, Text as NativeText, View } from "react-native";
 import { Alert, Button, Modal, Text, useTheme, type NativeModalProps } from "@courtside/ui/native";
-import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
+import { fonts, minTouchTarget, radii, spacing, typeScale } from "@courtside/ui/tokens";
 import { ApiError } from "../api/client";
 import { useStatusAnnouncement } from "./status-announcement";
 
@@ -105,6 +105,24 @@ export function Progress({ label, fraction }: { label: string; fraction: number 
         <View style={{ width: `${percent}%`, height: "100%", backgroundColor: theme.primary }} />
       </View>
     </View>
+  );
+}
+
+export function ConfirmTrigger({ children, accessibilityLabel, disabled, onPress }: {
+  children: string; accessibilityLabel?: string; disabled?: boolean; onPress: (opener: RefObject<View | null>) => void;
+}) {
+  const opener = useRef<View>(null);
+  const theme = useTheme();
+  return (
+    <Pressable ref={opener} accessibilityRole="button" accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }} disabled={disabled} onPress={() => onPress(opener)}
+      style={({ pressed }) => ({
+        alignItems: "center", justifyContent: "center", minHeight: minTouchTarget, minWidth: minTouchTarget,
+        backgroundColor: theme.accent, borderWidth: 1, borderColor: pressed ? theme.text : theme.border,
+        borderRadius: radii.control, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, opacity: disabled ? 0.65 : 1,
+      })}>
+      <NativeText style={{ ...typeScale.label, fontFamily: fonts.sans[0], color: theme.onAccent }}>{children}</NativeText>
+    </Pressable>
   );
 }
 

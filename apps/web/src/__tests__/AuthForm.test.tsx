@@ -121,9 +121,12 @@ describe.each([
     document.body.tabIndex = -1;
     document.body.focus();
     reject(new TypeError("Failed to fetch"));
-    await alert();
-    expect(document.activeElement).toBe(control);
-    document.body.removeAttribute("tabindex");
+    try {
+      await alert();
+      await waitFor(() => expect(document.activeElement).toBe(control));
+    } finally {
+      document.body.removeAttribute("tabindex");
+    }
   });
 
   it("re-validates an invalid email as it is edited", async () => {

@@ -31,7 +31,7 @@ export function buildSentryCommands(config) {
   const release = ['sentry-cli', 'releases', ...projects.flatMap((project) => ['-p', project])];
   return [
     [...release, 'new', version],
-    [...release, 'set-commits', version, '--auto'],
+    ...(config.skipCommits ? [] : [[...release, 'set-commits', version, '--auto']]),
     ...projects.map((project) => [
       'sentry-cli', 'releases', '-p', project, 'files', version, 'upload-sourcemaps', sourcemapDirectories[project],
     ]),
@@ -64,6 +64,7 @@ function main() {
       version: { type: 'string' },
       projects: { type: 'string' },
       'dry-run': { type: 'boolean' },
+      'skip-commits': { type: 'boolean' },
       json: { type: 'boolean' },
       'allow-production': { type: 'boolean' },
     },
@@ -73,6 +74,7 @@ function main() {
     version: values.version,
     projects: values.projects,
     dryRun: values['dry-run'],
+    skipCommits: values['skip-commits'],
     allowProduction: values['allow-production'],
   }, {
     env: process.env,

@@ -78,6 +78,18 @@ test('Sentry is callable and manually dispatchable, staging-only, and defaults t
   assert.doesNotMatch(workflow, /production|allow-production|id-token: write/);
 });
 
+test('staging asks Sentry to skip commit association for an explicit non-head image tag', () => {
+  const deploy = section(read('../../.github/workflows/deploy-staging.yml'), 2, 'sentry-release');
+  assert.match(deploy, /skip_commits: \$\{\{ inputs\.image_tag != '' && inputs\.image_tag != github\.sha \}\}/);
+  const workflow = read('../../.github/workflows/sentry-release.yml');
+  for (const trigger of ['workflow_dispatch', 'workflow_call']) {
+    const inputs = section(section(workflow, 0, 'on'), 2, trigger);
+    assert.match(inputs, /skip_commits:\n +type: boolean\n +default: false/);
+  }
+  assert.match(workflow, /SKIP_COMMITS: \$\{\{ inputs\.skip_commits \}\}/);
+  assert.match(workflow, /if \[\[ "\$SKIP_COMMITS" == "true" \]\]; then\n +args\+=\(--skip-commits\)/);
+});
+
 test('EAS profiles are credential-free and production has no automatic submission', () => {
   const config = JSON.parse(read('../../apps/mobile/eas.json'));
   assert.match(config.cli.version, /\d/);
@@ -107,6 +119,14 @@ test('Sentry dry-run exposes exact commands without needing or invoking the CLI'
   const cli = releaseFlags(['--env', 'staging', '--version', version, '--projects', config.projects, '--dry-run', '--json']);
   assert.equal(cli.status, 0, cli.stderr);
   assert.deepEqual(JSON.parse(cli.stdout), { commands, skipped: [] });
+});
+
+test('Sentry skip-commits retains every other release operation', () => {
+  const commands = buildSentryCommands({ ...config, skipCommits: true });
+  assert.deepEqual(commands, buildSentryCommands(config).filter((command) => !command.includes('set-commits')));
+  const cli = releaseFlags(['--version', version, '--projects', config.projects, '--dry-run', '--skip-commits', '--json']);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout).commands, commands);
 });
 
 test('Sentry validates project, version, and production opt-in', () => {

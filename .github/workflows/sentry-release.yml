@@ -12,6 +12,9 @@ on:
       projects:
         type: string
         default: courtside-web,courtside-api,courtside-mobile
+      skip_commits:
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       dry_run:
@@ -23,6 +26,9 @@ on:
       projects:
         type: string
         default: courtside-web,courtside-api,courtside-mobile
+      skip_commits:
+        type: boolean
+        default: false
       environment:
         type: string
         default: staging
@@ -49,6 +55,7 @@ jobs:
           RELEASE_ENV: ${{ inputs.environment || 'staging' }}
           RELEASE_VERSION: ${{ inputs.release_version || github.sha }}
           SENTRY_PROJECTS: ${{ inputs.projects }}
+          SKIP_COMMITS: ${{ inputs.skip_commits }}
           SENTRY_AUTH_TOKEN: ${{ !inputs.dry_run && secrets.SENTRY_AUTH_TOKEN || '' }}
           SENTRY_ORG: ${{ !inputs.dry_run && (vars.SENTRY_ORG || secrets.SENTRY_ORG) || '' }}
         run: |
@@ -57,6 +64,9 @@ jobs:
             exit 1
           fi
           args=(--env "$RELEASE_ENV" --version "$RELEASE_VERSION" --projects "$SENTRY_PROJECTS")
+          if [[ "$SKIP_COMMITS" == "true" ]]; then
+            args+=(--skip-commits)
+          fi
           if [[ "$DRY_RUN" == "true" ]]; then
             node infra/sentry/release.mjs "${args[@]}" --dry-run
             exit

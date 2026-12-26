@@ -162,4 +162,5 @@ jobs:
       dry_run: ${{ inputs.dry_run }}
       release_version: ${{ inputs.image_tag || github.sha }}
       projects: ${{ inputs.target == 'all' && 'courtside-web,courtside-api' || inputs.target == 'web' && 'courtside-web' || 'courtside-api' }}
+      skip_commits: ${{ inputs.image_tag != '' && inputs.image_tag != github.sha }}
       environment: staging

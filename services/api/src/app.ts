@@ -9,6 +9,7 @@ import {
   sessionCookieName, sessionCsrfToken, sessionMaxAge,
 } from "./auth/session.js";
 import { BookingService } from "./booking.js";
+import { identifyCompete, parseAction, type CompeteStore } from "./compete/routes.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import type { BookStore } from "./db/book-store.js";
 import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
@@ -22,6 +23,7 @@ import {
 
 type ApiOptions = {
   store: AuthStore;
+  compete?: CompeteStore;
   origin: string;
   authSecret: string;
   rateLimit?: AuthRateLimitOptions;
@@ -60,12 +62,13 @@ async function readJson(request: IncomingMessage) {
   }
 }
 
-export function createApiServer({ store, origin, authSecret, rateLimit, trustProxy = false, booking }: ApiOptions) {
+export function createApiServer({ store, compete, origin, authSecret, rateLimit, trustProxy = false, booking }: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
+  const limitCompete = createAuthRateLimiter({ perIp: 60, perEmail: 60, windowMs: 60_000, ...rateLimit });
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
   const bootstrapCookie = (value: string, maxAge: number) =>
@@ -327,6 +330,22 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
           const result = await bookingService.cancel(user.id, id, key);
           return json(response, result.status, result.body);
         }
+      }
+
+      const competeRoute = identifyCompete(method, path);
+      if (compete && competeRoute) {
+        const { user, session } = await requireSession(request, adapter);
+        if (method !== "GET") {
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          else rejectForeignOrigin(request);
+          enforceRateLimit(response, limitCompete(clientIp(request), user.id));
+        }
+        const account = await getAccount(user.id);
+        const action = await parseAction(competeRoute, url, request, user.id, authSecret, () => readJson(request));
+        const result = await compete.execute(account, action);
+        if (result.location) response.setHeader("Location", result.location);
+        if (result.status === 204) return void response.writeHead(204).end();
+        return json(response, result.status, result.body);
       }
 
       throw new ApiError("NOT_FOUND");

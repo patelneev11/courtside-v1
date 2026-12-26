@@ -19,8 +19,10 @@ export type FeedRoute =
 
 const feedRoot: FeedRoute = { name: "feed" };
 
-export function FeedScreen({ token, isMinor, navigation: navigationOverride, initialRoute = feedRoot, onSessionExpired }: {
+export function FeedScreen({ token, isMinor, navigation: navigationOverride, initialRoute = feedRoot, onSessionExpired,
+  safetyRevision = 0, onSafetyChanged }: {
   token: string; isMinor: boolean; navigation?: FeedNavigation; initialRoute?: FeedRoute; onSessionExpired: (route: FeedRoute) => void;
+  safetyRevision?: number; onSafetyChanged?: () => void;
 }) {
   const shellNavigation = useContext(FeedNavigationContext);
   const navigation = navigationOverride ?? shellNavigation;
@@ -41,7 +43,8 @@ export function FeedScreen({ token, isMinor, navigation: navigationOverride, ini
   const expire = () => onSessionExpired(route);
   const load = useCallback((cursor?: string) => listFeed(token, { cursor }), [token]);
   const announce = useCallback((message: string) => setStatus((previous) => ({ message, revision: (previous?.revision ?? 0) + 1 })), []);
-  const feed = useSocialPage(load, expire, (count) => announce(`${count} more ${count === 1 ? "post" : "posts"} loaded.`));
+  const feed = useSocialPage(load, expire, (count) => announce(`${count} more ${count === 1 ? "post" : "posts"} loaded.`),
+    undefined, safetyRevision);
 
   useEffect(() => {
     const y = scrollDestination.current;
@@ -124,11 +127,17 @@ export function FeedScreen({ token, isMinor, navigation: navigationOverride, ini
           }} />
       )}
       {route.name === "post" && (
-        <FeedPostDetail key={route.id} token={token} id={route.id} canShare={canShare} restriction={restricted || isMinor ? communityRestricted : undefined}
+        <FeedPostDetail key={`${route.id}:${safetyRevision}`} token={token} id={route.id} canShare={canShare} restriction={restricted || isMinor ? communityRestricted : undefined}
           ownComments={ownComments.current} onRestricted={() => setRestricted(true)} onSessionExpired={expire} announce={announce}
           onBack={() => go(feedRoot)} onUpdated={replacePost} onUnavailable={() => removePost(route.id)}
           onDeleted={() => { removePost(route.id); finish("Post deleted."); }}
-          onBlocked={(target) => { feedScroll.current = 0; feed.reload(); setBlockedTarget(target); finish("Player blocked."); }} />
+          onBlocked={(target) => {
+            feedScroll.current = 0;
+            feed.reload();
+            onSafetyChanged?.();
+            setBlockedTarget(target);
+            finish("Player blocked.");
+          }} />
       )}
       {openedSessions && (
         <View style={{ display: showSessions ? "flex" : "none" }}>
@@ -137,7 +146,7 @@ export function FeedScreen({ token, isMinor, navigation: navigationOverride, ini
       )}
       {route.name === "safety" && (
         <SafetyScreen token={token} announce={announce} onSessionExpired={expire} onBack={() => go(feedRoot)}
-          onChanged={feed.reload} />
+          key={safetyRevision} onChanged={() => { feed.reload(); onSafetyChanged?.(); }} />
       )}
     </View>
   );

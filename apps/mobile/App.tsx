@@ -7,12 +7,14 @@ import { Button, ScreenContainer, Text, ThemeProvider } from "@courtside/ui/nati
 import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
+import { getPlayerProfile, type PlayerProfile } from "./src/api/profiles";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { AppShell } from "./src/screens/AppShell";
 import { BookScreen } from "./src/screens/BookScreen";
 import { ChooseRoleScreen } from "./src/screens/ChooseRoleScreen";
 import { FeedScreen, type FeedRoute } from "./src/screens/FeedScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
+import { PlayScreen } from "./src/screens/PlayScreen";
 import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
 import { SignInScreen } from "./src/screens/SignInScreen";
 import { SignupAgeNotice, SignUpScreen } from "./src/screens/SignUpScreen";
@@ -42,6 +44,10 @@ export default function App() {
   const [justSetUp, setJustSetUp] = useState(false);
   const [expiredFeed, setExpiredFeed] = useState<{ accountId: string; route: FeedRoute; skippedSetup: boolean }>();
   const expiredTokenCleanup = useRef<Promise<void> | undefined>(undefined);
+  const [safetyRevision, setSafetyRevision] = useState({ feed: 0, play: 0, profile: 0 });
+  const refreshSafety = (source: keyof typeof safetyRevision) => {
+    setSafetyRevision((revision) => ({ ...revision, [source]: revision[source] + 1 }));
+  };
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -55,6 +61,20 @@ export default function App() {
     ? (["coach", "player"] as const).find((role) => session.session.account.roles.includes(role))
     : registration?.role;
   const accessToken = session?.accessToken;
+  const ratingRevision = useRef(0);
+  const syncRating = useCallback(({ courtsideRating, ratingConfidence }: Pick<PlayerProfile, "courtsideRating" | "ratingConfidence">) => {
+    if (!session || currentSession.current !== session) return;
+    ratingRevision.current += 1;
+    setOwnerProfile((profile) => profile && "courtsideRating" in profile && profile.userId === session.session.account.id
+      ? { ...profile, courtsideRating, ratingConfidence } : profile);
+  }, [session]);
+  const refreshRating = useCallback(() => {
+    if (!accessToken || setupRole !== "player") return;
+    const revision = ++ratingRevision.current;
+    getPlayerProfile(accessToken).then((profile) => {
+      if (revision === ratingRevision.current) syncRating(profile);
+    }, () => undefined);
+  }, [accessToken, setupRole, syncRating]);
 
   useEffect(() => {
     let active = true;
@@ -148,13 +168,19 @@ export default function App() {
             <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Feed" : "Book"}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
+              play={session.session.account.roles.includes("player") ? (active) => <PlayScreen token={session.accessToken}
+                account={session.session.account} active={active} safetyRevision={safetyRevision.feed + safetyRevision.play + safetyRevision.profile}
+                externalSafetyRevision={safetyRevision.feed + safetyRevision.profile}
+                onBlocked={() => refreshSafety("play")} onRatingChanged={refreshRating} /> : undefined}
               feed={session.session.account.roles.includes("player") ? (
                 <FeedScreen key={session.accessToken} token={session.accessToken}
                   isMinor={session.session.account.isMinor} initialRoute={expiredFeed?.route}
+                  safetyRevision={safetyRevision.play + safetyRevision.profile} onSafetyChanged={() => refreshSafety("feed")}
                   onSessionExpired={(route) => expireFeed(session.accessToken, route)} />
               ) : undefined}
-              profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
-                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} />}
+              profile={(active) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
+                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} active={active}
+                safetyRevision={safetyRevision.feed + safetyRevision.play} onUnblocked={() => refreshSafety("profile")} onRatingRead={syncRating} />}
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>

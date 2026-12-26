@@ -83,7 +83,8 @@ beforeEach(() => {
   vi.mocked(clearAccessToken).mockResolvedValue(undefined);
   vi.mocked(storeAccessToken).mockResolvedValue(undefined);
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-    String(input).includes("/api/v1/clubs") ? Promise.resolve(Response.json({ items: [], nextCursor: null })) : fetchMock(input, init));
+    /\/api\/v1\/(clubs|safety\/blocks)(?:\?|$)/.test(String(input))
+      ? Promise.resolve(Response.json({ items: [], nextCursor: null })) : fetchMock(input, init));
   localStorage.clear();
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     matches: query.includes("light"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -138,6 +139,7 @@ describe("mobile authentication", () => {
     expect(clearAccessToken).not.toHaveBeenCalled();
     fireEvent.click(button("Try again"));
     expect(await screen.findByText(account.email)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Skip for now" })).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
@@ -455,22 +457,75 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
-  it("starts on Book for a completed profile and lazily opens Feed", async () => {
+  it("updates the mounted player card after a confirmed result and when rating history reads a newer rating", async () => {
+    restoreAccount();
+    let confirmed = false;
+    const time = "2025-01-01T12:00:00Z";
+    const sets = [{ playerAGames: 6, playerBGames: 4 }];
+    const match = { id: "m1", source: "league",
+      playerA: { userId: account.id, displayName: "Court Player" }, playerB: { userId: "p2", displayName: "Opponent" },
+      status: "awaiting_confirmation", scheduledStartsAt: time, scheduledEndsAt: time, scheduleProposal: null,
+      scoreReports: [{ reportedByUserId: "p2", reportedAt: time, sets }], result: null };
+    fetchMock.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/rating-history")) return Response.json({ items: [], nextCursor: null, courtsideRating: 1540, ratingConfidence: "established" });
+      if (path.endsWith("/profiles/player/me")) return Response.json(confirmed
+        ? { ...playerProfile, courtsideRating: 1520, ratingConfidence: "established" } : playerProfile);
+      if (path.endsWith("/me/entitlements")) return Response.json(entitlements);
+      if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+      if (path.endsWith("/matches")) return Response.json({ items: [match], nextCursor: null });
+      if (path.endsWith("/score-reports")) {
+        confirmed = true;
+        return Response.json({ ...match, status: "confirmed", result: { winnerUserId: account.id, sets, resolution: "dual_confirmation", resolvedAt: time } });
+      }
+      return Response.json(match);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    await screen.findByText("1500");
+    expect(screen.getByText("Provisional until five rated matches")).toBeTruthy();
+    fireEvent.click(tab("Play"));
+    fireEvent.click(await screen.findByRole("button", { name: "View match with Opponent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Match result" }));
+    fireEvent.change(screen.getByLabelText(/Set 1: Court Player/), { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText(/Set 1: Opponent/), { target: { value: "4" } });
+    fireEvent.click(button("Review score"));
+    fireEvent.click(button("Submit score"));
+    await waitFor(() => expect(confirmed).toBe(true));
+    fireEvent.click(tab("Profile"));
+    await screen.findByText("1520");
+    expect(screen.getByText("Established")).toBeTruthy();
+    fireEvent.click(button("View rating history"));
+    await screen.findByText("1540");
+    fireEvent.click(button("Back to Profile"));
+    expect(screen.getByText("1540")).toBeTruthy();
+    expect(screen.getByText("Established")).toBeTruthy();
+  });
+
+  it("starts on Book and lazily opens Play and Feed by keyboard", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Feed", "Profile"]);
+      .toEqual(["Book", "Play", "Feed", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    for (const name of ["Play", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "AI Coach" })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
-    fetchMock.mockResolvedValueOnce(Response.json({ items: [], nextCursor: null }));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/play"))).toBe(false);
+    fetchMock.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+      return Response.json({ items: [], nextCursor: null });
+    });
     fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    expect(tab("Play").getAttribute("aria-selected")).toBe("true");
+    await screen.findByText("No matches yet.");
+    fireEvent.keyDown(tab("Play"), { key: "ArrowRight" });
     expect(tab("Feed").getAttribute("aria-selected")).toBe("true");
     expect(await screen.findByText("No posts yet.")).toBeTruthy();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
@@ -482,6 +537,53 @@ describe("authenticated mobile shell and profile", () => {
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     fireEvent.click(button("Night Session"));
     expect(button("Day Session")).toBeTruthy();
+  });
+
+  it("refreshes mounted Feed and Play after a successful Profile unblock, but not after a failed write", async () => {
+    restoreAccount();
+    let unblockStatus = 500;
+    let blocked = true;
+    let feedReads = 0;
+    let matchReads = 0;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => fetchMock(input, init));
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/profiles/player/me")) return Response.json(playerProfile);
+      if (path.endsWith("/me/entitlements")) return Response.json(entitlements);
+      if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+      if (path.endsWith("/matches")) matchReads++;
+      if (path.endsWith("/safety/blocks/b1") && init?.method === "DELETE") {
+        if (unblockStatus !== 204) return apiError("INTERNAL_ERROR", unblockStatus);
+        blocked = false;
+        return new Response(null, { status: 204 });
+      }
+      if (path.endsWith("/safety/blocks")) return Response.json({
+        items: blocked ? [{ id: "b1", displayLabel: "Opponent", createdAt: account.createdAt }] : [], nextCursor: null,
+      });
+      if (path.endsWith("/feed")) {
+        feedReads++;
+        return Response.json({ items: blocked ? [] : [{
+          id: "p1", authorDisplayName: "Opponent", text: "Back on court.", visibility: "community",
+          kudosCount: 0, viewerHasKudos: false, viewerIsAuthor: false, commentCount: 0, createdAt: account.createdAt,
+        }], nextCursor: null });
+      }
+      return Response.json({ items: [], nextCursor: null });
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Play" }));
+    await screen.findByText("No matches yet.");
+    fireEvent.click(tab("Feed"));
+    await screen.findByText("No posts yet.");
+    fireEvent.click(tab("Profile"));
+    fireEvent.click(await screen.findByRole("button", { name: "Unblock Opponent" }));
+    await screen.findByText("We couldn't remove this block. Try again.");
+    expect([feedReads, matchReads]).toEqual([1, 1]);
+    unblockStatus = 204;
+    fireEvent.click(button("Unblock Opponent"));
+    await screen.findByText("Block removed.");
+    fireEvent.click(tab("Feed"));
+    expect(await screen.findByText("Back on court.")).toBeTruthy();
+    await waitFor(() => expect([feedReads, matchReads]).toEqual([2, 2]));
   });
 
   it("validates and saves the minor player's setup and seeds the selected band without exposing the profile", async () => {
@@ -670,7 +772,7 @@ describe("authenticated mobile shell and profile", () => {
       expect(screen.getByRole("heading", { name })).toBeTruthy();
     }
     expect(screen.getByText("Court Player")).toBeTruthy();
-    expect(screen.getByText("Provisional")).toBeTruthy();
+    expect(screen.getByText("Provisional until five rated matches")).toBeTruthy();
     expect(screen.getByText("1500")).toBeTruthy();
     expect(screen.getByText("02139")).toBeTruthy();
     expect(await screen.findByText("We couldn't load this section. Try again.")).toBeTruthy();

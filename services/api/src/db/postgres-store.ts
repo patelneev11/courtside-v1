@@ -158,7 +158,7 @@ export class PostgresAuthStore implements AuthStore {
 
   private async accountWithScreening(user: Omit<AccountRecord, "ageScreenedAt"> | undefined) {
     if (!user) return null;
-    const { rows: [screening] } = await this.servicePool.query<Pick<AccountRecord, "ageScreenedAt">>(
+    const { rows: [screening] } = await serviceConnection(this.servicePool).query<Pick<AccountRecord, "ageScreenedAt">>(
       'SELECT age_screened_at AS "ageScreenedAt" FROM app.users WHERE id = $1', [user.id],
     );
     return screening ? accountRecord({ ...user, ...screening }, user.roles) : null;

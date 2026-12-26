@@ -105,7 +105,7 @@ export function useSocialWrite(onSessionExpired: SessionExpired) {
 
 export function useSocialPage<T extends { id: string }>(
   load: (cursor?: string) => Promise<Page<T>>, onSessionExpired: SessionExpired, onAdded: (count: number) => void,
-  onFailure?: (error: unknown) => boolean,
+  onFailure?: (error: unknown) => boolean, scope?: number,
 ) {
   const recovery = useRequestRecovery(onSessionExpired);
   const callbacks = useRef({ recovery, onAdded, onFailure });
@@ -146,9 +146,11 @@ export function useSocialPage<T extends { id: string }>(
   }
 
   useEffect(() => {
+    current.current = undefined;
+    setPage(undefined);
     void request(load, ++generation.current);
     return () => { generation.current++; };
-  }, [load, revision]);
+  }, [load, revision, scope]);
 
   function reload() {
     generation.current++;

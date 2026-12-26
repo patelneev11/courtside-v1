@@ -1,0 +1,125 @@
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import { MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type ClipUploadRequest } from "@courtside/ai-coach";
+import { ApiError } from "../schemas/auth.js";
+import { phaseAsUser } from "./postgres-phase-transaction.js";
+import { serviceConnection } from "./service-transaction.js";
+
+type Job = {
+  id: string; clip_id: string; status: string; admitted_at: Date; deadline_at: Date;
+  finished_at: Date | null; failure_code: string | null;
+};
+type Clip = {
+  id: string; status: string; size_bytes: string; duration_ms: number | null;
+  expires_at: Date | null; revoked_at: Date | null; policy_version: string | null;
+};
+
+export class PostgresCoachStore {
+  constructor(private readonly appPool: Pool, private readonly servicePool: Pool, readonly policyVersion = "v1") {}
+
+  private get scopedPolicy() { return `ai-coach-clip:${this.policyVersion}`; }
+  private get service() { return serviceConnection(this.servicePool); }
+
+  async lock(owner: string) {
+    await this.service.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`phase-coach:${owner}`]);
+  }
+
+  async requireConsent(owner: string) {
+    const grant = await phaseAsUser(this.appPool, owner, async (db) => (await db.query<{ id: string }>(
+      `SELECT id FROM app.consent_records WHERE user_id = $1 AND purpose = 'video_analysis'
+        AND policy_version = $2 AND revoked_at IS NULL AND app.current_user_is_screened_adult()`, [owner, this.scopedPolicy],
+    )).rows[0]);
+    if (!grant) throw new ApiError("CONSENT_REQUIRED");
+    return grant.id;
+  }
+
+  grant(owner: string) {
+    return phaseAsUser(this.appPool, owner, async (db) => {
+      await db.query(`UPDATE app.consent_records SET revoked_at = clock_timestamp()
+        WHERE user_id = $1 AND purpose = 'video_analysis' AND revoked_at IS NULL AND policy_version <> $2`,
+      [owner, this.scopedPolicy]);
+      await db.query(`INSERT INTO app.consent_records (user_id, purpose, policy_version)
+        VALUES ($1, 'video_analysis', $2) ON CONFLICT (user_id, purpose) WHERE revoked_at IS NULL DO NOTHING`,
+      [owner, this.scopedPolicy]);
+    });
+  }
+
+  async revoke(owner: string) {
+    await phaseAsUser(this.appPool, owner, async (db) => {
+      await db.query(`UPDATE app.consent_records SET revoked_at = clock_timestamp()
+        WHERE user_id = $1 AND purpose = 'video_analysis' AND revoked_at IS NULL AND policy_version LIKE 'ai-coach-clip:%'`,
+      [owner]);
+    });
+    await this.service.query(`UPDATE app.ai_coach_jobs j
+      SET status = 'failed', failure_code = 'CONSENT_REVOKED', finished_at = clock_timestamp()
+      FROM app.clips c JOIN app.consent_records r ON r.id = c.consent_id
+      WHERE j.user_id = $1 AND j.clip_id = c.id AND r.policy_version LIKE 'ai-coach-clip:%' AND r.revoked_at IS NOT NULL
+        AND j.deleted_at IS NULL AND j.status IN ('queued', 'running')`, [owner]);
+  }
+
+  async upload(owner: string, consent: string, input: ClipUploadRequest) {
+    const token = randomUUID();
+    const { rows: [row] } = await this.service.query<{ id: string; expires_at: Date }>(
+      `INSERT INTO app.clips (user_id, consent_id, storage_key, content_type, size_bytes, expires_at)
+        SELECT $1, id, $3, $4, $5, clock_timestamp() + $6 * interval '1 millisecond'
+        FROM app.consent_records WHERE id = $2 AND user_id = $1 AND revoked_at IS NULL
+        RETURNING id, expires_at`, [owner, consent, token, input.contentType, input.sizeBytes, MAX_UPLOAD_GRANT_TTL_MS],
+    );
+    if (!row) throw new ApiError("CONSENT_REQUIRED");
+    return {
+      id: row.id, uploadUrl: `${SANDBOX_UPLOAD_ORIGIN}/clips/${row.id}?grant=${token}`,
+      contentType: input.contentType, expiresAt: row.expires_at.toISOString(),
+    };
+  }
+
+  async ownedClip(owner: string, clip: string, consent: string) {
+    const { rows: [row] } = await this.service.query<Clip>(
+      `SELECT c.id, c.status, c.size_bytes, c.duration_ms, c.expires_at, r.revoked_at, r.policy_version
+        FROM app.clips c LEFT JOIN app.consent_records r ON r.id = c.consent_id
+        WHERE c.id = $1 AND c.user_id = $2 AND c.status <> 'deleted' AND c.consent_id = $3`, [clip, owner, consent],
+    );
+    if (!row) {
+      const exists = await phaseAsUser(this.appPool, owner, async (db) => (await db.query(
+        "SELECT id FROM app.clips WHERE id = $1 AND user_id = $2", [clip, owner],
+      )).rows.length > 0);
+      throw new ApiError(exists ? "CONSENT_REQUIRED" : "CLIP_UPLOAD_NOT_FOUND");
+    }
+    if (row.policy_version !== this.scopedPolicy || row.revoked_at) throw new ApiError("CONSENT_REQUIRED");
+    return row;
+  }
+
+  async duplicate(clip: string, owner: string) {
+    const { rows: [row] } = await this.service.query<{ id: string; deleted_at: Date | null }>(
+      "SELECT id, deleted_at FROM app.ai_coach_jobs WHERE clip_id = $1 AND user_id = $2 AND kind = 'clip_analysis'", [clip, owner],
+    );
+    if (row?.deleted_at) throw new ApiError("CLIP_UPLOAD_CONSUMED");
+    return row?.id;
+  }
+
+  drop(owner: string, id: string, target: "clip" | "job") {
+    return phaseAsUser(this.appPool, owner, async (db) => {
+      const sql = target === "clip" ? "SELECT app.delete_clip($1) AS deleted" : "SELECT app.delete_ai_coach_job($1) AS deleted";
+      const { rows: [row] } = await db.query<{ deleted: boolean }>(sql, [id]);
+      if (!row.deleted) throw new ApiError(target === "clip" ? "CLIP_UPLOAD_NOT_FOUND" : "AI_COACH_JOB_NOT_FOUND");
+    });
+  }
+
+  job(owner: string, id: string) {
+    return phaseAsUser(this.appPool, owner, async (db) => {
+      const { rows: [row] } = await db.query<Job>(`SELECT id, clip_id, status, admitted_at, deadline_at, finished_at, failure_code
+        FROM app.ai_coach_jobs WHERE id = $1 AND user_id = $2 AND kind = 'clip_analysis'`, [id, owner]);
+      if (!row) throw new ApiError("AI_COACH_JOB_NOT_FOUND");
+      return row;
+    });
+  }
+
+  feedback(owner: string, id: string) {
+    return phaseAsUser(this.appPool, owner, async (db) => {
+      const { rows: [row] } = await db.query<{ summary: string; recommendations: string[]; hud: unknown }>(
+        "SELECT summary, recommendations, hud FROM app.clip_analyses WHERE job_id = $1 AND user_id = $2", [id, owner],
+      );
+      if (!row) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
+      return row;
+    });
+  }
+}

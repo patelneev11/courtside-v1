@@ -86,6 +86,11 @@ line-calling features do not change the architecture's v1 boundaries.
   screened-adult enrollment pending approval of youth class policy.
 - Under [ADR 0004](../adr/0004-payments.md), use sandbox Express onboarding and
   provider-managed payouts for paid physical classes. Booking, payment and payout
-  have separate states. Only signed, durably deduplicated events from the configured
-  sandbox/connected account reconcile payment and payout state. No manual payout
-  command, live activation, or digital tier payment changes are part of this contract.
+  have separate states. Verify raw-body signatures and require `livemode === false`
+  in sandbox before deduplication or effects; validate the configured account and
+  linked object and isolate credentials, endpoints and data. Derive payout-eligible
+  settlements and currency from the booking/payment ledger and approved tier rules
+  in integer minor units. Keep player fees, coach commission and Stripe fees
+  separate. Fail closed on reconciliation mismatch or disabled, unknown or stale
+  Connect payout readiness; reconcile refunds and disputes without duplicate transfers.
+  No manual payout command, live activation or digital tier payment changes are included.

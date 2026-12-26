@@ -896,7 +896,7 @@ paths:
       tags: [Webhooks]
       summary: Receive a signed Stripe event
       description: >-
-        Verify Stripe-Signature against the unmodified request body before processing, including sandbox Connect callbacks. Acknowledge only after durable acceptance; acknowledge already accepted events without repeating their effects. Validate the configured account and environment before applying a booking, league enrollment, Express account or payout transition.
+        Verify Stripe-Signature against the unmodified body using the endpoint-specific secret and a nonzero timestamp tolerance. Sandbox requires livemode equal to false. Reject missing or mismatched mode, account or linked object before side effects. Isolate sandbox credentials, endpoints and data. Deduplicate in the verified environment and account scope; acknowledge only after durable acceptance. Reconcile events against the authoritative ledger and guard out-of-order transitions; do not trust client redirects or webhook metadata alone.
       security: []
       parameters:
         - $ref: '#/components/parameters/StripeSignature'
@@ -911,7 +911,7 @@ paths:
           description: Receive a signed Stripe event
         '400':
           $ref: '#/components/responses/Error'
-          description: 'INVALID_WEBHOOK_SIGNATURE or VALIDATION_ERROR'
+          description: 'INVALID_WEBHOOK_SIGNATURE, INVALID_WEBHOOK_CONTEXT, or VALIDATION_ERROR'
         '503':
           $ref: '#/components/responses/Error'
           description: 'WEBHOOK_UNAVAILABLE'
@@ -2405,7 +2405,7 @@ paths:
       tags: [Coach Classes]
       summary: List sandbox Stripe Connect payouts
       description: >-
-        Screened adult coach owner only. Payouts are provider-managed and reconciled by signed Stripe events, not triggered by a client request. These are payouts to the connected account’s external destination, not player charges, booking states or subscription invoices.
+        Screened adult coach owner only. Payouts are provider-managed and reconciled by signed, sandbox-only Stripe events, not triggered by a client request. Reconcile settled payout amounts and currency to the authoritative booking/payment ledger in integer minor units. Track player fees, coach commission and Stripe fees separately. Payouts to the connected account’s external destination are distinct from player charges, booking states and subscription invoices.
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
@@ -3041,10 +3041,11 @@ components:
           description: Booking owner's Stripe PaymentIntent client secret, never a server API key.
     StripeEvent:
       type: object
-      required: [id, type]
+      required: [id, type, livemode]
       properties:
         id: { type: string, description: Stripe event ID used for durable deduplication. }
         type: { type: string }
+        livemode: { type: boolean, description: Verified Stripe event mode. Must be false in the isolated sandbox. }
       additionalProperties: true
     CoachPage:
       type: object

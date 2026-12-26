@@ -65,7 +65,10 @@ line-calling features do not change the architecture's v1 boundaries.
   and persist one terminal result. Release or reconcile reservations against
   actual model and video spend. Exact media limits and quotas remain server-owned.
 - Record video and health consent server-side with purpose, scope, version,
-  grant time and revocation time. Require current consent for upload, admission
+  grant time and revocation time. Grant via `PUT /ai-coach/consent` after
+  displaying the approved versioned notice; reject stale versions. Allow
+  withdrawal via `DELETE /ai-coach/consent` even if eligibility changes.
+  Require current consent for upload, admission
   and feedback; recheck it before dispatch, retry and result publication.
   Bind work and media access to the grant. Revocation stops new work and media
   access, suppresses queued and in-flight results, and does not allow old work

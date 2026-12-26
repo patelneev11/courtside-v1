@@ -2067,6 +2067,69 @@ paths:
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /ai-coach/consent:
+    put:
+      operationId: grantAiCoachConsent
+      tags: [AI Coach]
+      summary: Grant AI Coach clip analysis consent
+      description: >-
+        Requires a screened adult player. Accept an affirmative video and health grant for this analysis purpose only under the current approved consent policy version. The server records the grant. A replay of a prior grant must not restore revoked consent or restart old work.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantAiCoachConsentInput'
+      responses:
+        '204':
+          description: Grant AI Coach clip analysis consent
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'CONSENT_VERSION_MISMATCH, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: revokeAiCoachConsent
+      tags: [AI Coach]
+      summary: Revoke AI Coach clip analysis consent
+      description: >-
+        Owner-only, even after age eligibility or entitlement changes. Atomically revoke current consent and fence grants, dispatch, retries, playback and result publication for jobs bound to it. Return success if no active grant remains. Revocation does not delete stored clips; use the clip or job deletion operation.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: Revoke AI Coach clip analysis consent
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, CSRF_INVALID'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
   /ai-coach/clips/uploads:
     post:
       operationId: createAiCoachClipUpload
@@ -3429,6 +3492,14 @@ components:
       required: [id]
       properties:
         id: { type: string, format: uuid }
+    GrantAiCoachConsentInput:
+      type: object
+      additionalProperties: false
+      required: [policyVersion, video, health]
+      properties:
+        policyVersion: { type: string, minLength: 1, maxLength: 64, description: Version of the approved consent notice presented to the player. }
+        video: { type: boolean, const: true, description: Affirmative consent to video processing for AI Coach clip analysis. }
+        health: { type: boolean, const: true, description: Affirmative consent to health data processing for AI Coach clip analysis only. }
     CreateClipUploadInput:
       type: object
       additionalProperties: false

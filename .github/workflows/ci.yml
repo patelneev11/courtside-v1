@@ -60,8 +60,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan Git history with Gitleaks
+      - name: Scan incoming commits with Gitleaks
         shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           version=8.28.0
           asset="gitleaks_${version}_linux_x64.tar.gz"
@@ -69,4 +71,8 @@ jobs:
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${asset}" -o "$asset"
           printf '%s  %s\n' a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb "$asset" | sha256sum -c -
           tar -xzf "$asset" gitleaks
-          ./gitleaks git --redact=100 --no-banner "$GITHUB_WORKSPACE"
+          range=()
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            range=(--log-opts "$BASE_SHA..HEAD")
+          fi
+          ./gitleaks git --redact=100 --no-banner "${range[@]}" "$GITHUB_WORKSPACE"

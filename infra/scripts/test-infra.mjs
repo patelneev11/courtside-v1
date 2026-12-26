@@ -327,6 +327,18 @@ test('Spend report aggregates weekly and month-to-date AWS and AI costs for mult
   assert.match(renderSpend(report), /All accounts \| Week \| \$62\.00 \| \$2\.00/);
 });
 
+test('Spend tracker requires both AI token counts and accepts explicit zeros without a clip count', () => {
+  const ledger = json('spend/sample-weekly-spend.json');
+  for (const key of ['inputTokens', 'outputTokens']) {
+    const row = { ...ledger.ai[0] };
+    delete row[key];
+    assert.throws(() => buildSpendReport({ ...ledger, ai: [row] }), new RegExp(`Invalid quantity for ${key}`));
+  }
+  const { date, account, model } = ledger.ai[0];
+  const report = buildSpendReport({ ...ledger, ai: [{ date, account, model, inputTokens: 0, outputTokens: 0 }] });
+  assert.equal(report.global.weekly.aiUsd, 0);
+});
+
 test('Spend totals account for calendar boundaries, empty usage and exact thresholds', () => {
   const ledger = json('spend/sample-weekly-spend.json');
   ledger.weekStart = '2026-06-29';

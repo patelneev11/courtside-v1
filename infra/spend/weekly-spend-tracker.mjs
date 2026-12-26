@@ -20,8 +20,8 @@ const amountFrom = (record, key, optional = false) => {
   if (!isAmount(value)) throw new Error(`Invalid amount for ${key}.`);
   return value;
 };
-const quantityFrom = (record, key) => {
-  const value = record[key] === undefined ? 0 : record[key];
+const quantityFrom = (record, key, optional = false) => {
+  const value = optional && record[key] === undefined ? 0 : record[key];
   if (!isQuantity(value)) throw new Error(`Invalid quantity for ${key}.`);
   return value;
 };
@@ -29,7 +29,7 @@ const quantityFrom = (record, key) => {
 export function aiUsageCost(record, rates) {
   const tokensIn = quantityFrom(record, 'inputTokens');
   const tokensOut = quantityFrom(record, 'outputTokens');
-  const clips = quantityFrom(record, 'clips');
+  const clips = quantityFrom(record, 'clips', true);
   const clipUnit = amountFrom(rates, 'usdPerClip', clips === 0);
   const cost = (tokensIn / 1e6) * amountFrom(rates, 'usdPerMillionInputTokens') +
     (tokensOut / 1e6) * amountFrom(rates, 'usdPerMillionOutputTokens') + clips * clipUnit;

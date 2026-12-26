@@ -6,6 +6,7 @@
   "scripts": {
     "start": "expo start",
     "lint": "eslint .",
+    "pretypecheck": "npm run build --workspace @courtside/ui",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "test": "vitest run",
     "build": "expo export"

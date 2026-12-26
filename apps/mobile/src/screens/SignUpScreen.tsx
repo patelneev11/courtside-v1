@@ -1,17 +1,17 @@
-import { useRef, useState, type KeyboardEvent } from "react";
-import { findNodeHandle, AccessibilityInfo, Platform, Pressable, View, type TextInput } from "react-native";
-import { Alert, Button, Card, Text, useTheme } from "@courtside/ui/native";
-import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
+import { useRef, useState } from "react";
+import { View, type TextInput } from "react-native";
+import { Alert, Button, Card, Text } from "@courtside/ui/native";
+import { spacing } from "@courtside/ui/tokens";
 import { ApiError, signUp, type Account, type SignUpRole } from "../api/auth";
 import { AuthInput } from "./AuthInput";
 import { RouteHeading } from "./RouteHeading";
-import { ageIneligibleMessage, birthDateError, birthDateHelp, emailError, nameError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
+import { ageIneligibleMessage, birthDateError, birthDateHelp, emailError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
 
-const roles = [
-  { value: "player", label: "I'm a player", description: "Book courts, lessons and classes." },
-  { value: "coach", label: "I'm a coach", description: "Set up your profile to teach on Courtside." },
-] as const;
-const roleBorderWidths = { selected: 2, unselected: 1 };
+function formatBirthDate({ month, day, year }: { month: string; day: string; year: string }) {
+  if (!month || !day || !year) return "";
+  if (!/^\d{1,2}$/.test(month) || !/^\d{1,2}$/.test(day) || !/^\d{4}$/.test(year)) return "-";
+  return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+}
 
 export function SignupAgeNotice({ onSignIn }: { onSignIn: () => void }) {
   return (
@@ -23,67 +23,52 @@ export function SignupAgeNotice({ onSignIn }: { onSignIn: () => void }) {
   );
 }
 
-export function SignUpScreen({ onCreated, onAgeBlocked, onSwitch }: {
+export function SignUpScreen({ role, onRoleChange, onCreated, onAgeBlocked, onSwitch }: {
+  role: SignUpRole;
+  onRoleChange: (role: SignUpRole) => void;
   onCreated: (account: Account, role: SignUpRole) => void;
   onAgeBlocked: () => void;
   onSwitch: () => void;
 }) {
-  const theme = useTheme();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [dateOfBirth, setDateOfBirth] = useState("");
-  const [role, setRole] = useState<SignUpRole>();
+  const [birthDate, setBirthDate] = useState({ month: "", day: "", year: "" });
   const nameInput = useRef<TextInput>(null);
   const emailInput = useRef<TextInput>(null);
   const passwordInput = useRef<TextInput>(null);
-  const birthDateInput = useRef<TextInput>(null);
-  const roleInput = useRef<View>(null);
-  const coachInput = useRef<View>(null);
+  const monthInput = useRef<TextInput>(null);
+  const dayInput = useRef<TextInput>(null);
+  const yearInput = useRef<TextInput>(null);
+  const birthDateErrorPart = !birthDate.month ? "month" : !birthDate.day ? "day" : !birthDate.year ? "year" : "month";
   const { loading, error, errorCode, clearError, fields, editField, submit } = useAuthForm((field) => {
-    const target = { name: nameInput, email: emailInput, password: passwordInput, dateOfBirth: birthDateInput, role: roleInput }[field].current;
-    if (field === "role" && Platform.OS !== "web") {
-      const handle = findNodeHandle(role === "coach" ? coachInput.current : roleInput.current);
-      if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
-    } else if (field === "role" && role === "coach") {
-      coachInput.current?.focus();
-    } else {
-      target?.focus();
-    }
+    const birthDateInput = { month: monthInput, day: dayInput, year: yearInput }[birthDateErrorPart];
+    const target = { name: nameInput, email: emailInput, password: passwordInput, dateOfBirth: birthDateInput }[field];
+    target.current?.focus();
   });
 
-  function selectRole(value: SignUpRole) {
-    setRole(value);
-    editField("role");
+  function changeRole(value: SignUpRole) {
+    onRoleChange(value);
     if (errorCode === "ROLE_INELIGIBLE" && value === "player") clearError();
   }
 
-  function handleRoleKeyDown(event: KeyboardEvent, index: number) {
-    if (loading) return;
-    if (event.key === " " || event.key === "Spacebar") {
-      event.preventDefault();
-      selectRole(roles[index].value);
-      return;
-    }
-    const direction = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
-    if (!direction) return;
-    event.preventDefault();
-    const next = (index + direction + roles.length) % roles.length;
-    selectRole(roles[next].value);
-    (next === 0 ? roleInput : coachInput).current?.focus();
+  function editBirthDate(part: keyof typeof birthDate, value: string) {
+    const next = { ...birthDate, [part]: value };
+    setBirthDate(next);
+    editField("dateOfBirth", birthDateError(formatBirthDate(next)));
   }
 
   function createAccount() {
+    const dateOfBirth = formatBirthDate(birthDate);
     void submit(
       {
-        name: nameError(name), email: emailError(email, "signup"), password: passwordError(password, "signup"),
-        dateOfBirth: birthDateError(dateOfBirth), role: role ? undefined : "Choose player or coach.",
+        name: undefined, email: emailError(email, "signup"), password: passwordError(password, "signup"),
+        dateOfBirth: birthDateError(dateOfBirth),
       },
       async () => {
-        if (!role) return;
         let account: Account;
         try {
-          account = await signUp({ name: name.trim(), email: email.trim(), password, role, dateOfBirth });
+          account = await signUp({ ...(name.trim() ? { name: name.trim() } : {}), email: email.trim(), password, role, dateOfBirth });
         } catch (cause) {
           if (!(cause instanceof ApiError && cause.code === "AGE_INELIGIBLE")) throw cause;
           onAgeBlocked();
@@ -98,22 +83,18 @@ export function SignUpScreen({ onCreated, onAgeBlocked, onSwitch }: {
     <View style={{ gap: spacing.lg }}>
       <RouteHeading>Create your account</RouteHeading>
       {error && <Alert variant="error">{error}</Alert>}
-      {errorCode === "ROLE_INELIGIBLE" && (
-        <Button variant="secondary" onPress={() => {
-          selectRole("player");
-          if (Platform.OS === "web") roleInput.current?.focus();
-          else {
-            const handle = findNodeHandle(roleInput.current);
-            if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
-          }
-        }}>Sign up as a player</Button>
-      )}
+      <View style={{ gap: spacing.xs }}>
+        <Text>Signing up as a {role}.</Text>
+        <Button variant="secondary" disabled={loading} onPress={() => changeRole(role === "player" ? "coach" : "player")}>
+          {role === "player" ? "Switch to coach" : errorCode === "ROLE_INELIGIBLE" ? "Sign up as a player" : "Switch to player"}
+        </Button>
+      </View>
       <Card>
         <View style={{ gap: spacing.md }}>
           <AuthInput
-            ref={nameInput} label="Name" placeholder="Your name" required disabled={loading}
+            ref={nameInput} label="Name (optional)" placeholder="Your name" disabled={loading}
             autoComplete="name" returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => emailInput.current?.focus()}
-            value={name} error={fields.name} onChangeText={(value) => { setName(value); editField("name", nameError(value)); }}
+            value={name} error={fields.name} onChangeText={(value) => { setName(value); editField("name"); }}
           />
           <AuthInput
             ref={emailInput} label="Email" placeholder="you@example.com" type="email" required disabled={loading}
@@ -123,46 +104,33 @@ export function SignUpScreen({ onCreated, onAgeBlocked, onSwitch }: {
           <AuthInput
             ref={passwordInput} label="Password" placeholder="Enter a password" type="password" required disabled={loading}
             autoComplete="new-password" returnKeyType="next" submitBehavior="submit"
-            onSubmitEditing={() => birthDateInput.current?.focus()} helperText={passwordHelp}
+            onSubmitEditing={() => monthInput.current?.focus()} helperText={passwordHelp}
             value={password} error={fields.password} onChangeText={(value) => { setPassword(value); editField("password", passwordError(value, "signup")); }}
           />
-          <AuthInput
-            ref={birthDateInput} label="Date of birth" placeholder="YYYY-MM-DD" required disabled={loading}
-            autoComplete="birthdate-full" returnKeyType="done" submitBehavior="submit"
-            onSubmitEditing={createAccount} helperText={birthDateHelp}
-            value={dateOfBirth} error={fields.dateOfBirth}
-            onChangeText={(value) => { setDateOfBirth(value); editField("dateOfBirth", birthDateError(value)); }}
-          />
-          <View style={{ gap: spacing.xs }}>
-            <Text variant="label">How will you use Courtside?</Text>
-            <View accessibilityRole="radiogroup" accessibilityLabel="How will you use Courtside?" style={{ gap: spacing.sm }}>
-              {roles.map(({ value, label, description }, index) => (
-                <Pressable
-                  key={value}
-                  ref={index === 0 ? roleInput : coachInput}
-                  accessibilityRole="radio"
-                  accessibilityLabel={`${label}. ${description} ${index + 1} of 2`}
-                  aria-checked={role === value}
-                  accessibilityState={{ checked: role === value, selected: role === value }}
-                  {...(Platform.OS === "web" ? {
-                    tabIndex: (role ? role === value : index === 0) ? 0 : -1,
-                    onKeyDown: (event: KeyboardEvent) => handleRoleKeyDown(event, index),
-                  } : {})}
-                  disabled={loading}
-                  onPress={() => selectRole(value)}
-                  style={{
-                    minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center",
-                    paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
-                    borderRadius: radii.control, borderWidth: roleBorderWidths[role === value ? "selected" : "unselected"],
-                    borderColor: role === value ? theme.primary : theme.border, backgroundColor: theme.background,
-                  }}
-                >
-                  <Text variant="label">{role === value ? `◉ ${label} · Selected` : `○ ${label}`}</Text>
-                  <Text variant="caption">{description}</Text>
-                </Pressable>
-              ))}
-            </View>
-            {fields.role && <Alert variant="error">{fields.role}</Alert>}
+          <View style={{ gap: spacing.sm }}>
+            <Text variant="label">Date of birth</Text>
+            <Text variant="caption">{birthDateHelp}</Text>
+            <AuthInput
+              ref={monthInput} label="Month" placeholder="MM" type="number" required disabled={loading}
+              autoComplete="birthdate-month" returnKeyType="next" submitBehavior="submit"
+              onSubmitEditing={() => dayInput.current?.focus()} value={birthDate.month}
+              error={birthDateErrorPart === "month" ? fields.dateOfBirth : undefined}
+              onChangeText={(value) => editBirthDate("month", value)}
+            />
+            <AuthInput
+              ref={dayInput} label="Day" placeholder="DD" type="number" required disabled={loading}
+              autoComplete="birthdate-day" returnKeyType="next" submitBehavior="submit"
+              onSubmitEditing={() => yearInput.current?.focus()} value={birthDate.day}
+              error={birthDateErrorPart === "day" ? fields.dateOfBirth : undefined}
+              onChangeText={(value) => editBirthDate("day", value)}
+            />
+            <AuthInput
+              ref={yearInput} label="Year" placeholder="YYYY" type="number" required disabled={loading}
+              autoComplete="birthdate-year" returnKeyType="done" submitBehavior="submit"
+              onSubmitEditing={createAccount} value={birthDate.year}
+              error={birthDateErrorPart === "year" ? fields.dateOfBirth : undefined}
+              onChangeText={(value) => editBirthDate("year", value)}
+            />
           </View>
           <Button size="lg" loading={loading} onPress={createAccount}>
             {loading ? "Creating account" : "Create account"}

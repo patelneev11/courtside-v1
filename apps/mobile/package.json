@@ -6,12 +6,17 @@
   "scripts": {
     "start": "expo start",
     "lint": "eslint .",
+    "pretypecheck": "npm run build --workspace @courtside/ui",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "test": "vitest run",
     "build": "expo export"
   },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
+    "@courtside/ui": "0.1.0",
+    "@stripe/react-stripe-js": "^5.4.1",
+    "@stripe/stripe-js": "^8.6.0",
+    "@stripe/stripe-react-native": "0.50.3",
     "expo": "~54.0.38",
     "expo-dev-client": "~6.0.21",
     "expo-font": "~14.0.11",
@@ -22,9 +27,11 @@
     "react-dom": "19.1.0",
     "react-native": "0.81.5",
     "react-native-safe-area-context": "~5.6.0",
+    "react-native-screens": "~4.16.0",
     "react-native-web": "^0.21.0"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.1",
     "@types/react": "~19.1.0",
     "eslint": "^9.39.0",

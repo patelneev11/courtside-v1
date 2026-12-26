@@ -266,6 +266,14 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
   });
 
+  it("focuses modal content on web without asking for a native node handle", () => {
+    Platform.OS = "web";
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    render(<Modal open title="Booking" onClose={vi.fn()} />);
+    expect(focus.mock.contexts).toContain(screen.getByRole("heading", { name: "Booking" }));
+    expect(findNodeHandle).not.toHaveBeenCalled();
+  });
+
   it("labels and sizes native photos and initials, including absent names", () => {
     const theme = getTheme(mode);
     render(<ThemeProvider mode={mode}>

@@ -2,6 +2,7 @@
   "expo": {
     "name": "Courtside",
     "slug": "courtside",
+    "scheme": "courtside",
     "userInterfaceStyle": "automatic",
     "ios": { "bundleIdentifier": "com.courtside.app" },
     "android": { "package": "com.courtside.app" },

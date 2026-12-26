@@ -1,9 +1,12 @@
 # Courtside mobile
 
-Run with Node 24 and npm 10:
+Run with Node 24 and npm 10. Install from the repository root and build the
+shared UI workspace before launching or checking the app:
 
 ```sh
-npm install
+npm install --workspace @courtside/mobile --workspace @courtside/ui
+npm run build --workspace @courtside/ui -- --skipLibCheck
+cd apps/mobile
 npm run start
 npm run lint
 npm run typecheck
@@ -23,13 +26,13 @@ The auth adapter follows [the Foundation OpenAPI contract](https://github.com/pa
 `POST /api/v1/auth/signup` sends the required birth date for server-side age
 screening and creates the account without a session. The role setup screen
 offers sign-in to continue; `POST /api/v1/auth/login` requests a bearer session.
-Profile editing is outside this scaffold. The app restores saved
-native sessions with `GET /api/v1/auth/session` and revokes them with
+The app restores saved native sessions with `GET /api/v1/auth/session` and revokes them with
 `POST /api/v1/auth/logout`. Expo SecureStore holds the native credential;
 the Expo web preview keeps it in memory only. Tests mock HTTP; they do not
 verify a deployed API. Replace the local adapter when a generated client is available.
 
-TypeScript, Metro and Vitest prefer the real `@courtside/ui` native and token
-sources from PR #5. The app-local compatibility files are only used while
-that package is absent from the checkout. Auth inputs keep using the local
-extension for focus and autofill until the shared native Input supports them.
+Bookings accept Stripe sandbox payments only. Set
+`EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY` to a test-mode publishable key (`pk_test_…`)
+from the same sandbox as the API. Do not use a Stripe secret key. For native
+PaymentSheet, rebuild the Expo development client after installing the SDK.
+Free bookings and club-site bookings do not require a publishable key.

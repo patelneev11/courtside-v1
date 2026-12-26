@@ -8,13 +8,13 @@ import { adult, NOW, request, terms } from './helpers.js';
 const owner = { userId: 'user-1' };
 const other = { userId: 'user-2' };
 const file = { contentType: 'video/mp4', sizeBytes: 5_000 };
-const measured = { ...file, durationMs: 3_000 };
+const measured = { ...file, method: 'PUT', durationMs: 3_000 };
 const ttl = 1_000;
 
 function setup() {
   const subject = structuredClone(adult);
   const uploads = new InMemoryClipUploads(ttl);
-  const subjects = { subject: async () => subject };
+  const subjects = { subject: () => subject };
   const store = new InMemoryJobStore({ ...subjects, upload: uploads.upload.bind(uploads) });
   const api = createClipApi({ store, subjects, uploads, termsFor: () => terms({}, { monthlyAnalyses: 1 }) });
   return { api, uploads, store, subject };
@@ -38,6 +38,8 @@ describe('sandbox clip API', () => {
     const input = request({ uploadId: grant.uploadId });
 
     expect(await api.admit(owner, input)).toMatchObject({ status: 404, body: { reason: 'upload_not_found' } });
+    expect(uploads.complete(grant.url.split('?')[0]!, measured, NOW)).toBe(false);
+    expect(uploads.complete(grant.url, { ...measured, method: 'POST' }, NOW)).toBe(false);
     expect(uploads.complete(grant.url, { ...measured, sizeBytes: 1 }, NOW)).toBe(false);
     expect(uploads.complete(grant.url, { ...measured, contentType: 'video/webm' }, NOW)).toBe(false);
     expect(uploads.complete(grant.url, measured, NOW)).toBe(true);
@@ -55,6 +57,23 @@ describe('sandbox clip API', () => {
     expect(await store.pendingOutbox()).toEqual([body.jobId]);
     await store.deleteUserData(owner.userId, NOW);
     expect(await api.poll(owner, body.jobId)).toEqual({ status: 404, body: { reason: 'job_not_found' } });
+  });
+
+  it.each([
+    { url: 'http://attacker' },
+    { url: 'https://sandbox-uploads.invalid.attacker.invalid/clips/file' },
+    { expiresAt: NOW + 7 * 86_400_000 },
+    { expiresAt: NOW },
+    { method: 'POST' },
+    { headers: { 'Content-Type': 'video/webm', 'Content-Length': '5000' } },
+    { headers: { 'Content-Type': 'video/mp4', 'Content-Length': '1' } },
+  ])('does not forward invalid signer grants: %j', async (override) => {
+    const { api, uploads } = setup();
+    const presign = uploads.presign.bind(uploads);
+    vi.spyOn(uploads, 'presign').mockImplementation(async (...args) => ({
+      ...await presign(...args), ...override,
+    }) as ClipUploadGrant);
+    expect(await api.presign(owner, file)).toEqual({ status: 502, body: { reason: 'invalid_upload_grant' } });
   });
 
   it('rejects unauthenticated, invalid, over-limit, expired and unconsented requests', async () => {

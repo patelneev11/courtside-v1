@@ -55,7 +55,7 @@ export const newStore = ({
   uploads = [uploadRecord(), uploadRecord({ uploadId: 'upload-2', ownerUserId: 'user-2' })] as unknown[],
 } = {}) =>
   new InMemoryJobStore({
-    subject: async () => subject,
+    subject: () => subject as Record<string, unknown> | undefined,
     upload: async (uploadId) => uploads.find((upload) => (upload as UploadRecord).uploadId === uploadId),
   });
 

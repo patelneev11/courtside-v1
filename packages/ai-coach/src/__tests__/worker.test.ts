@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROVIDER_INSTRUCTIONS, readUntrusted } from '../boundary.js';
+import { createClipApi } from '../api.js';
+import { MAX_HUD_STROKES, MAX_PROVIDER_RESULT_BYTES, MAX_SWING_POINTS_PER_STROKE } from '../limits.js';
 import { ProviderError, type ClipProvider, type ProviderInput } from '../ports.js';
 import { publishOutbox } from '../publisher.js';
 import { describeError, describeMessage } from '../redact.js';
 import { INJURY_REFERRAL_FEEDBACK } from '../safety.js';
 import { FEEDBACK_TEMPLATES, type ProviderResult } from '../schema.js';
+import { InMemoryClipUploads } from '../sandbox/uploads.js';
 import { expireOverdueJobs, processDelivery, runWorker } from '../worker.js';
 import { adult, mock, NOW, provider, request, setup, terms, usage } from './helpers.js';
 
@@ -43,8 +46,9 @@ const failsOnce = (retryable: boolean) => {
 const altered = (alter: (result: Omit<ProviderResult, 'feedback'> & { feedback: string[]; safety?: unknown }) => void) =>
   provider(async (input) => {
     const response = await mock.analyze(input);
-    alter(response.result);
-    return response;
+    const result = JSON.parse(response.result);
+    alter(result);
+    return { ...response, result: JSON.stringify(result) };
   });
 
 describe('worker', () => {
@@ -216,7 +220,7 @@ describe('worker', () => {
         (input) =>
           new Promise((resolve, reject) => {
             input.signal.addEventListener('abort', () => {
-              if (settles === 'resolves') resolve({ result: {}, usage });
+              if (settles === 'resolves') resolve({ result: '{}', usage });
               else reject(new DOMException('aborted', 'AbortError'));
             });
           }),
@@ -363,9 +367,63 @@ describe('worker', () => {
   );
 
   it('fails on a malformed provider result', async () => {
-    const context = await admitted(provider(async () => ({ result: { strokes: 'none' }, usage })));
+    const context = await admitted(provider(async () => ({ result: '{"strokes":"none"}', usage })));
     await deliver(context);
 
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
+  });
+
+  it.each([101, 201])('fails and reports a %d micro-USD overrun while retaining actual spend', async (cost) => {
+    const context = await admitted(provider(async (input) => ({
+      ...(await mock.analyze(input)), usage: { ...usage, modelCostMicroUsd: cost - usage.videoCostMicroUsd },
+    })));
+    await deliver(context);
+    expect(await job(context)).toMatchObject({
+      status: 'failed', failureReason: 'cost_overrun', attempts: 1, committedMicroUsd: cost,
+    });
+    expect((await job(context)).result).toBeUndefined();
+    expect(context.events[0]).toMatchObject({ type: 'model_call', costMicroUsd: cost, overrun: true });
+  });
+
+  it('cannot settle the same call twice', async () => {
+    const context = await admitted();
+    await context.store.claim('job-1', 'owner', NOW, 1_000);
+    await context.store.startAttempt('job-1', 'owner', NOW);
+    expect(await context.store.settleCall('job-1', 'owner', 1, 120, NOW)).toBe(true);
+    expect(await context.store.settleCall('job-1', 'owner', 1, 0, NOW)).toBe(false);
+    expect(await job(context)).toMatchObject({ committedMicroUsd: 120 });
+  });
+
+  it.each<[string, (r: ProviderResult) => void]>([
+    ['100,000 strokes', (r: ProviderResult) => { r.strokes = Array(100_000).fill(r.strokes[0]); }],
+    ['too many strokes within the byte limit', (r: ProviderResult) => { r.strokes = Array(MAX_HUD_STROKES + 1).fill(r.strokes[0]); }],
+    ['too many points within the byte limit', (r: ProviderResult) => {
+      r.strokes[0]!.swingPath = Array(MAX_SWING_POINTS_PER_STROKE + 1).fill(r.strokes[0]!.swingPath[0]);
+    }],
+  ])('does not serve a HUD with %s', async (label, alter) => {
+    const context = await admitted(provider(async (input) => {
+      const response = await mock.analyze(input);
+      const result = JSON.parse(response.result) as ProviderResult;
+      alter(result);
+      const raw = JSON.stringify(result);
+      expect(Buffer.byteLength(raw) <= MAX_PROVIDER_RESULT_BYTES).toBe(label !== '100,000 strokes');
+      return { ...response, result: raw };
+    }));
+    await deliver(context);
+    const api = createClipApi({
+      store: context.store, uploads: new InMemoryClipUploads(1_000), subjects: { subject: () => adult }, termsFor: () => terms(),
+    });
+    const { body } = await api.poll({ userId: 'user-1' }, 'job-1');
+    expect(body).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
+    expect(body).not.toHaveProperty('result');
+  });
+
+  it('rejects a valid HUD padded past the UTF-8 byte limit before parsing', async () => {
+    const context = await admitted(provider(async (input) => {
+      const response = await mock.analyze(input);
+      return { ...response, result: response.result.padEnd(MAX_PROVIDER_RESULT_BYTES + 1, ' ') };
+    }));
+    await deliver(context);
     expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
   });
 
@@ -608,6 +666,25 @@ describe('worker', () => {
       status: 'failed', failureReason: 'consent_withdrawn', attempts: 0, committedMicroUsd: 0,
     });
     expect(context.queue.size).toBe(0);
+  });
+
+  it('does not call the provider if consent is withdrawn as the worker starts the attempt', async () => {
+    const analyze = vi.fn(mock.analyze.bind(mock));
+    const subject = structuredClone(adult);
+    const context = setup({ mode: 'mock', analyze }, subject);
+    await context.store.admit('user-1', request({ statedInjuries: ['knee injury'] }), terms(), NOW);
+    await publishOutbox(context.store, context.queue);
+    const start = context.store.startAttempt.bind(context.store);
+    vi.spyOn(context.store, 'startAttempt').mockImplementationOnce((...args) => {
+      subject.consent.video = false;
+      return start(...args);
+    });
+    await deliver(context);
+
+    expect(analyze).not.toHaveBeenCalled();
+    expect(await job(context)).toMatchObject({
+      status: 'failed', failureReason: 'consent_withdrawn', attempts: 0, committedMicroUsd: 0,
+    });
   });
 
   it('releases the unused reservation once a job finishes', async () => {

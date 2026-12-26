@@ -2,7 +2,7 @@ import { checkConsent, type AdmissionTerms, type RejectionReason } from './admis
 import type { JobStore } from './ports.js';
 import type { AdmissionRecords } from './records.js';
 import type { ClipAnalysisJob, ClipAnalysisResult, FailureReason, JobStatus } from './schema.js';
-import { clipUploadRequestSchema, type ClipUploads } from './upload.js';
+import { clipUploadRequestSchema, validateClipUploadGrant, type ClipUploads } from './upload.js';
 
 export interface ClipJobView {
   jobId: string;
@@ -53,7 +53,12 @@ export function createClipApi(deps: {
       if (!consent.ok) return reject(consent.reason);
       const { limits } = await deps.termsFor(session.userId);
       if (parsed.data.sizeBytes > limits.maxClipBytes) return reject('clip_too_large');
-      return { status: 201, body: await deps.uploads.presign(session.userId, parsed.data, Date.now()) };
+      const issuedAt = Date.now();
+      const grant = await deps.uploads.presign(session.userId, { ...parsed.data }, issuedAt);
+      const validated = validateClipUploadGrant(grant, parsed.data, issuedAt, Date.now());
+      return validated
+        ? { status: 201, body: validated }
+        : { status: 502, body: { reason: 'invalid_upload_grant' } };
     },
 
     async admit(session: Session, input: unknown) {

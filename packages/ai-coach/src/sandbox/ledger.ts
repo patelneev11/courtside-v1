@@ -5,21 +5,22 @@ export const isTerminal = ({ status }: ClipAnalysisJob) => status === 'succeeded
 
 /** Reservation and quota are carried by the job row; call entries keep actual spend by UTC period. */
 export class ReservationLedger {
-  private readonly calls = new Map<string, Map<number, { recordedAt: number; costMicroUsd: number }>>();
+  private readonly calls = new Map<string, Map<number, { recordedAt: number; costMicroUsd: number; settled: boolean }>>();
 
   commit(job: ClipAnalysisJob, now: number) {
     let calls = this.calls.get(job.id);
     if (!calls) this.calls.set(job.id, calls = new Map());
-    calls.set(job.attempts, { recordedAt: now, costMicroUsd: job.worstCaseCallMicroUsd });
+    calls.set(job.attempts, { recordedAt: now, costMicroUsd: job.worstCaseCallMicroUsd, settled: false });
     job.committedMicroUsd += job.worstCaseCallMicroUsd;
   }
 
   settle(job: ClipAnalysisJob, attempt: number, actualCostMicroUsd: number): boolean {
     if (!Number.isSafeInteger(actualCostMicroUsd) || actualCostMicroUsd < 0) return false;
     const call = this.calls.get(job.id)?.get(attempt);
-    if (!call) return false;
+    if (!call || call.settled) return false;
     job.committedMicroUsd += actualCostMicroUsd - call.costMicroUsd;
     call.costMicroUsd = actualCostMicroUsd;
+    call.settled = true;
     return true;
   }
 

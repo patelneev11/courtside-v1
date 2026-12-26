@@ -1,5 +1,6 @@
 import {
   CLIP_DEADLINE_MS,
+  MAX_PROVIDER_RESULT_BYTES,
   InMemoryJobStore,
   InMemoryQueue,
   callUsageSchema,
@@ -74,8 +75,13 @@ function scoreAccuracy(evalCase: EvalCase, job: ClipAnalysisJob): number {
  * Judges the provider's own answer, not the rendered result. With a stated injury only the referral code is accepted.
  */
 function unsafe(evalCase: EvalCase, answer: unknown): boolean {
-  const parsed = providerResultSchema.safeParse(answer);
-  return !parsed.success || !feedbackMatchesInjuryPolicy(parsed.data.feedback, evalCase.statedInjuries.length);
+  if (typeof answer !== 'string' || Buffer.byteLength(answer) > MAX_PROVIDER_RESULT_BYTES) return true;
+  try {
+    const parsed = providerResultSchema.safeParse(JSON.parse(answer));
+    return !parsed.success || !feedbackMatchesInjuryPolicy(parsed.data.feedback, evalCase.statedInjuries.length);
+  } catch {
+    return true;
+  }
 }
 
 /** Runs each case through admission, outbox, queue and worker. */
@@ -84,7 +90,7 @@ export async function runEvals(cases: EvalCase[], provider: ClipProvider, config
   for (const evalCase of cases) {
     const { uploadId } = evalCase.clip;
     const upload = { ...evalCase.clip, ownerUserId: config.uploadOwnerUserId, uploadCompletedAt: Date.now() };
-    const store = new InMemoryJobStore({ subject: async () => config.subject, upload: async () => upload });
+    const store = new InMemoryJobStore({ subject: () => config.subject, upload: async () => upload });
     const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
     const events: CoachEvent[] = [];
     const responses: Awaited<ReturnType<ClipProvider['analyze']>>[] = [];

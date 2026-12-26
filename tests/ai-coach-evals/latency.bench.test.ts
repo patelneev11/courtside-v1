@@ -22,7 +22,7 @@ it.each([
 ])('benchmarks admission through authorized polling: $name', async ({ name, queueMs, callMs, retry, expectedMs, status }) => {
   vi.useFakeTimers();
   const uploads = new InMemoryClipUploads(1_000);
-  const subjects = { subject: async () => config.subject };
+  const subjects = { subject: () => config.subject };
   const store = new InMemoryJobStore({ ...subjects, upload: uploads.upload.bind(uploads) });
   const api = createClipApi({ store, uploads, subjects, termsFor: () => config.terms });
   const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
@@ -30,7 +30,7 @@ it.each([
   const file = { contentType: 'video/mp4', sizeBytes: 1_000 };
   const { body: grant } = await api.presign(session, file);
   const { url, uploadId } = grant as ClipUploadGrant;
-  expect(uploads.complete(url, { ...file, durationMs: 2_000 }, Date.now())).toBe(true);
+  expect(uploads.complete(url, { ...file, method: 'PUT', durationMs: 2_000 }, Date.now())).toBe(true);
   const admission = await api.admit(session, { idempotencyKey: 'benchmark', uploadId, statedInjuries: [] });
   expect(admission.status).toBe(202);
   const { jobId, admittedAt } = admission.body as ClipJobView;

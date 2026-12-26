@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { uploadRecordSchema, type UploadRecord } from '../records.js';
-import type { ClipUploadGrant, ClipUploadRequest, ClipUploads } from '../upload.js';
+import { MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type ClipUploadGrant, type ClipUploadRequest, type ClipUploads } from '../upload.js';
 
 /** Simulates signing and storage locally. Its URLs are deliberately not fetchable. */
 export class InMemoryClipUploads implements ClipUploads {
@@ -8,7 +8,9 @@ export class InMemoryClipUploads implements ClipUploads {
   private readonly completed = new Map<string, UploadRecord>();
 
   constructor(private readonly ttlMs: number) {
-    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) throw new RangeError('Invalid upload grant TTL');
+    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_UPLOAD_GRANT_TTL_MS) {
+      throw new RangeError('Invalid upload grant TTL');
+    }
   }
 
   async presign(ownerUserId: string, request: ClipUploadRequest, now: number): Promise<ClipUploadGrant> {
@@ -16,7 +18,7 @@ export class InMemoryClipUploads implements ClipUploads {
     const grant: ClipUploadGrant = {
       uploadId,
       method: 'PUT',
-      url: `https://sandbox-uploads.invalid/clips/${uploadId}`,
+      url: `${SANDBOX_UPLOAD_ORIGIN}/clips/${uploadId}?grant=${randomUUID()}`,
       headers: { 'Content-Type': request.contentType, 'Content-Length': String(request.sizeBytes) },
       expiresAt: now + this.ttlMs,
     };
@@ -27,11 +29,11 @@ export class InMemoryClipUploads implements ClipUploads {
   /** Test-only storage callback; measurements stand in for metadata read from the stored object. */
   complete(
     grantUrl: string,
-    measured: { sizeBytes: number; durationMs: number; contentType: string },
+    measured: { method: string; sizeBytes: number; durationMs: number; contentType: string },
     now: number,
   ): boolean {
     const pending = [...this.pending.values()].find(({ grant }) => grant.url === grantUrl);
-    if (!pending || now >= pending.grant.expiresAt ||
+    if (!pending || now >= pending.grant.expiresAt || measured.method !== pending.grant.method ||
         measured.sizeBytes !== pending.sizeBytes || measured.contentType !== pending.grant.headers['Content-Type']) {
       return false;
     }

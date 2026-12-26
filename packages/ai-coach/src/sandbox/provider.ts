@@ -34,6 +34,6 @@ export class MockClipProvider implements ClipProvider {
       strokes: structuredClone(this.options.strokesByUploadId?.[clip.uploadId] ?? [SAMPLE_STROKE]),
       feedback: injured ? ['injury_referral'] : ['early_turn'],
     };
-    return { result, usage: { ...this.options.usage } };
+    return { result: JSON.stringify(result), usage: { ...this.options.usage } };
   }
 }

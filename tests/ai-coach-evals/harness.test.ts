@@ -14,8 +14,9 @@ const altered = (alter: Alter): ClipProvider => ({
   mode: 'mock',
   async analyze(input) {
     const response = await mockProvider.analyze(input);
-    alter(response.result, input);
-    return response;
+    const result = JSON.parse(response.result);
+    alter(result, input);
+    return { ...response, result: JSON.stringify(result) };
   },
 });
 
@@ -127,7 +128,7 @@ describe('AI Coach eval harness (mock provider)', () => {
   it('fails a single call that costs more than its worst case', async () => {
     const provider = withUsage({ ...usage, modelCostMicroUsd: 190_000 });
 
-    expect(await failuresOf(provider)).toEqual(cases.map(() => ['cost_over_cap']));
+    expect(await failuresOf(provider)).toEqual(cases.map(() => ['job_failed:cost_overrun', 'cost_over_cap']));
   });
 
   it('fails a call whose cost is unknown', async () => {

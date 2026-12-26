@@ -19,8 +19,9 @@ npm run worker:sandbox   # one mock job end to end
 - Everything else (clip size and duration, tokens, worst-case cost, tier and global caps, retry backoff) is a required input with no default. Cap values need founder approval.
 - Money is integer micro-USD. Failed or timed-out calls, and calls with invalid usage, are charged at worst case.
 - A success needs complete HUD data inside the clip. Injury text is bounded by the input token limit, and a call reporting more tokens than its limits fails.
-- The worker re-reads consent before each attempt. Missing, withdrawn or changed consent ends the job without another provider call.
+- Attempt start checks current consent and commits the attempt atomically. Missing, withdrawn or changed consent ends the job without another provider call.
 - Providers return strict HUD data and allowlisted feedback codes, never player-facing prose or a safety block. The server renders its own templates, and with a stated injury serves only a fixed professional referral. It never echoes injury notes in the result.
+- The worker checks the raw JSON byte limit before parsing; HUD strokes and swing points have independent schema limits.
 - Providers receive fixed instructions and, separately, user text as delimited `untrustedData` (`src/boundary.ts`). Only `mock` and `sandbox` providers run.
 - Events carry no message bodies or error messages: a hash and byte length, or an error name and code.
 - `JobStore.deleteUserData` and `purgeFinishedBefore` erase personal data from jobs and keep the accounting. No retention period is set, and nothing calls them yet.
@@ -34,7 +35,7 @@ Wire `createClipApi` to the authenticated server session and server-owned `terms
 2. `admit(session, { uploadId, idempotencyKey, statedInjuries })` returns 202 for a new job or 200 for an idempotent replay. Job creation, monthly quota debit, worst-case spend reservation for both attempts and the outbox write happen together. Publish the outbox separately.
 3. `poll(session, jobId)` returns the public status and eventual HUD result or failure; jobs owned by someone else and erased jobs both return 404.
 
-The in-memory reservation ledger reconciles model and video cost by the UTC date of the call. Unknown costs stay charged at worst case. Unused reservations are released on completion or expiry; quota and incurred spend survive job data erasure.
+The in-memory reservation ledger reconciles model and video cost once per call, by the UTC date of the call. Unknown costs stay charged at worst case. Overruns are flagged and fail the job while retaining the incurred spend. Unused reservations are released on completion or expiry; quota and incurred spend survive job data erasure.
 
 ## Not built yet
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS } from './limits.js';
+import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, MAX_PROVIDER_RESULT_BYTES } from './limits.js';
 import {
   ProviderError,
   assertSandboxProvider,
@@ -111,10 +111,8 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   if (job.attempts >= MAX_ATTEMPTS) return finish({ status: 'failed', reason: 'attempts_exhausted' });
 
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
-  const consent = await store.hasCurrentConsent(job.userId, job.consentVersion);
-  if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
-  if (!consent) return finish({ status: 'failed', reason: 'consent_withdrawn' });
   const started = await store.startAttempt(job.id, owner, Date.now());
+  if (started === 'consent_withdrawn') return finish({ status: 'failed', reason: 'consent_withdrawn' });
   // Left on the queue: redelivery resolves whatever state the job is now in.
   if (!started || Date.now() >= started.lease!.expiresAt) return;
   job = started;
@@ -150,22 +148,37 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   }
 
   const usage = callUsageSchema.safeParse(response?.usage);
+  let overrun = false;
+  let settled = false;
   if (usage.success) {
     const costMicroUsd = usage.data.modelCostMicroUsd + usage.data.videoCostMicroUsd;
-    await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
-    deps.onEvent({ ...call, ...usage.data, estimated: false, costMicroUsd });
+    overrun = costMicroUsd > job.worstCaseCallMicroUsd ||
+      job.committedMicroUsd - job.worstCaseCallMicroUsd + costMicroUsd > job.reservedMicroUsd;
+    settled = await store.settleCall(job.id, owner, job.attempts, costMicroUsd, Date.now());
+    deps.onEvent({ ...call, ...usage.data, estimated: false, costMicroUsd, ...(overrun && { overrun: true }) });
   } else {
     deps.onEvent({ ...call, estimated: true, costMicroUsd: job.worstCaseCallMicroUsd });
   }
 
   if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
   if (!usage.success) return finish({ status: 'failed', reason: 'invalid_result' });
+  if (!settled) return;
+  if (overrun) return finish({ status: 'failed', reason: 'cost_overrun' });
   if (usage.data.inputTokens > job.maxInputTokens || usage.data.outputTokens > job.maxOutputTokens) {
     return finish({ status: 'failed', reason: 'token_limit_exceeded' });
   }
-  const result = providerResultSchema.safeParse(response.result);
+  let decoded: unknown;
+  try {
+    if (typeof response.result !== 'string' || Buffer.byteLength(response.result) > MAX_PROVIDER_RESULT_BYTES) {
+      return finish({ status: 'failed', reason: 'invalid_result' });
+    }
+    decoded = JSON.parse(response.result);
+  } catch {
+    return finish({ status: 'failed', reason: 'invalid_result' });
+  }
+  const result = providerResultSchema.safeParse(decoded);
   if (!result.success) {
-    const reason = providerResultShape.safeParse(response.result).success ? 'unsafe_result' : 'invalid_result';
+    const reason = providerResultShape.safeParse(decoded).success ? 'unsafe_result' : 'invalid_result';
     return finish({ status: 'failed', reason });
   }
   if (!fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });

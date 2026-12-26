@@ -23,7 +23,10 @@ export class InMemoryJobStore implements JobStore {
   private readonly ledger = new ReservationLedger();
   private sequence = 0;
 
-  constructor(private readonly records: AdmissionRecords) {}
+  /** The sandbox reads mutable consent synchronously so no callback can interleave before committing. */
+  constructor(private readonly records: Omit<AdmissionRecords, 'subject'> & {
+    subject: (userId: string) => Record<string, unknown> | null | undefined;
+  }) {}
 
   async admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
     const validated = validateRequest(input, terms);
@@ -88,14 +91,11 @@ export class InMemoryJobStore implements JobStore {
   async startAttempt(jobId: string, owner: string, now: number) {
     const job = this.require(jobId);
     if (!holdsLease(job, owner, now) || now >= job.deadlineAt || job.attempts >= MAX_ATTEMPTS) return null;
+    const consent = checkConsent(this.records.subject(job.userId));
+    if (!consent.ok || consent.consentVersion !== job.consentVersion) return 'consent_withdrawn' as const;
     job.attempts += 1;
     this.ledger.commit(job, now);
     return structuredClone(job);
-  }
-
-  async hasCurrentConsent(userId: string, admittedVersion: string) {
-    const consent = checkConsent(await this.records.subject(userId));
-    return consent.ok && consent.consentVersion === admittedVersion;
   }
 
   async settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number) {

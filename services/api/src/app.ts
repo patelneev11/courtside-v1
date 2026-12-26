@@ -213,7 +213,7 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
         }
         const input = parseProfileInput(coachProfileInput, await readJson(request));
         if (input.isPublic) {
-          if (store.requiresAgeScreening && !account.ageScreenedAt) throw new ApiError("AGE_INELIGIBLE");
+          if (!account.ageScreenedAt) throw new ApiError("AGE_INELIGIBLE");
           if (account.isMinor) throw new ApiError("MINOR_COACH_PUBLICATION_FORBIDDEN");
         }
         const saved = await store.putCoachProfile(user.id, input);

@@ -19,7 +19,7 @@ it("rejects starting a Postgres store without the service pool", async () => {
   }
 });
 
-describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVICE_DATABASE_URL)("PostgresAuthStore with the PR #4 schema", () => {
+describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVICE_DATABASE_URL)("PostgresAuthStore with the Phase 2 schema", () => {
   const auth = new Pool({ connectionString: TEST_AUTH_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const service = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2000 });
@@ -54,6 +54,10 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       const created = await signup(email);
       expect(created.status).toBe(201);
       const account = await created.json();
+      expect(account).not.toHaveProperty("ageScreenedAt");
+      const registered = await store.getUserByEmail(email);
+      expect(registered?.ageScreenedAt).toBeInstanceOf(Date);
+      expect((await store.getAccount(account.id))?.ageScreenedAt).toEqual(registered?.ageScreenedAt);
       for (const value of [email, email.toUpperCase()]) {
         const duplicate = await signup(value);
         expect(duplicate.status).toBe(409);
@@ -204,6 +208,16 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
         player.authorization);
       expect(availability.status).toBe(200);
       expect(await availability.json()).toEqual({ items: [], timezone: "UTC", nextCursor: null });
+      await service.query("UPDATE app.users SET age_screened_at = NULL WHERE id = $1", [coach.id]);
+      expect((await store.getAccount(coach.id))?.ageScreenedAt).toBeNull();
+      const unpublished = await request(coachPath, coach.authorization, "PUT", { isPublic: true });
+      expect(unpublished.status).toBe(403);
+      expect(await unpublished.json()).toMatchObject({ error: { code: "AGE_INELIGIBLE" } });
+      expect(await (await request(`/coaches?city=${suffix}&limit=1`, player.authorization)).json())
+        .toEqual({ items: [], nextCursor: null });
+      expect((await request(detail, player.authorization)).status).toBe(404);
+      expect((await request(detail + "/availability?startsAt=2030-01-01T10:00:00Z&endsAt=2030-01-01T11:00:00Z",
+        player.authorization)).status).toBe(404);
       const entitlements = await request("/me/entitlements", player.authorization);
       expect(entitlements.status).toBe(200);
       expect(await entitlements.json()).toEqual({

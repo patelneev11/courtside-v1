@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { createDeepLinkClubAdapter, createFakeClubAdapter } from "@courtside/integrations";
+import { createDeepLinkClubAdapter } from "@courtside/integrations";
 import { Pool } from "pg";
 import { createApiServer } from "./app.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
-import { createDelayedBookingFixture } from "./integrations/booking-fixture.js";
+import { createBookingClubFixture, createDelayedBookingFixture } from "./integrations/booking-fixture.js";
 
 const {
   AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
@@ -46,7 +46,7 @@ if (BOOKING_SANDBOX === "true") {
   const timezone = "America/Chicago";
   const slotRefs = ["sandbox-court-1", "sandbox-court-2"];
   const hour = 60 * 60 * 1000;
-  const adapter = createFakeClubAdapter({ clubId: id, slots: slotRefs.map((slotRef, index) => ({
+  const adapter = createBookingClubFixture({ clubId: id, slots: slotRefs.map((slotRef, index) => ({
     slotRef, startAt: new Date(start.getTime() + index * hour).toISOString(),
     endAt: new Date(start.getTime() + (index + 1) * hour).toISOString(),
     clubTimeZone: timezone, quote: { currency: "USD", amountMinor: 5000 },

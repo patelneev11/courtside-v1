@@ -14,10 +14,10 @@ npm start
 ```
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
-the PostgreSQL tests, apply PR #4's core migration to a disposable local database
+the PostgreSQL tests, apply both the core and Book & Profile migrations to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
 credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
-`courtside_service`. Runtime configuration:
+`courtside_service`. PostgreSQL mode requires both migrations. Runtime configuration:
 
 - `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
@@ -47,8 +47,8 @@ clears all sandbox state.
 Booking routes are disabled in Postgres mode until the follow-up migration can
 persist bookings, idempotency keys, Stripe events and the confirmation outbox
 under the appropriate database roles. The sandbox only enqueues notifications;
-it never sends them. The PR #10 club contract cannot release a hold directly;
-failed bookings retain unresolved holds and block conflicting attempts.
+it never sends them. On payment failure, adapters that support `releaseHold`
+can clear the hold; unresolved holds still block conflicting attempts.
 
 Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a

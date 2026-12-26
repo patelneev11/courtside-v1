@@ -10,7 +10,6 @@ import {
 } from "./types.js";
 
 export class MemoryAuthStore implements AuthStore {
-  readonly requiresAgeScreening = true;
   private users = new Map<string, UserRecord>();
   private sessions = new Map<string, Pick<AdapterSession, "userId" | "expires">>();
   private accounts = new Map<string, AdapterAccount>();

@@ -36,7 +36,6 @@ export type EntitlementRecord = { playerBilling?: MembershipBilling; coachBillin
 export type SavedProfile<T> = { profile: T; created: boolean };
 
 export interface AuthStore {
-  readonly requiresAgeScreening: boolean;
   healthCheck(): Promise<void>;
   register(input: Registration): Promise<AccountRecord>;
   createUser(user: AdapterUser): Promise<AdapterUser>;

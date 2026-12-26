@@ -11,6 +11,10 @@ import { ApiError } from "./schemas/auth.js";
 
 type ClubOperation = NonNullable<BookRecord["pendingClub"]>["operation"];
 type Release = "released" | "rejected" | "unresolved";
+type ReleasedHold = { status: "released"; holdRef: string };
+type HoldReleasingAdapter = ClubAdapter & {
+  releaseHold?(holdRef: string, requestId?: string): Promise<ClubWriteOutcome<ReleasedHold>>;
+};
 const outcome = { hold: "held", book: "booked", cancel: "cancelled" } as const;
 const feePercent = { qualis: 8, masters: 2, grand_slam: 0 } satisfies Record<PlayerTier, number>;
 const providerTimeoutMs = 2_000;
@@ -317,7 +321,7 @@ export class BookingService {
     }
   }
 
-  private async releaseResource(record: BookRecord, adapter?: ClubAdapter): Promise<Release> {
+  private async releaseResource(record: BookRecord, adapter?: HoldReleasingAdapter): Promise<Release> {
     if (record.pendingClub) return "unresolved";
     if (adapter && record.bookingRef) {
       if (!adapter.capabilities.cancellations) return "rejected";
@@ -326,7 +330,21 @@ export class BookingService {
       if (result.status !== "cancelled") return "rejected";
       record.bookingRef = undefined;
     }
-    if (record.holdRef) return "unresolved";
+    if (record.holdRef) {
+      const releaseHold = adapter?.releaseHold?.bind(adapter);
+      if (!adapter || !releaseHold) return "unresolved";
+      const { holdRef } = record;
+      const requestId = `${record.booking.id}:release-hold`;
+      let result: ClubWriteOutcome<ReleasedHold> | ClubReconciliationResult;
+      try {
+        result = await withinTimeout(() => releaseHold(holdRef, requestId));
+      } catch {
+        result = { status: "ambiguous", reconciliationRequired: true };
+      }
+      if (result.status === "ambiguous") result = await this.reconcile(adapter, requestId);
+      if (result.status !== "released" || result.holdRef !== holdRef) return "unresolved";
+      record.holdRef = undefined;
+    }
     record.resourceConfirmed = false;
     return "released";
   }

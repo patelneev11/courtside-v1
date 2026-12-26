@@ -5,13 +5,14 @@ import type { AccountUpdate, CoachProfile, PlayerProfile, PublicCoachProfile } f
 import { initialRating, type CoachProfileFields, type PlayerProfileFields } from "../schemas/profile.js";
 import {
   accountRecord, adapterUser, EmailAlreadyExists, entitlements,
-  type AccountRecord, type AuthStore, type CoachSearch, type Registration, type Role, type SessionUpdate,
+  type AccountRecord, type AuthStore, type CoachSearch, type Registration, type SessionUpdate,
   type UserRecord, type UserUpdate,
 } from "./types.js";
 
 const userColumns = 'u.id, u.name, u.email, u.email_verified AS "emailVerified", u.image';
-const accountColumns = `${userColumns}, u.is_minor AS "isMinor", NULL AS "ageScreenedAt",
+const appAccountColumns = `${userColumns}, u.is_minor AS "isMinor",
   u.created_at AS "createdAt", u.updated_at AS "updatedAt"`;
+const accountColumns = `${appAccountColumns}, u.age_screened_at AS "ageScreenedAt"`;
 const timestamps = 'created_at AS "createdAt", updated_at AS "updatedAt"';
 const publicCoachColumns = `user_id AS "userId", display_name AS "displayName", bio, certifications,
   playing_background AS "playingBackground", hourly_rate_cents AS "hourlyRateCents",
@@ -32,8 +33,6 @@ function serializeProfile<T extends { createdAt: Date; updatedAt: Date }>(row: T
 }
 
 export class PostgresAuthStore implements AuthStore {
-  readonly requiresAgeScreening = false;
-
   constructor(private readonly authPool: Pool, private readonly appPool: Pool, private readonly servicePool: Pool) {
     if (!servicePool) throw new Error("A PostgreSQL service pool (SERVICE_DATABASE_URL) is required.");
   }
@@ -53,15 +52,18 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async healthCheck() {
-    await Promise.all([this.authPool.query("SELECT 1"), this.appPool.query("SELECT 1"), this.servicePool.query("SELECT 1")]);
+    await Promise.all([
+      this.authPool.query("SELECT 1"), this.appPool.query("SELECT 1"),
+      this.servicePool.query("SELECT age_screened_at FROM app.users LIMIT 0"),
+    ]);
   }
 
   async register(input: Registration) {
     try {
       return await this.transaction(async (client) => {
         const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
-          `INSERT INTO app.users AS u (email, name, password_hash, is_minor)
-           VALUES ($1, $2, $3, $4) RETURNING ${accountColumns}`,
+          `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at)
+           VALUES ($1, $2, $3, $4, now()) RETURNING ${accountColumns}`,
           [input.email, input.name, input.passwordHash, input.isMinor],
         );
         await client.query("INSERT INTO app.user_roles (user_id, role) VALUES ($1, $2)", [user.id, input.role]);
@@ -153,28 +155,38 @@ export class PostgresAuthStore implements AuthStore {
     }, this.appPool);
   }
 
+  private async accountWithScreening(user: Omit<AccountRecord, "ageScreenedAt"> | undefined) {
+    if (!user) return null;
+    const { rows: [screening] } = await this.servicePool.query<Pick<AccountRecord, "ageScreenedAt">>(
+      'SELECT age_screened_at AS "ageScreenedAt" FROM app.users WHERE id = $1', [user.id],
+    );
+    return screening ? accountRecord({ ...user, ...screening }, user.roles) : null;
+  }
+
   async getAccount(userId: string) {
-    return this.asUser(userId, async (client) => {
-      const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash"> & { roles: Role[] }>(
-        `SELECT ${accountColumns},
+    const user = await this.asUser(userId, async (client) => {
+      const { rows } = await client.query<Omit<AccountRecord, "ageScreenedAt">>(
+        `SELECT ${appAccountColumns},
            ARRAY(SELECT role FROM app.user_roles WHERE user_id = u.id ORDER BY role) AS roles
          FROM app.users AS u WHERE u.id = $1`, [userId],
       );
-      return user ? accountRecord(user, user.roles) : null;
+      return rows[0];
     });
+    return this.accountWithScreening(user);
   }
 
   async updateAccount(userId: string, input: AccountUpdate) {
     if (input.name === undefined && input.image === undefined) return this.getAccount(userId);
-    return this.asUser(userId, async (client) => {
-      const { rows: [user] } = await client.query<AccountRecord>(
+    const user = await this.asUser(userId, async (client) => {
+      const { rows } = await client.query<Omit<AccountRecord, "ageScreenedAt">>(
         `UPDATE app.users AS u SET name = CASE WHEN $2 THEN $3 ELSE name END,
            image = CASE WHEN $4 THEN $5 ELSE image END WHERE id = $1
-         RETURNING ${accountColumns}, ARRAY(SELECT role FROM app.user_roles WHERE user_id = u.id ORDER BY role) AS roles`,
+         RETURNING ${appAccountColumns}, ARRAY(SELECT role FROM app.user_roles WHERE user_id = u.id ORDER BY role) AS roles`,
         [userId, input.name !== undefined, input.name, input.image !== undefined, input.image],
       );
-      return user ? accountRecord(user, user.roles) : null;
+      return rows[0];
     });
+    return this.accountWithScreening(user);
   }
 
   async getPlayerProfile(userId: string) {
@@ -246,23 +258,46 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
+  private async screenedCoaches(rows: PublicCoachProfile[]) {
+    if (rows.length === 0) return rows;
+    const { rows: screened } = await this.servicePool.query<{ id: string }>(
+      "SELECT id FROM app.users WHERE id = ANY($1::uuid[]) AND age_screened_at IS NOT NULL AND NOT is_minor",
+      [rows.map(({ userId }) => userId)],
+    );
+    const eligible = new Set(screened.map(({ id }) => id));
+    return rows.filter(({ userId }) => eligible.has(userId));
+  }
+
   async listCoaches(userId: string, { city, state, limit, offset }: CoachSearch) {
     return this.asUser(userId, async (client) => {
-      const { rows } = await client.query<PublicCoachProfile>(
-        `SELECT ${publicCoachColumns} FROM app.coach_directory
-         WHERE ($1::text IS NULL OR home_city = $1) AND ($2::text IS NULL OR home_state = $2)
-         ORDER BY user_id LIMIT $3 OFFSET $4`, [city, state, limit + 1, offset],
-      );
-      return rows;
+      const items: PublicCoachProfile[] = [];
+      const batchSize = limit + 1;
+      let remainingOffset = offset;
+      let after: string | null = null;
+      while (items.length < batchSize) {
+        const { rows }: { rows: PublicCoachProfile[] } = await client.query<PublicCoachProfile>(
+          `SELECT ${publicCoachColumns} FROM app.coach_directory
+           WHERE ($1::text IS NULL OR home_city = $1) AND ($2::text IS NULL OR home_state = $2)
+             AND ($3::uuid IS NULL OR user_id > $3)
+           ORDER BY user_id LIMIT $4`, [city, state, after, batchSize],
+        );
+        const eligible = await this.screenedCoaches(rows);
+        items.push(...eligible.slice(remainingOffset, remainingOffset + batchSize - items.length));
+        remainingOffset = Math.max(0, remainingOffset - eligible.length);
+        if (rows.length < batchSize) break;
+        after = rows[rows.length - 1].userId;
+      }
+      return items;
     });
   }
 
   async getCoach(userId: string, coachUserId: string) {
     return this.asUser(userId, async (client) => {
-      const { rows: [row] } = await client.query<PublicCoachProfile>(
+      const { rows } = await client.query<PublicCoachProfile>(
         `SELECT ${publicCoachColumns} FROM app.coach_directory WHERE user_id = $1`, [coachUserId],
       );
-      return row ?? null;
+      const [eligible] = await this.screenedCoaches(rows);
+      return eligible ?? null;
     });
   }
 

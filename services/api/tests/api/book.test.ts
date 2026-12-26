@@ -1,13 +1,14 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
-import { createDeepLinkClubAdapter, createFakeClubAdapter, createStripeTestStub, type StripeAdapter } from "@courtside/integrations";
+import { createDeepLinkClubAdapter, createStripeTestStub, type ClubAdapter, type StripeAdapter } from "@courtside/integrations";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApiServer } from "../../src/app.js";
 import { sessionCookieName } from "../../src/auth/session.js";
 import { BookingService } from "../../src/booking.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
 import { MemoryBookStore } from "../../src/db/book-store.js";
+import { createBookingClubFixture, createDelayedBookingFixture } from "../../src/integrations/booking-fixture.js";
 import { coachProfileInput, playerProfileInput } from "../../src/schemas/profile.js";
 
 const origin = "https://api.example.test";
@@ -26,7 +27,7 @@ let server: Server;
 let base: string;
 let auth: MemoryAuthStore;
 let bookings: MemoryBookStore;
-let club: ReturnType<typeof createFakeClubAdapter>;
+let club: ClubAdapter;
 let stripe: StripeAdapter;
 let coachId: string;
 
@@ -34,7 +35,7 @@ beforeEach(async () => {
   auth = new MemoryAuthStore();
   coachId = (await fixture({ role: "coach" })).id;
   const clubInfo = { name: "Pilot Club", city: "Austin", state: "TX", timezone: "America/Chicago" };
-  club = createFakeClubAdapter({ clubId, slots: [0, 1, 2, 3, 4].map((index) => ({
+  club = createBookingClubFixture({ clubId, slots: [0, 1, 2, 3, 4].map((index) => ({
     slotRef: `c${index + 1}`, startAt: index === 4 ? "2031-01-01T09:30:00Z" : startsAt,
     endAt: endsAt, clubTimeZone: clubInfo.timezone,
     quote: { currency: "USD", amountMinor: 5000 },
@@ -106,7 +107,8 @@ async function error(response: Response, status: number, code: string) {
 }
 
 async function webhook(type: string, paymentId: string, id = randomUUID(), valid = true) {
-  const payload = JSON.stringify({ id, type, livemode: false, data: { object: { id: paymentId } } }, null, 2);
+  const object = type === "charge.refunded" ? { payment_intent: paymentId, refunded: true } : { id: paymentId };
+  const payload = JSON.stringify({ id, type, livemode: false, data: { object } }, null, 2);
   const now = Math.floor(Date.now() / 1000);
   const digest = createHmac("sha256", valid ? webhookSecret : "whsec_invalid").update(`${now}.`).update(payload).digest("hex");
   return fetch(base + "/webhooks/stripe", {
@@ -134,6 +136,29 @@ it("discovers approved clubs and live slots, but never treats a deep-link or out
   const unavailable = vi.spyOn(club, "getAvailability").mockRejectedValue(new Error("fixture outage"));
   await error(await availability(player), 503, "BOOKING_PROVIDER_UNAVAILABLE");
   expect(unavailable.mock.calls.length).toBeGreaterThan(1);
+});
+
+it("lists slots whose starts are in the requested window even when their ends are outside it", async () => {
+  const player = await fixture();
+  const path = `/clubs/${clubId}/availability`;
+  const result = await request(`${path}?startsAt=${startsAt}&endsAt=2031-01-01T10:30:00Z`, player);
+  expect(result.status).toBe(200);
+  expect((await result.json()).items.map((slot: { slotRef: string }) => slot.slotRef)).toEqual(["c1", "c2", "c3", "c4"]);
+  const before = await request(`${path}?startsAt=2031-01-01T09:45:00Z&endsAt=${startsAt}`, player);
+  expect(await before.json()).toEqual({ items: [], nextCursor: null });
+});
+
+it("reconciles a signed refund webhook sent with the fixture public payment intent ID", async () => {
+  Object.assign(stripe, createDelayedBookingFixture());
+  const player = await fixture();
+  await availability(player);
+  const { id, paymentAction } = await (await create(player)).json();
+  const paymentId = paymentAction.clientSecret.split("_secret_")[0];
+  expect((await webhook("payment_intent.succeeded", paymentId)).status).toBe(204);
+  expect((await webhook("charge.refunded", paymentId)).status).toBe(204);
+  expect(await (await request(`/bookings/${id}`, player)).json()).toMatchObject({
+    status: "cancelled", paymentState: "refunded",
+  });
 });
 
 it("hides expired court slots and rejects booking a previously advertised slot without payment", async () => {
@@ -239,6 +264,29 @@ it("returns in-progress for concurrent keys and reconciles ambiguous club writes
   }
   expect(await (await first).json()).toMatchObject({ status: "confirmed" });
   expect(reconcile).toHaveBeenCalledTimes(1);
+});
+
+it.each(["released", "unsupported"] as const)("handles the %s hold-release outcome after payment failure", async (status) => {
+  const player = await fixture();
+  await availability(player);
+  const releaseHold = vi.fn(async (holdRef: string) => status === "released"
+    ? { status, holdRef }
+    : { status });
+  Object.assign(club, { releaseHold });
+  const held = vi.spyOn(club, "hold");
+  const cancel = vi.spyOn(club, "cancel");
+  vi.spyOn(stripe, "createBookingPaymentIntent")
+    .mockRejectedValueOnce(Object.assign(new Error("fixture decline"), { code: "CARD_EXPIRED" }));
+  const failure = await (await create(player)).json();
+  const hold = await held.mock.results[0].value;
+  if (hold.status !== "held") throw new Error("Expected a held court slot");
+  expect.soft(releaseHold).toHaveBeenCalledWith(hold.holdRef, expect.any(String));
+  const released = status === "released";
+  expect(failure).toMatchObject({ status: "failed", failureReason: "card_expired", retryable: released });
+  expect(bookings.getOwned(player.id, failure.id)).toMatchObject({
+    inventoryBlocked: !released, holdRef: released ? undefined : hold.holdRef,
+  });
+  expect(cancel).not.toHaveBeenCalled();
 });
 
 it("cancels authorization after club rejection and preserves unresolved holds after payment failure", async () => {

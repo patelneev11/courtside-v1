@@ -59,10 +59,10 @@ export function PlayScreen({ token, account, active, safetyRevision, onBlocked, 
   };
 
   useEffect(() => {
-    if (!active || routes.length < 2 || Platform.OS === "web") return;
+    if (!active || routes.length < 2 || route.name === "Leagues" || Platform.OS === "web") return;
     const listener = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
     return () => listener.remove();
-  }, [active, routes.length, back]);
+  }, [active, routes.length, route.name, back]);
 
   const next = matches.data?.items.filter((item) => item.status !== "confirmed" && item.status !== "forfeited")
     .sort((a, b) => Number(isUpcoming(b)) - Number(isUpcoming(a)) ||

@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { BackHandler, Platform } from "react-native";
 import { Button, Card, Input, Text } from "@courtside/ui/native";
 import { listDivisions, listLeagues, listStandings, type DivisionStanding, type League, type LeagueDivision } from "../api/play";
 import type { Page } from "../api/bookings";
@@ -47,14 +48,14 @@ function Standings({ token, leagueId, division, revision, onBack, active }: {
   </PlayColumn>;
 }
 
-function LeagueDetails({ token, userId, league, eligible, revision, onBack, onRestricted, active }: {
+function LeagueDetails({ token, userId, league, eligible, revision, onBack, onRestricted, active, division, onDivision }: {
   token: string; userId: string; league: League; eligible: boolean; revision: number; onBack: () => void; onRestricted: () => void; active: boolean;
+  division?: LeagueDivision; onDivision: (division: LeagueDivision) => void;
 }) {
-  const [division, setDivision] = useState<LeagueDivision>();
   const read = useCallback((cursor?: string) => listDivisions(token, league.id, { cursor }), [token, league.id]);
   const page = usePlayPage<LeagueDivision, Page<LeagueDivision>>(read);
   if (division && eligible) return <Standings token={token} leagueId={league.id} division={division} revision={revision} active={active}
-    onBack={() => setDivision(undefined)} />;
+    onBack={onBack} />;
   return <PlayColumn>
     <RouteHeading active={active}>League details</RouteHeading>
     <Button variant="ghost" onPress={onBack}>Back to leagues</Button>
@@ -65,7 +66,7 @@ function LeagueDetails({ token, userId, league, eligible, revision, onBack, onRe
       {!!page.error && <PlayError onRetry={page.retry}>We couldn't load divisions.</PlayError>}
       {page.data?.items.map((item) => <Card key={item.id}><PlayColumn><Text variant="subheading">{item.name}</Text>
         {eligible && <Button variant="secondary" accessibilityLabel={`View standings for ${item.name}`}
-          onPress={() => setDivision(item)}>View standings</Button>}
+          onPress={() => onDivision(item)}>View standings</Button>}
       </PlayColumn></Card>)}
       <MoreResults page={page} />
       {eligible && <LeagueEnrollment token={token} userId={userId} leagueId={league.id} divisions={page.data?.items ?? []} onRestricted={onRestricted} />}
@@ -80,14 +81,25 @@ export function LeaguesScreen({ token, userId, eligible, revision, onBack, onRes
   const [state, setState] = useState("");
   const [filters, setFilters] = useState<{ city?: string; state?: string }>({});
   const [league, setLeague] = useState<League>();
+  const [division, setDivision] = useState<LeagueDivision>();
   const read = useCallback((cursor?: string) => listLeagues(token, { ...filters, cursor }), [token, filters]);
   const page = usePlayPage<League, Page<League>>(read);
   const doClear = () => { setCity(""); setState(""); setFilters({}); };
+  const back = useCallback(() => {
+    if (division && eligible) setDivision(undefined);
+    else if (league) { setDivision(undefined); setLeague(undefined); }
+    else onBack();
+  }, [division, eligible, league, onBack]);
+  useEffect(() => {
+    if (!active || Platform.OS !== "android") return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
+    return () => listener.remove();
+  }, [active, back]);
   if (league) return <LeagueDetails token={token} userId={userId} league={league} eligible={eligible} revision={revision}
-    onBack={() => setLeague(undefined)} onRestricted={onRestricted} active={active} />;
+    onBack={back} onRestricted={onRestricted} active={active} division={division} onDivision={setDivision} />;
   return <PlayColumn>
     <RouteHeading active={active}>Leagues</RouteHeading>
-    <Button variant="ghost" onPress={onBack}>Back to Play</Button>
+    <Button variant="ghost" onPress={back}>Back to Play</Button>
     <Input label="City" value={city} onChangeText={setCity} />
     <Input label="State" value={state} onChangeText={setState} />
     <Button onPress={() => setFilters({ city: city.trim() || undefined, state: state.trim() || undefined })}>Find leagues</Button>

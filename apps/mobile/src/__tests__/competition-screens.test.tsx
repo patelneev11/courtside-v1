@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
+import { BackHandler, Platform } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GauntletRun, LeagueEnrollment as Enrollment, SinglesMatch } from "../api/play";
 import { BlockedPlayers } from "../screens/BlockedPlayers";
@@ -9,7 +10,11 @@ import { PlayScreen } from "../screens/PlayScreen";
 import { RatingHistory } from "../screens/RatingHistory";
 import { account, apiError } from "./auth-fixtures";
 
-vi.mock("expo-secure-store", () => ({}));
+vi.mock("react-native", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react-native")>(),
+  findNodeHandle: () => null,
+}));
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 vi.mock("../screens/SandboxPayment", () => ({
   SandboxPayment: ({ onComplete }: { onComplete: () => Promise<void> }) =>
     <button onClick={() => { void onComplete(); }}>Complete sandbox payment</button>,
@@ -103,6 +108,37 @@ it.each([true, false])("keeps discovery and league filters without private contr
   expect(requested().some(([path]) => path === "/leagues?city=Boston&state=MA")).toBe(true);
   press("Back to Play"); press("Leaderboards");
   expect(screen.queryByRole("switch")).toBeNull();
+});
+
+it("pops one league screen per Android hardware Back press", async () => {
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>();
+  const platform = Platform.OS;
+  Platform.OS = "android";
+  const subscription = vi.spyOn(BackHandler, "addEventListener").mockImplementation((_event, listener) => {
+    listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } };
+  });
+  try {
+    routes((path) => path === "/play" ? overview()
+      : path.startsWith("/matches") ? page()
+        : path.endsWith("/divisions") ? page([{ id: "d1", name: "First division" }])
+          : path.endsWith("/standings") ? page() : page([league]));
+    play();
+    await screen.findByText("No matches yet.");
+    press("Leagues");
+    await waitPress(/View league/);
+    await waitPress(/View standings/);
+    for (const heading of ["Division standings", "League details", "Leagues"]) {
+      await screen.findByRole("heading", { name: heading });
+      expect(listeners.size).toBe(1);
+      act(() => { expect([...listeners][0]?.()).toBe(true); });
+    }
+    await screen.findByRole("heading", { name: "Play" });
+    expect(listeners.size).toBe(0);
+  } finally {
+    subscription.mockRestore();
+    Platform.OS = platform;
+  }
 });
 
 it("recovers a paid league entry through the owner GET and never pays again while processing", async () => {

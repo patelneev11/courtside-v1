@@ -407,6 +407,27 @@ it("blocks from a match, hides the fixture and reports without refetching it", a
   expect(fetch.mock.calls.some(([path]) => path.includes("/safety/blocks?"))).toBe(false);
 });
 
+it("reports a listed match that becomes unavailable before its details load", async () => {
+  const detail = vi.fn(() => fail("MATCH_NOT_FOUND", 404));
+  const matches = vi.fn().mockReturnValueOnce(page(fixture)).mockReturnValue(page());
+  const report = vi.fn<Routes[string]>(() => ({ id: "report" }));
+  backend({ "/matches": matches, "/matches/match": detail, "POST /safety/reports": report });
+  openPlay();
+  await userEvent.click(await screen.findByRole("button", { name: "Propose a time" }));
+  await screen.findByRole("heading", { name: "This match is unavailable." });
+  await screen.findByText("No matches yet.");
+  expect(screen.queryByText(/Sam/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Block player" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Report" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Reason" }), "unsafe_conduct");
+  await userEvent.click(screen.getByRole("button", { name: "Send report" }));
+  await screen.findByText("Report sent.");
+  expect(JSON.parse(String(report.mock.lastCall?.[1]?.body))).toEqual({
+    target: { kind: "match", id: "match" }, reason: "unsafe_conduct",
+  });
+  expect(detail).toHaveBeenCalledOnce();
+});
+
 it("keeps report details and the idempotency key when a report fails ambiguously", async () => {
   const report = vi.fn<Routes[string]>().mockReturnValueOnce(fail("UNKNOWN", 503)).mockReturnValue({ id: "report" });
   await openMatch(fixture, { "POST /safety/reports": report });

@@ -4,6 +4,7 @@ import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type MatchSetScore, type SinglesMatch } from "@/lib/api";
+import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Panel, StepTitle, time, useResource } from "./Phase2";
 import { SafetyActions, type SafetyHandoff } from "./PlaySafety";
@@ -34,6 +35,11 @@ export function PlayMatchDetail({ id, onBack, onUpdated, onHidden }: DetailProps
   const account = useAccount();
   const resource = useResource(() => api.match(id), account && !account.isMinor ? id : null);
   const code = errorCode(resource.error);
+  const notFound = code === "MATCH_NOT_FOUND" || (resource.error instanceof AuthError && resource.error.status === 404);
+  useEffect(() => {
+    if (notFound) onHidden({ target: { kind: "match", id }, blocked: false });
+  }, [id, notFound, onHidden]);
+  if (notFound) return null;
   return <div className="cs-stack">
     <StepTitle>Match details</StepTitle>
     <div className="cs-cta"><Button variant="secondary" onPress={onBack}>Back to Play</Button></div>

@@ -285,11 +285,15 @@ export async function dispatch(
     }
     case "enroll": {
       const row = await league();
-      if ((await tx.enrollments(id, actor)).some((item) => ["pending", "confirmed"].includes(item.status))) fail("LEAGUE_ENROLLMENT_CONFLICT");
+      const enrolling = (await tx.divisions(id)).filter((division) => division.enrolling);
+      if ((await tx.enrollments(id, actor)).some((item) =>
+        ["pending", "confirmed"].includes(item.status) && enrolling.some((division) => division.id === item.divisionId))) {
+        fail("LEAGUE_ENROLLMENT_CONFLICT");
+      }
       const rating = (await (await ratings(tx))(actor)).rating;
       const level = 4 + (rating - 1500) / 200;
       const distance = (d: Division) => Math.max(d.levelMin - level, level - d.levelMax, 0);
-      const division = (await tx.divisions(id)).filter((d) => d.enrolling && d.format === "singles" && !d.junior)
+      const division = enrolling.filter((d) => d.format === "singles" && !d.junior)
         .sort((a, b) => distance(a) - distance(b) || compareId(a, b))[0];
       if (!division || await tx.enrollmentCount(division.id) >= division.capacity) fail("LEAGUE_ENROLLMENT_UNAVAILABLE");
       const feeCents = division.feeCents ?? row.feeCents;

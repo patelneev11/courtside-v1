@@ -146,6 +146,22 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(await request(`${endpoint}/${item.id}`, a, 200)).toMatchObject({ status: "confirmed", paymentState: "succeeded" });
   });
 
+  it("allows renewal after a completed season but rejects a duplicate in the enrolling season", async () => {
+    const [, b] = players;
+    const oldSeason = randomUUID();
+    const oldDivision = randomUUID();
+    await setup.query(`INSERT INTO app.seasons (id,league_id,name,starts_on,ends_on,status)
+      VALUES ($1,$2,'Previous season',current_date-42,current_date,'completed')`, [oldSeason, paidLeague]);
+    await setup.query(`INSERT INTO app.divisions (id,season_id,name,format,level_min,level_max,capacity)
+      VALUES ($1,$2,'Singles','singles',2.5,5.5,2)`, [oldDivision, oldSeason]);
+    const { rows: [oldEnrollment] } = await setup.query(`INSERT INTO app.enrollments (division_id,player_id,status)
+      VALUES ($1,$2,'confirmed') RETURNING id`, [oldDivision, b]);
+    const endpoint = `/leagues/${paidLeague}/enrollments`;
+    expect(await request(endpoint, b, 201, "POST")).toMatchObject({ divisionId: paidDivision });
+    expect(await request(endpoint, b, 409, "POST")).toMatchObject({ error: { code: "LEAGUE_ENROLLMENT_CONFLICT" } });
+    expect(await request(`${endpoint}/${oldEnrollment.id}`, b, 200)).toMatchObject({ divisionId: oldDivision, status: "confirmed" });
+  });
+
   it("records stable block context across keys and allows confidential reports without opening hidden reads", async () => {
     const [a, b, c] = players;
     const type = { kind: "feed_post", id: feedPost };

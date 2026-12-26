@@ -14,12 +14,14 @@ Courtside v1 needs repeatable AWS environments, independent releases for web, AP
 
 ## Decision
 
-Use Terraform for AWS infrastructure, following [Release’s Foundation PR #17](https://github.com/patelneev11/courtside-v1/pull/17). Store state in separate encrypted, versioned, private S3 backends with DynamoDB locking. `backend/staging.hcl` configures sandbox staging; `backend/production.hcl` is a reserved placeholder, not a deployable environment.
+Use AWS Terraform with separate private, encrypted, versioned S3 state backends and DynamoDB locking, per [Release’s PR #17](https://github.com/patelneev11/courtside-v1/pull/17). `backend/staging.hcl` targets the sandbox; `backend/production.hcl` is a non-deployable placeholder.
 
-Run `web`, `api` and `ai-coach-worker` as separate ECS Fargate services in private subnets, preserving the [runtime boundaries](../architecture.md#runtime-boundaries). Deploy ECR images by digest or non-overwritable release tag. Retain known-good images and revision-qualified task-definition ARNs so Release can roll back a service in one step without rebuilding or reverting migrations. Check schema compatibility before rolling back.
+Run `web`, `api` and `ai-coach-worker` as separate ECS Fargate services in private subnets ([runtime boundaries](../architecture.md#runtime-boundaries)). Foundation deploys all three ECR images by `@sha256:` digest only. Retain known-good digests and revision-qualified task-definition ARNs for one-step rollback without rebuilding or reverting migrations; check schema compatibility first. Rollback release tags are reviewed aliases for task-definition revisions, not image tags.
 
-Serve web and API over HTTPS through CloudFront with WAFv2 managed and rate rules; the Application Load Balancer (ALB) routes `/api` and `/api/*` to the API and other traffic to web. Disable edge caching for staging web and API. Staging admits only CloudFront origin-facing HTTPS traffic at the ALB and applies a regional WAFv2 ACL there; the IP restriction does not authenticate the intended distribution. The worker has no public listener and consumes SQS with a dead-letter queue per [ADR 0006](0006-ai-coach-jobs.md).
+Serve staging web and API through HTTPS CloudFront without caching. The Application Load Balancer (ALB) routes `/api` and `/api/*` to API and other paths to web. It accepts HTTPS only from CloudFront origin-facing addresses; both forwarding rules require the distribution’s shared `X-Courtside-Origin-Verify` header, otherwise returning `403`. Inject the credential from Secrets Manager, never in tfvars or logs. Restrict access to Terraform state and both CloudFront and ALB configurations, which store it; coordinate rotation across both configurations. WAFv2 applies managed rules; CloudFront limits by viewer IP, while the regional ALB ACL limits by connecting CloudFront IP, shared by multiple viewers.
 
-Keep uploads in private, encrypted S3 and per-service runtime secrets in Secrets Manager, not Terraform state. Use a scoped GitHub Actions OIDC deploy role instead of long-lived AWS keys.
+Keep dev/local, staging and production secrets and provider resources separate. Keep per-service runtime secrets in Secrets Manager and out of Terraform state, uploads in private encrypted S3, and deploy access scoped through GitHub Actions OIDC. The worker has no public listener and consumes SQS with a dead-letter queue per [ADR 0006](0006-ai-coach-jobs.md).
+
+Release reports combined AWS and AI model spend weekly. Staging AWS Budgets sends monthly spend alerts; ADR 0006 separately enforces AI budget at job admission.
 
 **Founder gate:** This approves the architecture, not a rollout. Keep Foundation in sandbox; production deployment, live keys and cloud budget require founder approval.

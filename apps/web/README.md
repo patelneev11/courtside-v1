@@ -1,9 +1,10 @@
 # Courtside web
 
-Next.js app for players and coaches. It currently has `/sign-up` and `/sign-in`.
+Next.js app for players and coaches. It has `/sign-up`, `/sign-in` and a signed-in placeholder at `/home`.
 
 ```sh
-npm install                          # from the repo root
+npm install                                  # from the repo root
+npm run build --workspace @courtside/ui      # @courtside/ui is consumed from its build output
 API_URL=http://localhost:3001 npm run dev --workspace @courtside/web
 ```
 
@@ -11,12 +12,15 @@ API_URL=http://localhost:3001 npm run dev --workspace @courtside/web
 
 ## API contract used
 
-`services/api` does not exist yet. `src/lib/auth.ts` is a stand-in for the generated client and expects:
+`services/api` does not exist yet. `src/lib/auth.ts` is a stand-in for the generated client and follows the OpenAPI contract proposed in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11):
 
-| Request | Source | Response |
+| Request | Success | Error codes |
 | --- | --- | --- |
-| `GET /api/v1/auth/csrf` | Auth.js | `{ csrfToken }` |
-| `POST /api/v1/auth/callback/credentials` (form: `csrfToken`, `email`, `password`, `callbackUrl`; header `X-Auth-Return-Redirect: 1`) | Auth.js | `{ url }`, with `?error=` on failure |
-| `POST /api/v1/accounts` (JSON: `email`, `password`) | **Proposed**, not part of Auth.js | `201`, or `{ error: { code } }` with `email_taken`, `validation_error` or `rate_limited` |
+| `POST /api/v1/auth/signup` `{ name, email, password, role, dateOfBirth }` | `201`, no session | `VALIDATION_ERROR`, `AGE_INELIGIBLE`, `ROLE_INELIGIBLE`, `EMAIL_IN_USE`, `RATE_LIMITED` |
+| `GET /api/v1/auth/csrf` | `{ csrfToken }` and its cookie | `RATE_LIMITED` |
+| `POST /api/v1/auth/login` `{ email, password, transport: "cookie" }` with `X-CSRF-Token` | `200` and a session cookie | `VALIDATION_ERROR`, `INVALID_CREDENTIALS`, `CSRF_INVALID`, `RATE_LIMITED` |
+| `GET /api/v1/auth/session` | `200` | `UNAUTHENTICATED` |
 
-The API must run Auth.js with `basePath: "/api/v1/auth"` and build its URLs from the web origin.
+Errors are `{ error: { code, message, details, requestId } }`; the app branches on `code` only.
+
+The server renders light mode; dark mode applies on hydration because `@courtside/ui` sets colors in JavaScript.

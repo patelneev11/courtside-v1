@@ -4,16 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:ui": "npm run build --prefix ../../packages/ui",
-    "predev": "npm run build:ui",
     "dev": "next dev",
     "start": "next start",
     "lint": "eslint .",
-    "pretypecheck": "npm run build:ui",
     "typecheck": "next typegen && tsc --noEmit",
-    "pretest": "npm run build:ui",
     "test": "vitest run",
-    "prebuild": "npm run build:ui",
     "build": "next build"
   },
   "dependencies": {
@@ -24,7 +19,6 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
-    "@auth/core": "^0.41.3",
     "@testing-library/react": "^16.3.1",
     "@testing-library/user-event": "^14.6.1",
     "@types/node": "^24.0.0",

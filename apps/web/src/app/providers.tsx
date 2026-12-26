@@ -1,7 +1,10 @@
 "use client";
 
 import { ThemeProvider } from "@courtside/ui/web";
-import { useSyncExternalStore, type ReactNode } from "react";
+import type { ThemeMode } from "@courtside/ui/tokens";
+import { usePathname } from "next/navigation";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { focusHeading } from "@/lib/focus";
 
 const query = "(prefers-color-scheme: dark)";
 
@@ -12,11 +15,19 @@ function subscribe(onChange: () => void) {
 }
 
 export function Providers({ children }: { children: ReactNode }) {
-  const mode = useSyncExternalStore(
+  const mode = useSyncExternalStore<ThemeMode>(
     subscribe,
     () => (window.matchMedia(query).matches ? "dark" : "light"),
-    () => null,
+    () => "light",
   );
-  // Rendering only once the mode is known avoids a light flash and a pre-hydration native submit.
-  return mode && <ThemeProvider mode={mode}>{children}</ThemeProvider>;
+  const pathname = usePathname();
+  const previous = useRef(pathname);
+
+  useEffect(() => {
+    if (previous.current === pathname) return;
+    previous.current = pathname;
+    focusHeading();
+  }, [pathname]);
+
+  return <ThemeProvider mode={mode}>{children}</ThemeProvider>;
 }

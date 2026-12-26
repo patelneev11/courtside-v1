@@ -7,33 +7,39 @@ export class AuthError extends Error {
   }
 }
 
-function statusCode(status: number) {
-  return status === 429 ? "rate_limited" : "unknown";
+export type Role = "player" | "coach";
+export type SignUpInput = { name: string; email: string; password: string; role: Role; dateOfBirth: string };
+
+async function request(path: string, init?: RequestInit) {
+  const response = await fetch(`${API}${path}`, init);
+  if (response.ok) return response;
+  const payload = await response.json().catch(() => null);
+  throw new AuthError(payload?.error?.code ?? (response.status === 429 ? "RATE_LIMITED" : "UNKNOWN"));
 }
 
-export async function createAccount(email: string, password: string) {
-  const response = await fetch(`${API}/accounts`, {
+function post(path: string, body: object, headers?: Record<string, string>) {
+  return request(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
   });
-  if (response.ok) return;
-  const body = await response.json().catch(() => null);
-  throw new AuthError(body?.error?.code ?? statusCode(response.status));
+}
+
+export async function signUp(input: SignUpInput) {
+  await post("/auth/signup", input);
 }
 
 export async function signIn(email: string, password: string) {
-  const csrf = await fetch(`${API}/auth/csrf`);
-  if (!csrf.ok) throw new AuthError(statusCode(csrf.status));
-  const { csrfToken } = await csrf.json();
+  const { csrfToken } = await (await request("/auth/csrf")).json();
+  await post("/auth/login", { email, password, transport: "cookie" }, { "X-CSRF-Token": csrfToken });
+}
 
-  const response = await fetch(`${API}/auth/callback/credentials`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Auth-Return-Redirect": "1" },
-    body: new URLSearchParams({ csrfToken, email, password, callbackUrl: window.location.href }),
-  });
-  if (response.status === 429) throw new AuthError("rate_limited");
-  const { url } = await response.json();
-  const error = new URL(url).searchParams.get("error");
-  if (error || !response.ok) throw new AuthError(error ?? "unknown");
+export async function hasSession() {
+  try {
+    await request("/auth/session");
+    return true;
+  } catch (error) {
+    if (error instanceof AuthError && error.code === "UNAUTHENTICATED") return false;
+    throw error;
+  }
 }

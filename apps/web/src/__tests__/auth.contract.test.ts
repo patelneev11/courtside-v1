@@ -1,50 +1,42 @@
-// @vitest-environment node
-import { Auth } from "@auth/core";
-import Credentials from "@auth/core/providers/credentials";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { signIn } from "@/lib/auth";
+import { afterEach, expect, it, vi } from "vitest";
+import { hasSession, signIn, signUp } from "@/lib/auth";
 
-const origin = "http://localhost:3000";
-const cookies = new Map<string, string>();
-
-async function api(path: string, init: RequestInit = {}) {
-  const headers = new Headers(init.headers);
-  headers.set("cookie", [...cookies].map(([name, value]) => `${name}=${value}`).join("; "));
-  const response = await Auth(new Request(new URL(path, origin), { ...init, headers }), {
-    basePath: "/api/v1/auth",
-    secret: "test-only-secret",
-    trustHost: true,
-    logger: { error: () => {} },
-    providers: [
-      Credentials({
-        credentials: { email: {}, password: {} },
-        authorize: ({ email, password }) =>
-          password === "correct horse" ? { id: "1", email: String(email) } : null,
-      }),
-    ],
-  });
-  for (const cookie of response.headers.getSetCookie()) {
-    const [name, value] = cookie.split(";")[0].split("=");
-    cookies.set(name, value);
-  }
-  return response;
+function mockFetch(...responses: Response[]) {
+  const mock = vi.fn<typeof fetch>();
+  for (const response of responses) mock.mockImplementationOnce(async () => response);
+  vi.stubGlobal("fetch", mock);
+  return mock;
 }
 
-beforeEach(() => {
-  cookies.clear();
-  vi.stubGlobal("window", { location: { href: `${origin}/sign-in` } });
-  vi.stubGlobal("fetch", api);
+const sent = ([url, init]: Parameters<typeof fetch>) => ({
+  url, method: init?.method, headers: init?.headers, body: init?.body && JSON.parse(init.body as string),
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("establishes a session against a real Auth.js handler", async () => {
-  await signIn("player@example.test", "correct horse");
-  const session = await (await api("/api/v1/auth/session")).json();
-  expect(session.user.email).toBe("player@example.test");
+it("sends the SignupInput fields", async () => {
+  const mock = mockFetch(Response.json({}, { status: 201 }));
+  const input = { name: "Sam", email: "coach@example.test", password: "correct horse battery", role: "coach" as const, dateOfBirth: "1990-05-01" };
+  await signUp(input);
+  expect(sent(mock.mock.calls[0])).toEqual({
+    url: "/api/v1/auth/signup", method: "POST", headers: { "Content-Type": "application/json" }, body: input,
+  });
 });
 
-it("reports the Auth.js error code for bad credentials", async () => {
-  await expect(signIn("player@example.test", "wrong")).rejects.toMatchObject({ code: "CredentialsSignin" });
-  expect(await (await api("/api/v1/auth/session")).json()).toBeNull();
+it("fetches a CSRF token, then logs in with the cookie transport", async () => {
+  const mock = mockFetch(Response.json({ csrfToken: "token" }), Response.json({ transport: "cookie", session: {} }));
+  await signIn("player@example.test", "correct horse battery");
+  expect(mock.mock.calls[0][0]).toBe("/api/v1/auth/csrf");
+  expect(sent(mock.mock.calls[1])).toEqual({
+    url: "/api/v1/auth/login", method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": "token" },
+    body: { email: "player@example.test", password: "correct horse battery", transport: "cookie" },
+  });
+});
+
+it("treats only UNAUTHENTICATED as signed out", async () => {
+  const error = (code: string, status: number) => Response.json({ error: { code } }, { status });
+  mockFetch(error("UNAUTHENTICATED", 401), error("SERVICE_UNAVAILABLE", 503));
+  await expect(hasSession()).resolves.toBe(false);
+  await expect(hasSession()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
 });

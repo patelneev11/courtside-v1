@@ -260,6 +260,47 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await recorded(retried.jobId)).toEqual([start, after]);
   });
 
+  it.each([
+    { period: "daily", cap: "globalDailyCapMicroUsd", reason: "global_daily_cap", month: 0, day: 16 },
+    { period: "monthly", cap: "globalMonthlyCapMicroUsd", reason: "global_monthly_cap", month: 2, day: 1 },
+  ])("counts an unledgered new-period call against the $period cap before and after the sweep",
+    async ({ cap, reason, month, day }) => {
+      const midnight = Date.UTC(year + 1, month, day);
+      const { jobId } = await admitted(midnight - 1000);
+      expect(await jobs.claim(jobId, "w", midnight, 1000)).toMatchObject({ kind: "claimed" });
+      expect(await jobs.startAttempt(jobId, "w", midnight)).toMatchObject({ committedMicroUsd: 10 });
+      const next = await player();
+      const clip = await readyClip(next.id);
+      const afterDeadline = midnight + 120_000;
+      const limits = terms({ [cap]: 25 });
+
+      expect(await ledger(jobId)).toEqual([]);
+      expect(await coach.admit(next.id, clip, limits, afterDeadline)).toEqual({ reason });
+      await coach.expireOverdue(jobId, afterDeadline);
+      expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 10 }]);
+      expect(await coach.admit(next.id, clip, limits, afterDeadline)).toEqual({ reason });
+      expect(await coach.admit(next.id, clip, terms({ [cap]: 30 }), afterDeadline))
+        .toMatchObject({ jobId: expect.any(String) });
+    });
+
+  it.each([
+    { period: "daily", cap: "globalDailyCapMicroUsd", month: 3, day: 16 },
+    { period: "monthly", cap: "globalMonthlyCapMicroUsd", month: 5, day: 1 },
+  ])("only carries unused reservation into the new $period period for a live prior-period call",
+    async ({ cap, month, day }) => {
+      const midnight = Date.UTC(year + 1, month, day);
+      const before = midnight - 1000;
+      const { jobId } = await admitted(before);
+      expect(await jobs.claim(jobId, "w", before, 60_000)).toMatchObject({ kind: "claimed" });
+      expect(await jobs.startAttempt(jobId, "w", before)).toMatchObject({ committedMicroUsd: 10 });
+      const next = await player();
+      const clip = await readyClip(next.id);
+
+      expect(await ledger(jobId)).toEqual([]);
+      expect(await coach.admit(next.id, clip, terms({ [cap]: 30 }), midnight))
+        .toMatchObject({ jobId: expect.any(String) });
+    });
+
   it("stops work after consent withdrawal and still records the charge", async () => {
     const now = noon(4);
     const { owner, jobId } = await admitted(now);

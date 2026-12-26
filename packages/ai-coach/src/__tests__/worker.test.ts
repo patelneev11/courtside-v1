@@ -109,6 +109,73 @@ describe('worker', () => {
     expect(context.queue.size).toBe(1);
   });
 
+  it.each([
+    ['expired', async () => {}],
+    ['been reclaimed', async (context: ReturnType<typeof setup>) => {
+      await context.store.claim('job-1', 'worker-2', Date.now(), 1_000);
+    }],
+  ])('does not call the provider when the lease has %s by the time startAttempt responds', async (_, meanwhile) => {
+    const analyze = vi.fn(mock.analyze.bind(mock));
+    const context = await admitted(provider(analyze));
+    const startAttempt = context.store.startAttempt.bind(context.store);
+    vi.spyOn(context.store, 'startAttempt').mockImplementationOnce(async (...args) => {
+      const started = await startAttempt(...args);
+      vi.setSystemTime(NOW + 95_000);
+      await meanwhile(context);
+      return started;
+    });
+    await deliver(context);
+
+    expect(analyze).not.toHaveBeenCalled();
+    expect(context.events).toEqual([]);
+    expect(context.queue.size).toBe(1);
+  });
+
+  it('does not call the provider when the deadline passes before startAttempt responds', async () => {
+    const analyze = vi.fn(mock.analyze.bind(mock));
+    const context = await admitted(provider(analyze));
+    const startAttempt = context.store.startAttempt.bind(context.store);
+    vi.spyOn(context.store, 'startAttempt').mockImplementationOnce(async (...args) => {
+      const started = await startAttempt(...args);
+      vi.setSystemTime(NOW + 120_000);
+      return started;
+    });
+    vi.setSystemTime(NOW + 100_000);
+    await deliver(context);
+
+    expect(analyze).not.toHaveBeenCalled();
+    expect(await job(context)).toMatchObject({ status: 'expired', failureReason: 'deadline_exceeded' });
+  });
+
+  it('rejects a release on an expired or reclaimed lease', async () => {
+    const context = await admitted();
+    const { store } = context;
+    await store.claim('job-1', 'stale', NOW, 1_000);
+
+    expect(await store.release('job-1', 'stale', NOW + 3_000, NOW + 1_000)).toBe(false);
+    expect((await job(context)).retryAt).toBeUndefined();
+    await store.claim('job-1', 'fresh', NOW + 1_000, 1_000);
+    expect(await store.release('job-1', 'stale', NOW + 3_500, NOW + 1_500)).toBe(false);
+    expect(await job(context)).toMatchObject({ status: 'running', lease: { owner: 'fresh' } });
+    expect(await store.release('job-1', 'fresh', NOW + 3_500, NOW + 1_500)).toBe(true);
+    expect(await job(context)).toMatchObject({ status: 'queued', retryAt: NOW + 3_500 });
+  });
+
+  it('does not release for retry when a retryable failure arrives after the lease expired', async () => {
+    const context = await admitted(
+      provider(async () => {
+        vi.setSystemTime(NOW + 95_000);
+        throw new ProviderError('unavailable', true);
+      }),
+    );
+    const changeVisibility = vi.spyOn(context.queue, 'changeVisibility');
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'running', lease: { expiresAt: NOW + 95_000 } });
+    expect((await job(context)).retryAt).toBeUndefined();
+    expect(changeVisibility).toHaveBeenCalledTimes(1);
+  });
+
   it('cannot settle or finish a call whose job was reclaimed while in flight', async () => {
     const context = await admitted(
       provider(async (input) => {

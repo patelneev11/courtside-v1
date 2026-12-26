@@ -108,8 +108,9 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
   const started = await store.startAttempt(job.id, owner, Date.now());
   // Left on the queue: redelivery resolves whatever state the job is now in.
-  if (!started) return;
+  if (!started || Date.now() >= started.lease!.expiresAt) return;
   job = started;
+  if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
   const call = { type: 'model_call', jobId: job.id, attempt: job.attempts, mode: provider.mode } as const;
 
   let response;
@@ -132,7 +133,8 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
       job.deadlineAt - Date.now() > deps.retryBackoffMs &&
       job.committedMicroUsd + job.worstCaseCallMicroUsd <= job.reservedMicroUsd;
     if (canRetry) {
-      await store.release(job.id, owner, Date.now() + deps.retryBackoffMs);
+      const now = Date.now();
+      if (!(await store.release(job.id, owner, now + deps.retryBackoffMs, now))) return;
       return queue.changeVisibility(delivery.receiptHandle, Math.ceil(deps.retryBackoffMs / 1000));
     }
     return finish({ status: 'failed', reason: timedOut ? 'provider_timeout' : 'provider_error' });

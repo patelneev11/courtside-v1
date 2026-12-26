@@ -116,12 +116,13 @@ export class InMemoryJobStore implements JobStore {
     return true;
   }
 
-  async release(jobId: string, owner: string, retryAt: number) {
+  async release(jobId: string, owner: string, retryAt: number, now: number) {
     const job = this.require(jobId);
-    if (TERMINAL.has(job.status) || job.lease?.owner !== owner) return;
+    if (!holdsLease(job, owner, now)) return false;
     job.status = 'queued';
     job.retryAt = retryAt;
     delete job.lease;
+    return true;
   }
 
   async finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {

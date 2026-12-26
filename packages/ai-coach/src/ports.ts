@@ -38,8 +38,11 @@ export interface JobStore {
   startAttempt(jobId: string, owner: string, now: number): Promise<ClipAnalysisJob | null>;
   /** False, leaving the worst case committed, if `owner` no longer holds an unexpired lease. */
   settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number): Promise<boolean>;
-  /** Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks. */
-  release(jobId: string, owner: string, retryAt: number): Promise<void>;
+  /**
+   * Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks.
+   * False, changing nothing, if `owner` no longer holds an unexpired lease.
+   */
+  release(jobId: string, owner: string, retryAt: number, now: number): Promise<boolean>;
   /** Persists the single terminal result. False if the job is already terminal or the lease was lost or expired. */
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
   expireOverdue(now: number): Promise<ClipAnalysisJob[]>;

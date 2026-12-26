@@ -8,7 +8,6 @@ import { authErrorMessage } from "./auth-form";
 import { ProfileForm } from "./ProfileForm";
 import { loadProfile, minorPrivacy, sectionError, type OwnerProfile } from "./profile-data";
 import { RouteHeading } from "./RouteHeading";
-import { TennisBag } from "./TennisBag";
 
 const playerPlans = [
   ["qualis", "Qualis"], ["masters", "Masters"], ["grand_slam", "Grand Slam"],
@@ -95,12 +94,10 @@ function ProfileCard({ account, role, token, initialProfile, onSaved }: {
   );
 }
 
-function Membership({ token, coachOnly, plansRequest }: { token: string; coachOnly: boolean; plansRequest: number }) {
+function Membership({ token, coachOnly }: { token: string; coachOnly: boolean }) {
   const [details, setDetails] = useState<Entitlements>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [plans, setPlans] = useState(false);
-  const [closedRequest, setClosedRequest] = useState(0);
   useEffect(() => {
     let active = true;
     getEntitlements(token).then(
@@ -126,19 +123,6 @@ function Membership({ token, coachOnly, plansRequest }: { token: string; coachOn
           <>
             {current ? <Badge variant="accent">{current}</Badge> : <Text>Not set</Text>}
             {!!membership?.billing.trialEndsAt && <Text>Trial ends {new Date(membership.billing.trialEndsAt).toLocaleDateString()}.</Text>}
-            <Text>No saved cards.</Text>
-            {plans || plansRequest > closedRequest ? (
-              <>
-                <Text variant="subheading">Plans</Text>
-                {availablePlans.map(([tier, name]) => (
-                  <Card key={tier}>
-                    <Text variant="subheading">{name}</Text>
-                    {tier === membership?.tier && <Badge>Current plan</Badge>}
-                  </Card>
-                ))}
-                <Button variant="ghost" onPress={() => { setPlans(false); setClosedRequest(plansRequest); }}>Back to billing</Button>
-              </>
-            ) : <Button variant="secondary" onPress={() => setPlans(true)}>See plans</Button>}
           </>
         )}
       </View>
@@ -146,10 +130,9 @@ function Membership({ token, coachOnly, plansRequest }: { token: string; coachOn
   );
 }
 
-export function ProfileScreen({ account, role, token, profile, onSaved, onSignedOut, plansRequest = 0 }: {
+export function ProfileScreen({ account, role, token, profile, onSaved, onSignedOut }: {
   account: Account; role?: SignUpRole; token: string; profile?: OwnerProfile | null;
   onSaved: (profile: OwnerProfile) => void; onSignedOut: () => Promise<void>;
-  plansRequest?: number;
 }) {
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string>();
@@ -170,8 +153,7 @@ export function ProfileScreen({ account, role, token, profile, onSaved, onSigned
     <View style={{ gap: spacing.lg }}>
       <RouteHeading>Profile</RouteHeading>
       {role && <ProfileCard account={account} role={role} token={token} initialProfile={profile} onSaved={onSaved} />}
-      <TennisBag accountId={account.id} />
-      <Membership token={token} coachOnly={account.roles.includes("coach") && !account.roles.includes("player")} plansRequest={plansRequest} />
+      <Membership token={token} coachOnly={account.roles.includes("coach") && !account.roles.includes("player")} />
       <Card>
         <View style={{ gap: spacing.md }}>
           <Text variant="heading">Account</Text>

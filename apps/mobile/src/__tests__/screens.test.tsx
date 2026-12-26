@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import type { CoachProfile, Entitlements, PlayerProfile } from "../api/profiles";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
+import { TennisBag } from "../screens/TennisBag";
 import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
 vi.mock("../api/session-storage", () => ({
@@ -454,25 +455,21 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
-  it("starts on Book for a completed profile and navigates all five accessible tabs", async () => {
+  it("starts on Book for a completed profile and navigates the two shipped tabs", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
+      .toEqual(["Book", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    for (const name of ["Play", "Feed", "AI Coach"]) {
-      fireEvent.click(tab(name));
-      expect(screen.getByRole("heading", { name })).toBeTruthy();
-      expect(tab(name).getAttribute("aria-selected")).toBe("true");
-    }
+    for (const name of ["Play", "Feed", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.keyDown(tab("AI Coach"), { key: "End" });
+    fireEvent.keyDown(tab("Book"), { key: "End" });
     expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Profile" })).toBeTruthy();
     await screen.findByText("Masters");
@@ -503,6 +500,8 @@ describe("authenticated mobile shell and profile", () => {
     fillProfile("Self-reported UTR", "5.25");
     fillProfile("Self-reported NTRP", "1.0");
     fireEvent.click(role(/^Right$/));
+    expect(role(/^Right$/).getAttribute("aria-checked")).toBe("true");
+    expect(role(/^Left$/).getAttribute("aria-checked")).toBe("false");
     fireEvent.click(role(/^3\.5$/));
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
     fireEvent.click(save);
@@ -545,7 +544,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(tab("Profile"));
     expect(screen.getByRole("heading", { name: "Coach card" })).toBeTruthy();
     expect(screen.getByText("$60.00/hr")).toBeTruthy();
-    await screen.findByText("No saved cards.");
+    await screen.findByRole("heading", { name: "Membership and billing" });
   });
 
   it("can skip setup, and shows an empty player card rather than creating a profile", async () => {
@@ -558,7 +557,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(tab("Profile"));
     expect(screen.getByRole("heading", { name: "Player card" })).toBeTruthy();
     expect(screen.getAllByText("Not set").length).toBeGreaterThan(1);
-    expect(await screen.findByText("No saved cards.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Membership and billing" })).toBeTruthy();
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PUT")).toBe(false);
     fireEvent.click(button("Edit player card"));
     expect(screen.getByText("Your skill band")).toBeTruthy();
@@ -584,7 +583,7 @@ describe("authenticated mobile shell and profile", () => {
     expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ bio: "Updated coach bio", certifications });
   });
 
-  it("shows coach-only plans and marks the coach entitlement as current", async () => {
+  it("shows the server-backed coach entitlement without a plan comparison", async () => {
     restoreAccount({ roles: ["coach"] });
     fetchMock.mockResolvedValueOnce(Response.json(coachProfile));
     render(<App />);
@@ -593,10 +592,8 @@ describe("authenticated mobile shell and profile", () => {
     } }));
     fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
     expect(await screen.findByText("Tour Pro Coach")).toBeTruthy();
-    fireEvent.click(button("See plans"));
-    expect(screen.getByRole("heading", { name: "Starter Coach" })).toBeTruthy();
-    const coachPlan = screen.getByRole("heading", { name: "Tour Pro Coach" }).parentElement!;
-    expect(within(coachPlan).getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "See plans" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Starter Coach" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Masters" })).toBeNull();
   });
 
@@ -646,13 +643,13 @@ describe("authenticated mobile shell and profile", () => {
     expect(await screen.findByText("Court Player")).toBeTruthy();
   });
 
-  it("shows profile details, edits with a dirty discard confirmation, retries membership, displays plans and signs out", async () => {
+  it("shows profile details, edits with a dirty discard confirmation, retries membership and signs out", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
     fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
-    for (const name of ["Player card", "Virtual tennis bag", "Membership and billing", "Account"]) {
+    for (const name of ["Player card", "Membership and billing", "Account"]) {
       expect(screen.getByRole("heading", { name })).toBeTruthy();
     }
     expect(screen.getByText("Court Player")).toBeTruthy();
@@ -662,10 +659,10 @@ describe("authenticated mobile shell and profile", () => {
     expect(await screen.findByText("We couldn't load this section. Try again.")).toBeTruthy();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
     fireEvent.click(button("Retry membership"));
-    expect(await screen.findByText("No saved cards.")).toBeTruthy();
-    fireEvent.click(button("See plans"));
-    for (const name of ["Qualis", "Masters", "Grand Slam"]) expect(screen.getByRole("heading", { name })).toBeTruthy();
-    expect(screen.getByText("Current plan")).toBeTruthy();
+    expect(await screen.findByText("Masters")).toBeTruthy();
+    expect(screen.queryByText("No saved cards.")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Virtual tennis bag" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "See plans" })).toBeNull();
 
     fireEvent.click(button("Edit player card"));
     expect(screen.queryByText("Your skill band")).toBeNull();
@@ -691,11 +688,7 @@ describe("authenticated mobile shell and profile", () => {
   });
 
   it("adds, edits and removes account-local rackets", async () => {
-    restoreAccount();
-    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
-    render(<App />);
-    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    render(<TennisBag accountId={account.id} />);
     expect(await screen.findByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
     fireEvent.click(button("Add racket"));
     fireEvent.click(button("Save racket"));
@@ -722,11 +715,7 @@ describe("authenticated mobile shell and profile", () => {
   });
 
   it("reports a device bag save failure without changing the bag", async () => {
-    restoreAccount();
-    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
-    render(<App />);
-    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    render(<TennisBag accountId={account.id} />);
     await screen.findByText("No rackets yet. Add one to track your strings.");
     fireEvent.click(button("Add racket"));
     fillProfile("Racket, required", "Blade");

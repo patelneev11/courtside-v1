@@ -17,7 +17,7 @@ export type Club = {
   | { bookingMode: "external_link"; externalBookingUrl: string }
 );
 
-type BookingTime = { startsAt: string; endsAt: string; timezone: string };
+export type BookingTime = { startsAt: string; endsAt: string; timezone: string };
 
 export type PublicCoach = {
   userId: string; displayName: string | null; bio: string | null; certifications: string[];
@@ -26,7 +26,7 @@ export type PublicCoach = {
 export type LessonSlot = Omit<BookingTime, "timezone"> & {
   slotRef: string; durationMinutes: number; priceCents: number; currency: string; bookable: true;
 };
-export type ClassSession = BookingTime & { id: string; coachUserId: string; name: string; currency: string; priceCents: number };
+export type ClassSession = BookingTime & { id: string; coachUserId: string; name: string; priceCents: number; currency: string };
 
 export type CourtSlot = BookingTime & {
   slotRef: string;
@@ -75,12 +75,12 @@ export async function listCoaches(token: string, query: ClubQuery = {}) {
   return (await apiRequest<Page<PublicCoach>>(withQuery("/coaches", query), { token })).data;
 }
 
-export async function getCoach(token: string, userId: string) {
-  return (await apiRequest<PublicCoach>(`/coaches/${encodeURIComponent(userId)}`, { token })).data;
+export async function getCoach(token: string, coachUserId: string) {
+  return (await apiRequest<PublicCoach>(`/coaches/${encodeURIComponent(coachUserId)}`, { token })).data;
 }
 
-export async function listLessonSlots(token: string, userId: string, query: AvailabilityQuery) {
-  const path = withQuery(`/coaches/${encodeURIComponent(userId)}/availability`, query);
+export async function getCoachAvailability(token: string, coachUserId: string, query: AvailabilityQuery) {
+  const path = withQuery(`/coaches/${encodeURIComponent(coachUserId)}/availability`, query);
   return (await apiRequest<Page<LessonSlot> & { timezone: string }>(path, { token })).data;
 }
 

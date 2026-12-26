@@ -1,24 +1,15 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
-import { Alert, Card, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
+import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
-import { RouteHeading } from "./RouteHeading";
-
-const tabs = ["Book", "Play", "Feed", "AI Coach", "Profile"] as const;
-const placeholder = {
-  Book: "Court discovery is coming to this tab.",
-  Play: "Matches and challenges are coming to this tab.",
-  Feed: "Player and club updates are coming to this tab.",
-  "AI Coach": "AI coaching is coming to this tab.",
-};
+const tabs = ["Book", "Profile"] as const;
 
 export function AppShell({ header, book, profile, justSetUp }: {
-  header: ReactNode; book: (seePlans: () => void) => ReactNode; profile: (plansRequest: number) => ReactNode; justSetUp?: boolean;
+  header: ReactNode; book: (seePlans: () => void) => ReactNode; profile: ReactNode; justSetUp?: boolean;
 }) {
   const theme = useTheme();
   const [tab, setTab] = useState<(typeof tabs)[number]>("Book");
   const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
-  const [plansRequest, setPlansRequest] = useState(0);
   const scroll = useRef<ScrollView>(null);
   const tabRefs = useRef<(View | null)[]>([]);
 
@@ -46,17 +37,8 @@ export function AppShell({ header, book, profile, justSetUp }: {
           <View style={{ gap: spacing.xl, width: "100%", maxWidth: 480, alignSelf: "center" }}>
             {header}
             {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
-            {hasOpenedProfile && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile(plansRequest)}</View>}
-            <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => {
-              setPlansRequest((value) => value + 1);
-              selectTab("Profile");
-            })}</View>
-            {tab !== "Profile" && tab !== "Book" && (
-              <>
-                <RouteHeading>{tab}</RouteHeading>
-                <Card><Text>{placeholder[tab]}</Text></Card>
-              </>
-            )}
+            {hasOpenedProfile && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}
+            <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
           </View>
         </ScreenContainer>
       </ScrollView>

@@ -5,6 +5,7 @@ import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold } from "@e
 import { StatusBar } from "expo-status-bar";
 import { Button, ScreenContainer, Text, ThemeProvider } from "@courtside/ui/native";
 import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
+import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { AppShell } from "./src/screens/AppShell";
@@ -42,6 +43,7 @@ export default function App() {
     Inter: Inter_400Regular,
     Inter_600SemiBold,
     Inter_700Bold,
+    "JetBrains Mono": jetBrainsMono,
   });
   const mode = override ?? (systemMode === "dark" ? "dark" : "light");
   const nextMode = mode === "light" ? "dark" : "light";
@@ -127,9 +129,9 @@ export default function App() {
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
             <AppShell header={header} justSetUp={justSetUp}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
-                profile={ownerProfile} onSeePlans={onSeePlans} />}
-              profile={(plansRequest) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
-                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} plansRequest={plansRequest} />}
+                isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
+              profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
+                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} />}
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>

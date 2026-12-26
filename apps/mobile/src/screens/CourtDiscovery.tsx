@@ -6,6 +6,7 @@ import { getClubAvailability, listClubs, type Club, type CourtSlot, type Page } 
 import type { OwnerProfile } from "./profile-data";
 import { courtTime, dateWindow, money, today, type CourtSelection } from "./court-format";
 import { Choices } from "./ProfileForm";
+import { useStatusAnnouncement } from "./status-announcement";
 
 const dayparts = [["any", "Any time"], ["morning", "Morning"], ["afternoon", "Afternoon"], ["evening", "Evening"]] as const;
 type Daypart = typeof dayparts[number][0];
@@ -91,7 +92,7 @@ function ClubTimes({ club, token, date, daypart, onSelect }: {
                 const time = courtTime(slot.startsAt, slot.timezone);
                 const price = money(slot.priceCents, slot.currency);
                 return <Button key={slot.slotRef} variant="secondary"
-                  accessibilityLabel={`${time}, ${slot.courtName}, ${club.name}, ${price}`}
+                  accessibilityLabel={`${time} · ${price}, ${slot.courtName}, ${club.name}`}
                   onPress={() => onSelect({ club, slot })}>{time} · {price}</Button>;
               })}
             </View>
@@ -155,6 +156,7 @@ export function CourtDiscovery({ token, profile, onSelect, refresh }: {
   }
 
   const clubs = result?.items;
+  useStatusAnnouncement(clubs && `${clubs.length} clubs found`);
   return (
     <View style={{ gap: spacing.md }}>
       <Card>

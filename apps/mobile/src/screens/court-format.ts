@@ -1,6 +1,17 @@
-import type { Club, CourtSlot } from "../api/bookings";
+import type { BookingTime, Club, CourtSlot, CreateBookingInput } from "../api/bookings";
 
 export type CourtSelection = { club: Club; slot: CourtSlot };
+
+export type BookingChoice =
+  | { item: CreateBookingInput; title: string; time: BookingTime; description?: string; quote: { priceCents: number; currency: string } }
+  | { item: { kind: "class-code"; code: string }; title: string };
+
+export function courtChoice({ club, slot }: CourtSelection): BookingChoice {
+  return {
+    item: { kind: "court", clubId: club.id, slotRef: slot.slotRef },
+    title: club.name, time: slot, description: [slot.courtName, club.city, club.state].join(", "), quote: slot,
+  };
+}
 
 export function money(minorUnits: number, currency: string) {
   const fractionDigits = new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;

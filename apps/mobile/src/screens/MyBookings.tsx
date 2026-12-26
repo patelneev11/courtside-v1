@@ -8,6 +8,7 @@ import { bookingKey } from "./booking-attempt";
 import { BookingDetails } from "./BookingStatus";
 import { Choices } from "./ProfileForm";
 import { RouteHeading } from "./RouteHeading";
+import { useStatusAnnouncement } from "./status-announcement";
 
 const segments = [["upcoming", "Upcoming"], ["past", "Past"]] as const;
 const upcoming = (item: Booking) => Date.parse(item.endsAt) > Date.now() &&
@@ -25,6 +26,7 @@ export function MyBookings({ token, onBack, onResume }: {
   const [loadError, setLoadError] = useState(false);
   const [error, setError] = useState<string>();
   const [success, setSuccess] = useState<string>();
+  const [uncertain, setUncertain] = useState(false);
   const key = useRef<string>(null);
   const current = selected?.id;
 
@@ -46,6 +48,7 @@ export function MyBookings({ token, onBack, onResume }: {
     if (current !== item.id) key.current = null;
     try {
       updateBooking(await getBooking(token, item.id));
+      setUncertain(false);
     } catch {
       setError("We couldn't load this booking. Try again.");
     } finally {
@@ -61,6 +64,7 @@ export function MyBookings({ token, onBack, onResume }: {
     try {
       const result = await cancelBooking(token, selected.id, key.current);
       updateBooking(result);
+      setUncertain(false);
       setDialog(false);
       if (result.status === "cancelled") {
         setSuccess(result.paymentState === "refunded" ? "Booking cancelled. Payment refunded." : "Booking cancelled.");
@@ -70,8 +74,11 @@ export function MyBookings({ token, onBack, onResume }: {
         setError("We couldn't cancel. Your booking is unchanged.");
       }
     } catch (cause) {
-      if (cause instanceof ApiError && ["NETWORK_ERROR", "REQUEST_TIMEOUT", "IDEMPOTENCY_IN_PROGRESS"].includes(cause.code)) {
-        setError("Cancellation is being confirmed. Retry or check your booking status.");
+      if (cause instanceof ApiError && cause.code === "CANCELLATION_NOT_ALLOWED") {
+        setError("This booking cannot be cancelled.");
+      } else if (cause instanceof ApiError && (cause.status >= 500 || ["NETWORK_ERROR", "REQUEST_TIMEOUT", "IDEMPOTENCY_IN_PROGRESS"].includes(cause.code))) {
+        setUncertain(true);
+        setDialog(false);
       } else {
         setError("We couldn't cancel. Your booking is unchanged.");
       }
@@ -95,24 +102,25 @@ export function MyBookings({ token, onBack, onResume }: {
   }
 
   const items = page?.items.filter((item) => upcoming(item) === (segment === "upcoming"));
+  useStatusAnnouncement(uncertain ? "Cancellation is being confirmed." : undefined);
   return (
     <View style={{ gap: spacing.md }}>
       <RouteHeading key={current ?? "list"}>{selected ? "Booking details" : "My bookings"}</RouteHeading>
       {success && <Alert variant="success">{success}</Alert>}
+      {uncertain && <View accessibilityLiveRegion="polite"><Text>Cancellation is being confirmed.</Text></View>}
       {error && !dialog && <Alert variant="error">{error}</Alert>}
       {selected ? (
         <>
           <BookingDetails booking={selected} />
           {selected.status === "pending" && selected.paymentAction && <Button onPress={() => onResume(selected)}>Resume payment</Button>}
-          {(selected.status === "pending" || selected.status === "cancellation_pending") && (
+          {(uncertain || selected.status === "pending" || selected.status === "cancellation_pending") && (
             <Button variant="secondary" loading={busy} onPress={() => { void openBooking(selected); }}>Check status</Button>
           )}
           {(selected.status === "pending" || selected.status === "confirmed") && Date.parse(selected.startsAt) > Date.now() && (
             <Button variant="secondary" disabled={busy} onPress={() => { setDialog(true); setError(undefined); }}>Cancel booking</Button>
           )}
-          <Button variant="ghost" disabled={busy} onPress={() => { setSelected(undefined); setError(undefined); setSuccess(undefined); }}>Back to my bookings</Button>
+          <Button variant="ghost" disabled={busy} onPress={() => { setSelected(undefined); setError(undefined); setSuccess(undefined); setUncertain(false); }}>Back to my bookings</Button>
           <Modal open={dialog} title="Cancel this booking?" closeLabel="Close cancellation confirmation" onClose={() => { if (!busy) setDialog(false); }}>
-            <Text>The club’s cancellation policy applies. Courtside will show the refund status after the provider responds.</Text>
             {error && <Alert variant="error">{error}</Alert>}
             <Button loading={busy} onPress={() => { void cancel(); }}>{busy ? "Cancelling" : "Cancel booking"}</Button>
             <Button variant="ghost" disabled={busy} onPress={() => { setDialog(false); setError(undefined); }}>Keep booking</Button>
@@ -131,7 +139,7 @@ export function MyBookings({ token, onBack, onResume }: {
                 <View key={item.id} style={{ gap: spacing.xs }}>
                   <BookingDetails booking={item} />
                   <Button variant="secondary" disabled={busy}
-                    accessibilityLabel={`View details, booking ${item.id}`} onPress={() => { void openBooking(item); }}>View details</Button>
+                    accessibilityLabel={`View details for booking ${item.id}`} onPress={() => { void openBooking(item); }}>View details</Button>
                 </View>
               ))}
               {page?.nextCursor && <Button variant="secondary" loading={busy} onPress={() => { void more(); }}>More bookings</Button>}

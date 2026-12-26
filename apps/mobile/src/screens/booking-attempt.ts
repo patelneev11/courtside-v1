@@ -1,19 +1,20 @@
 import { useRef, useState } from "react";
 import { ApiError } from "../api/client";
-import { createBooking, joinClassByCode, type Booking, type CreateBookingInput } from "../api/bookings";
+import { createBooking, joinClassByCode, type Booking } from "../api/bookings";
+import type { BookingChoice } from "./court-format";
 
 export const bookingKey = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-export type BookingRequest = CreateBookingInput | { kind: "code"; code: string };
+export type BookingRequest = BookingChoice["item"];
 export type BookingAttempt = ReturnType<typeof useBookingAttempt>;
-export const checkingBooking = "We're checking your booking. Don't pay or book again.";
+export const checkingBooking = "We couldn't confirm if your booking went through. Don't pay again — check My bookings or try again.";
 
 function unresolved(error: unknown) {
   return !(error instanceof ApiError) || error.status === 0 || error.status >= 500 ||
     error.code === "IDEMPOTENCY_IN_PROGRESS" || error.code === "IDEMPOTENCY_CONFLICT";
 }
 
-export function useBookingAttempt(token: string, onResult: (booking: Booking) => void) {
-  const active = useRef<{ request: BookingRequest; id: string; key: string } | null>(null);
+export function useBookingAttempt(token: string, getKey: (request: BookingRequest) => string, onResult: (booking: Booking) => void) {
+  const active = useRef<string | null>(null);
   const writing = useRef(false);
   const [pending, setPending] = useState<BookingRequest>();
   const [busy, setBusy] = useState(false);
@@ -23,18 +24,18 @@ export function useBookingAttempt(token: string, onResult: (booking: Booking) =>
 
   async function submit(request: BookingRequest) {
     const id = JSON.stringify(request);
-    if (writing.current || retryAt > Date.now() || (active.current && active.current.id !== id)) return;
+    if (writing.current || retryAt > Date.now() || (active.current && active.current !== id)) return;
     if (error?.code === "IDEMPOTENCY_CONFLICT") return;
-    const attempt = active.current ?? { request, id, key: bookingKey() };
-    active.current = attempt;
+    const key = getKey(request);
+    active.current = id;
     writing.current = true;
     setBusy(true);
     setError(undefined);
     setRetryReady(false);
     try {
-      const result = request.kind === "code"
-        ? await joinClassByCode(token, request.code, attempt.key)
-        : await createBooking(token, request, attempt.key);
+      const result = request.kind === "class-code"
+        ? await joinClassByCode(token, request.code, key)
+        : await createBooking(token, request, key);
       active.current = null;
       setPending(undefined);
       onResult(result);
@@ -42,7 +43,7 @@ export function useBookingAttempt(token: string, onResult: (booking: Booking) =>
       const uncertain = unresolved(cause);
       setError(cause instanceof ApiError ? cause : undefined);
       if (uncertain) {
-        setPending(attempt.request);
+        setPending(request);
       } else {
         active.current = null;
         setPending(undefined);
@@ -64,13 +65,13 @@ export function useBookingAttempt(token: string, onResult: (booking: Booking) =>
 
 export function refusalMessage(error: ApiError, kind: BookingRequest["kind"]) {
   switch (error.code) {
-    case "AGE_INELIGIBLE": return "We couldn't verify that your account meets the age requirements for this booking.";
-    case "MINOR_BOOKING_RESTRICTED": return kind === "lesson" ? "One-to-one lessons are only available to adults."
-      : "Your account doesn't meet the age requirements for this class.";
+    case "AGE_INELIGIBLE": return "We couldn't verify your age eligibility. Contact Courtside support before booking.";
+    case "MINOR_BOOKING_RESTRICTED": return kind === "lesson" ? "Players under 18 can't book one-on-one lessons. Choose a class instead."
+      : "This booking isn't available to players under 18. Choose another class or time.";
     case "FORBIDDEN": return "This booking is only available to player accounts.";
     case "CLASS_CODE_NOT_FOUND": return "That code didn't match a class. Check it and try again.";
     case "BOOKING_CONFLICT":
-    case "BOOKING_UNAVAILABLE": return kind === "class" || kind === "code"
+    case "BOOKING_UNAVAILABLE": return kind === "class" || kind === "class-code"
       ? "This class has no available spots." : "That time is no longer available.";
     case "EXTERNAL_BOOKING_REQUIRED": return "This club takes bookings on its own site.";
     case "RATE_LIMITED": return error.retryAfterSeconds

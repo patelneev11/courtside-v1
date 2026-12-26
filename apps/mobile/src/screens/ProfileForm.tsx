@@ -26,7 +26,7 @@ export function Choices<T extends string>({ label, choices, value, onChange, dis
       <Text variant="label">{label}</Text>
       <View accessibilityRole="radiogroup" accessibilityLabel={label} style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs }}>
         {choices.map(([option, title]) => (
-          <Pressable key={option} accessibilityRole="radio" accessibilityLabel={title}
+          <Pressable key={option} accessibilityRole="radio" accessibilityLabel={title} aria-checked={value === option}
             accessibilityState={{ checked: value === option, disabled }} disabled={disabled} onPress={() => onChange(option)}
             style={{
               minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center", paddingHorizontal: spacing.sm,

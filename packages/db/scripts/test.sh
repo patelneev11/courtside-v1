@@ -33,14 +33,40 @@ echo 'Applying 0001_core_schema.up.sql'
 run_sql < "$db_dir/migrations/0001_core_schema.up.sql"
 echo 'Applying 0002_book_and_profile.up.sql'
 run_sql < "$db_dir/migrations/0002_book_and_profile.up.sql"
+schema_snapshot() {
+  run_sql -At -c "
+    SELECT 'relation', n.nspname, c.relname, c.relkind, c.relacl::text, c.relrowsecurity, c.relforcerowsecurity
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname LIKE 'app%' ORDER BY 2, 3;
+    SELECT 'column', attrelid::regclass, attname, attacl::text FROM pg_attribute
+      JOIN pg_class c ON c.oid = attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname LIKE 'app%' AND attnum > 0 AND NOT attisdropped ORDER BY 2, 3;
+    SELECT 'policy', tablename, policyname, permissive, roles, cmd, qual, with_check FROM pg_policies
+      WHERE schemaname = 'app' ORDER BY 2, 3;
+    SELECT 'trigger', tgrelid::regclass, tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY 2, 3;
+    SELECT 'function', p.oid::regprocedure, p.proacl::text FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname LIKE 'app%' ORDER BY 2;
+    SELECT 'schema', nspname, nspacl::text FROM pg_namespace WHERE nspname LIKE 'app%' ORDER BY 2;"
+}
+before_0003=$(schema_snapshot)
+echo 'Applying 0003_compete_social_ai.up.sql'
+run_sql < "$db_dir/migrations/0003_compete_social_ai.up.sql"
 echo 'Loading pilot fixtures twice'
 for pass in 1 2; do
   run_sql < "$db_dir/seeds/0001_pilot_city_seed.sql"
   run_sql < "$db_dir/seeds/0002_pilot_city_book_seed.sql"
+  run_sql < "$db_dir/seeds/0003_pilot_city_compete_social_ai_seed.sql"
 done
 echo 'Testing row-level security'
 run_sql < "$db_dir/tests/rls.sql"
 run_sql < "$db_dir/tests/rls_0002.sql"
+run_sql < "$db_dir/tests/rls_0003.sql"
+echo 'Rolling back 0003_compete_social_ai'
+run_sql < "$db_dir/migrations/0003_compete_social_ai.down.sql"
+if ! diff <(echo "$before_0003") <(schema_snapshot); then
+  echo 'FAIL: 0003 rollback did not restore the 0002 schema' >&2
+  exit 1
+fi
+echo 'PASS: 0003 rollback restores the 0002 schema, grants and policies'
 echo 'Rolling back 0002_book_and_profile'
 run_sql < "$db_dir/migrations/0002_book_and_profile.down.sql"
 echo 'Rolling back 0001_core_schema'
@@ -49,4 +75,6 @@ echo 'Reapplying 0001_core_schema.up.sql'
 run_sql < "$db_dir/migrations/0001_core_schema.up.sql"
 echo 'Reapplying 0002_book_and_profile.up.sql'
 run_sql < "$db_dir/migrations/0002_book_and_profile.up.sql"
+echo 'Reapplying 0003_compete_social_ai.up.sql'
+run_sql < "$db_dir/migrations/0003_compete_social_ai.up.sql"
 echo 'PASS: migration, seed, RLS, rollback and reapply'

@@ -76,9 +76,9 @@ export function ClipHudView({ hud, onSeek }: { hud: ClipHud; onSeek?: (offsetMs:
   const phase = [...markers].reverse().find((marker) => marker.offsetMs <= frame.offsetMs);
   const valueText = `Frame ${index + 1} of ${frames.length}, ${clipSeconds(frame.offsetMs)}`;
 
-  function show(next: number) {
+  function show(next: number, seekMs = frames[next].offsetMs) {
     setPosition(next);
-    onSeek?.(frames[next].offsetMs);
+    onSeek?.(seekMs);
   }
 
   return (
@@ -98,7 +98,7 @@ export function ClipHudView({ hud, onSeek }: { hud: ClipHud; onSeek?: (offsetMs:
         <Text variant="label">Stroke markers</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
           {markers.map((marker, order) => (
-            <Button key={`${marker.phase}-${order}`} variant="secondary" onPress={() => show(nearestFrame(frames, marker.offsetMs))}>
+            <Button key={`${marker.phase}-${order}`} variant="secondary" onPress={() => show(nearestFrame(frames, marker.offsetMs), marker.offsetMs)}>
               {`${phaseNames[marker.phase]} at ${clipSeconds(marker.offsetMs)}`}
             </Button>
           ))}

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiCoachScreen } from "../screens/AiCoachScreen";
 import { silhouette, validHud } from "../screens/clip-hud";
+import { ClipHudView } from "../screens/ClipHudView";
 import { pickClip } from "../screens/clip-picker";
 import { clipPolicy } from "../screens/clip-policy";
 import { apiError } from "./auth-fixtures";
@@ -404,6 +405,16 @@ describe("AI Coach job status", () => {
 });
 
 describe("HUD data", () => {
+  it("seeks to the marker's own time while showing the nearest frame", () => {
+    const onSeek = vi.fn();
+    render(<ClipHudView onSeek={onSeek} hud={validHud({ ...feedback.hud, markers: [{ offsetMs: 420, phase: "contact" }] })} />);
+    click("Contact at 0.42 s");
+    expect(onSeek).toHaveBeenLastCalledWith(420);
+    expect(screen.getByText("Frame 2 of 2, 0.50 s")).toBeTruthy();
+    click("Previous frame");
+    expect(onSeek).toHaveBeenLastCalledWith(0);
+  });
+
   it("drops readings that are not finite or plausible", () => {
     const hud = validHud({
       durationMs: 1000,

@@ -28,7 +28,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL)("PostgresAuth
   });
 
   it("returns 409 for duplicate and case-variant signup, and finds the same account case-insensitively", async () => {
-    const server = createApiServer({ store, origin: "https://api.example.test" });
+    const server = createApiServer({ store, origin: "https://api.example.test", authSecret: randomBytes(32).toString("base64url") });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     try {

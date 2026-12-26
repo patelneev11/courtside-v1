@@ -21,6 +21,8 @@ credentials. Runtime configuration:
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
   Neither login should own the schema or inherit `courtside_service`.
 - `AUTH_URL`: public API origin (HTTPS outside local development).
+- `AUTH_SECRET`: high-entropy secret for signing login CSRF cookies. Use the
+  same value across API replicas.
 - `PORT`: listener port (defaults to 3001).
 
 Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ let store: MemoryAuthStore;
 let server: Server;
 let baseUrl: string;
 const origin = "https://api.example.test";
+const authSecret = randomBytes(32).toString("base64url");
 const sameOrigin = { origin, "sec-fetch-site": "same-origin" };
 const dob = (age: number) => `${new Date().getUTCFullYear() - age}-01-01`;
 const player = {
@@ -36,7 +38,7 @@ async function loginCsrfHeaders() {
 
 async function start(rateLimit?: { perIp: number; perEmail: number; windowMs: number }, trustProxy?: boolean) {
   store = new MemoryAuthStore();
-  server = createApiServer({ store, origin, rateLimit, trustProxy });
+  server = createApiServer({ store, origin, authSecret, rateLimit, trustProxy });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -180,6 +182,9 @@ describe("standalone API", () => {
     expect(response.headers.get("set-cookie")).toMatch(
       /^__Secure-authjs.session-token=.+; Path=\/api\/v1; HttpOnly; SameSite=Lax; Secure;/,
     );
+    expect(response.headers.getSetCookie()).toContain(
+      "__Host-courtside-login-csrf=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0",
+    );
     const result = await response.json();
     expect(result).toEqual({
       transport: "cookie", session: {
@@ -211,6 +216,7 @@ describe("standalone API", () => {
       method: "POST", headers: { cookie, ...headers },
     });
     await error(await post("/auth/signup", { ...coach }, { cookie }), 403, "CSRF_INVALID");
+    expect((await post("/auth/signup", coach, { cookie, origin })).status).toBe(201);
     await error(await logout(), 403, "CSRF_INVALID");
     await error(await logout(bearer("invalid")), 401, "UNAUTHENTICATED");
     await error(await logout({ "x-csrf-token": csrfToken }), 403, "CSRF_INVALID");
@@ -225,6 +231,27 @@ describe("standalone API", () => {
     expect(response.status).toBe(204);
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
     await error(await fetch(`${baseUrl}/auth/session`, { headers: { cookie } }), 401, "UNAUTHENTICATED");
+  });
+
+  it("rejects a fabricated matching login CSRF cookie and header before checking credentials", async () => {
+    const forged = "a".repeat(43);
+    const verify = vi.spyOn(passwords, "verifyPassword");
+    await error(await login(player.email, player.password, "cookie", {
+      origin, cookie: `__Host-courtside-login-csrf=${forged}`, "x-csrf-token": forged,
+    }), 403, "CSRF_INVALID");
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("rejects an expired authentic login CSRF cookie before checking credentials", async () => {
+    const bootstrap = await loginCsrfHeaders();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000);
+    const verify = vi.spyOn(passwords, "verifyPassword");
+    try {
+      await error(await login(player.email, player.password, "cookie", bootstrap), 403, "CSRF_INVALID");
+      expect(verify).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("validates DOB and blocks ineligible signups without trusting a client consent flag", async () => {

@@ -1,3 +1,4 @@
+import { readUntrusted } from '../boundary.js';
 import type { CallUsage, ClipProvider, ProviderInput } from '../ports.js';
 import { INJURY_REFERRAL_FEEDBACK } from '../safety.js';
 import type { ClipAnalysisResult, Stroke } from '../schema.js';
@@ -27,7 +28,8 @@ export class MockClipProvider implements ClipProvider {
     private readonly options: { usage: CallUsage; strokesByUploadId?: Record<string, Stroke[]> },
   ) {}
 
-  async analyze({ clip, statedInjuries }: ProviderInput) {
+  async analyze({ clip, untrustedData }: ProviderInput) {
+    const { statedInjuries } = readUntrusted(untrustedData);
     const injured = statedInjuries.length > 0;
     const result: ClipAnalysisResult = {
       strokes: structuredClone(this.options.strokesByUploadId?.[clip.uploadId] ?? [SAMPLE_STROKE]),

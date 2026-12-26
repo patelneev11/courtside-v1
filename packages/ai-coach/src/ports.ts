@@ -1,4 +1,6 @@
 import type { AdmissionTerms, RejectionReason } from './admission.js';
+import type { PROVIDER_INSTRUCTIONS, UntrustedData } from './boundary.js';
+import type { describeError, describeMessage } from './redact.js';
 import type { Clip, ClipAnalysisJob, ClipAnalysisResult, FailureReason, JobStatus } from './schema.js';
 
 export type AdmissionOutcome =
@@ -48,7 +50,15 @@ export interface JobStore {
   /** Persists the single terminal result. False if the job is already terminal or the lease was lost or expired. */
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
   expireOverdue(now: number): Promise<ClipAnalysisJob[]>;
-  /** Authorized status poll: undefined unless the job belongs to userId. */
+  /**
+   * Deletion request: erases the health data, clip reference and result of all the user's jobs, ending
+   * any in flight. Keeps the user ID, dates and costs so deletion cannot reset quota or spend caps.
+   * Returns the number of jobs erased.
+   */
+  deleteUserData(userId: string, now: number): Promise<number>;
+  /** Retention: erases the same data from jobs that finished before `cutoff`. */
+  purgeFinishedBefore(cutoff: number): Promise<number>;
+  /** Authorized status poll: undefined unless the job belongs to userId and has not been erased. */
   getForUser(jobId: string, userId: string): Promise<ClipAnalysisJob | undefined>;
 }
 
@@ -66,8 +76,10 @@ export interface JobQueue {
 }
 
 export interface ProviderInput {
+  /** Trusted. Adapters must send this as the system prompt and `untrustedData` only as user content. */
+  instructions: typeof PROVIDER_INSTRUCTIONS;
+  untrustedData: UntrustedData;
   clip: Clip;
-  statedInjuries: string[];
   maxInputTokens: number;
   maxOutputTokens: number;
   timeoutMs: number;
@@ -87,6 +99,11 @@ export interface ClipProvider {
   analyze(input: ProviderInput): Promise<{ result: unknown; usage: CallUsage }>;
 }
 
+/** The type does not bind JavaScript callers or casts, so the worker checks before using a provider. */
+export function assertSandboxProvider({ mode }: ClipProvider): void {
+  if (mode !== 'mock' && mode !== 'sandbox') throw new Error('Only mock and sandbox providers are allowed');
+}
+
 export class ProviderError extends Error {
   constructor(
     message: string,
@@ -103,6 +120,5 @@ export type CoachEvent =
       | { estimated: true }
     ))
   | { type: 'job_finished'; jobId: string; status: JobStatus; reason?: FailureReason; latencyMs: number }
-  | { type: 'message_rejected'; body: string }
-  | { type: 'dead_letter'; body: string }
-  | { type: 'worker_error'; error: unknown };
+  | ({ type: 'message_rejected' | 'dead_letter' } & ReturnType<typeof describeMessage>)
+  | ({ type: 'worker_error' } & ReturnType<typeof describeError>);

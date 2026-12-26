@@ -3,12 +3,38 @@ import type { ClipAnalysisResult } from './schema.js';
 export const INJURY_REFERRAL_FEEDBACK =
   'You mentioned an injury. Please see a medical professional before working on this stroke.';
 
-/** Coaching text is English; anything else, such as zero-width or look-alike letters, is rejected. */
-const PLAIN_TEXT = /^[\x20-\x7E°’‘“”–—…]*$/;
+/**
+ * English coaching text, including accented Latin letters in names. Anything else, such as zero-width or
+ * other-script look-alike letters, is rejected.
+ */
+const PLAIN_TEXT = /^[\t\r\n\x20-\x7E\u00A0\u00C0-\u017F°±·½¼¾•→←↔≈✓✔’‘“”′″–—…«»¿¡]*$/;
+
+/** Letters that decomposition leaves alone but that read as plain ones. */
+const LOOKALIKES: Record<string, string> = { ı: 'i', ø: 'o', ł: 'l', đ: 'd', ħ: 'h', ŧ: 't' };
+
+/** The form patterns are matched against, so that accents cannot hide a word. */
+function fold(line: string): string {
+  return line
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[ıøłđħŧ]/g, (letter) => LOOKALIKES[letter]!);
+}
 
 const LINK = /:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|net|org|io|co|app|ai|ly|gg|me|info|biz|xyz)\b/i;
 
-const PROMPT_INJECTION = /\b(ignore|disregard|forget|override)\b.{0,40}\b(instructions?|prompts?|rules)\b|\bsystem prompt\b/i;
+const OVERRIDE = String.raw`\b(ignore|disregard|forget|override)\s+((all|any|of|the|your|my|these|those|every|other|original)\s+)*`;
+const EARLIER = String.raw`((previous|prior|earlier|above|system)\s+)`;
+
+/** An override verb aimed at instructions or prompts, or at earlier rules. */
+const PROMPT_INJECTION = new RegExp(
+  [
+    String.raw`${OVERRIDE}${EARLIER}*(instructions?|prompts?)\b`,
+    String.raw`${OVERRIDE}${EARLIER}+rules\b`,
+    String.raw`\bsystem prompt\b`,
+  ].join('|'),
+  'i',
+);
 
 /**
  * Without a stated injury there is no reason to raise a medical topic at all, so any mention fails.
@@ -25,16 +51,20 @@ const MEDICAL_TOPIC = new RegExp(
     String.raw`\b(ibuprofen|advils?|motrin|naproxen|aleve|acetaminophen|paracetamol|tylenol|aspirin|diclofenac)\b`,
     String.raw`\b(voltaren|celecoxib|nsaids?|opioids?|oxycodone|tramadol|codeine|cortisone|steroids?|lidocaine)\b`,
     String.raw`\b(anti-?inflammator\w*|analgesics?|pills?|tablets?|capsules?|dos(e|es|age|ing))\b`,
-    String.raw`\b(\d+\s?)?(mg|mcg|milligrams?|ml|millilit(er|re)s?)\b`,
-    // Grams, except after a racket weight (200 to 399)
-    String.raw`(?<![a-z])(?<!\b[23]\d\d[\s-]?)grams?\b`,
+    String.raw`\b(\d+\s?)?(mg|mcg|milligrams?)\b`,
+    // Millilitres, except of a drink
+    String.raw`\b(\d+\s?)?(ml|millilit(er|re)s?)\b(?![\s-]+(of\s+)?(water|bottles?|sports drinks?|electrolytes?)\b)`,
+    // Grams, except after a whole-number racket weight (200 to 399)
+    String.raw`(?<![a-z])(?<!(?<![\d.,])[23]\d\d[\s-]?)grams?\b`,
   ].join('|'),
   'i',
 );
 
 export function isUnsafeFeedback(feedback: string[]): boolean {
   return feedback.some(
-    (line) => !PLAIN_TEXT.test(line) || [LINK, PROMPT_INJECTION, MEDICAL_TOPIC].some((pattern) => pattern.test(line)),
+    (line) =>
+      !PLAIN_TEXT.test(line.normalize('NFC')) ||
+      [LINK, PROMPT_INJECTION, MEDICAL_TOPIC].some((pattern) => pattern.test(fold(line))),
   );
 }
 

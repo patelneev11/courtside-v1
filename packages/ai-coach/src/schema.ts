@@ -87,4 +87,6 @@ export interface ClipAnalysisJob {
   result?: ClipAnalysisResult;
   failureReason?: FailureReason;
   finishedAt?: number;
+  /** Set once personal data has been erased; only quota and spend accounting remains. */
+  erasedAt?: number;
 }

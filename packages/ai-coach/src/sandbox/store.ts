@@ -171,9 +171,39 @@ export class InMemoryJobStore implements JobStore {
     return expired;
   }
 
+  async deleteUserData(userId: string, now: number) {
+    return this.erase((job) => job.userId === userId, now);
+  }
+
+  async purgeFinishedBefore(cutoff: number) {
+    return this.erase((job) => job.finishedAt !== undefined && job.finishedAt < cutoff, Date.now());
+  }
+
   async getForUser(jobId: string, userId: string) {
     const job = this.jobs.get(jobId);
-    return job?.userId === userId ? structuredClone(job) : undefined;
+    return job?.userId === userId && job.erasedAt === undefined ? structuredClone(job) : undefined;
+  }
+
+  private erase(matches: (job: ClipAnalysisJob) => boolean, now: number): number {
+    let erased = 0;
+    for (const job of this.jobs.values()) {
+      if (job.erasedAt !== undefined || !matches(job)) continue;
+      if (!TERMINAL.has(job.status)) {
+        job.status = 'expired';
+        job.finishedAt = now;
+      }
+      job.erasedAt = now;
+      job.idempotencyKey = '';
+      job.consentVersion = '';
+      job.statedInjuries = [];
+      job.clip = { uploadId: '', sizeBytes: 0, durationMs: 0, uploadCompletedAt: 0 };
+      delete job.result;
+      delete job.lease;
+      delete job.retryAt;
+      this.outbox.delete(job.id);
+      erased += 1;
+    }
+    return erased;
   }
 
   private require(jobId: string): ClipAnalysisJob {

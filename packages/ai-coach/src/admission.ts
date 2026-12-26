@@ -1,4 +1,5 @@
 import { MAX_ATTEMPTS } from './limits.js';
+import { delimitUntrusted } from './boundary.js';
 import { subjectRecordSchema, uploadRecordSchema } from './records.js';
 import { clipAnalysisRequestSchema, type Clip, type ClipAnalysisRequest } from './schema.js';
 
@@ -49,8 +50,9 @@ export function validateRequest(
 ): { ok: true; request: ClipAnalysisRequest } | { ok: false; reason: RejectionReason } {
   const parsed = clipAnalysisRequestSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: 'invalid_request' };
-  // A token is at least one UTF-8 byte, so the byte length bounds the tokens the text can add.
-  const textBytes = parsed.data.statedInjuries.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  // A token is at least one UTF-8 byte, so the byte length bounds the tokens the user's text can add.
+  const { statedInjuries } = parsed.data;
+  const textBytes = statedInjuries.length === 0 ? 0 : Buffer.byteLength(delimitUntrusted(statedInjuries));
   if (textBytes > limits.maxInputTokens) return { ok: false, reason: 'input_too_long' };
   return { ok: true, request: parsed.data };
 }

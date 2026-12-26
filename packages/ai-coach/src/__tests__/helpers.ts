@@ -1,6 +1,7 @@
 import type { AdmissionTerms } from '../admission.js';
 import type { CallUsage, ClipProvider, CoachEvent, ProviderInput } from '../ports.js';
 import type { SubjectRecord, UploadRecord } from '../records.js';
+import { describeMessage } from '../redact.js';
 import { MockClipProvider } from '../sandbox/provider.js';
 import { InMemoryQueue } from '../sandbox/queue.js';
 import { InMemoryJobStore } from '../sandbox/store.js';
@@ -71,7 +72,7 @@ export function setup(clipProvider: ClipProvider = mock) {
   const queue = new InMemoryQueue({
     maxReceiveCount: 3,
     visibilityTimeoutSeconds: 30,
-    onDeadLetter: (body) => events.push({ type: 'dead_letter', body }),
+    onDeadLetter: (body) => events.push({ type: 'dead_letter', ...describeMessage(body) }),
   });
   const deps: WorkerDeps = {
     workerId: 'worker-1',

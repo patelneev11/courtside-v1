@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS } from './limits.js';
 import {
   ProviderError,
+  assertSandboxProvider,
   type ClipProvider,
   type CoachEvent,
   type Delivery,
@@ -11,6 +12,8 @@ import {
   type JobStore,
   type ProviderInput,
 } from './ports.js';
+import { delimitUntrusted, PROVIDER_INSTRUCTIONS } from './boundary.js';
+import { describeError, describeMessage } from './redact.js';
 import { guardInjurySafety } from './safety.js';
 import {
   callUsageSchema,
@@ -75,10 +78,11 @@ function emitFinished(deps: WorkerDeps, job: ClipAnalysisJob, outcome: JobOutcom
 
 export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Promise<void> {
   const { store, queue, provider, workerId } = deps;
+  assertSandboxProvider(provider);
   const jobId = parseJobId(delivery.body);
   if (jobId === null) {
     // Left on the queue so redrive moves it to the dead-letter queue.
-    deps.onEvent({ type: 'message_rejected', body: delivery.body });
+    deps.onEvent({ type: 'message_rejected', ...describeMessage(delivery.body) });
     return;
   }
 
@@ -117,7 +121,8 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   try {
     response = await callWithTimeout(provider, {
       clip: job.clip,
-      statedInjuries: job.statedInjuries,
+      instructions: PROVIDER_INSTRUCTIONS,
+      untrustedData: delimitUntrusted(job.statedInjuries),
       maxInputTokens: job.maxInputTokens,
       maxOutputTokens: job.maxOutputTokens,
       timeoutMs: Math.min(CLIP_ATTEMPT_TIMEOUT_MS, job.deadlineAt - Date.now()),
@@ -169,7 +174,8 @@ export async function expireOverdueJobs(deps: WorkerDeps): Promise<void> {
 
 /** Worker entry point: consumes until aborted, sweeping overdue jobs while idle or busy. */
 export async function runWorker(deps: WorkerDeps, options: { idleMs: number; signal: AbortSignal }): Promise<void> {
-  const report = (error: unknown) => deps.onEvent({ type: 'worker_error', error });
+  assertSandboxProvider(deps.provider);
+  const report = (error: unknown) => deps.onEvent({ type: 'worker_error', ...describeError(error) });
   const sweeper = setInterval(() => void expireOverdueJobs(deps).catch(report), options.idleMs);
   try {
     while (!options.signal.aborted) {

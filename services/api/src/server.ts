@@ -4,12 +4,15 @@ import { Pool } from "pg";
 import { createApiServer } from "./app.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
+import { PostgresBookStore } from "./db/postgres-book-store.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 import { createBookingClubFixture, createDelayedBookingFixture } from "./integrations/booking-fixture.js";
+import { ApiError } from "./schemas/auth.js";
 
 const {
   AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
   BOOKING_SANDBOX, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
+  E2E_MINOR_COACH_TOKEN, E2E_INTEGRATED_CLUB_ID, E2E_UNAVAILABLE_CLUB_ID,
 } = process.env;
 if (!AUTH_URL || !AUTH_SECRET) {
   throw new Error("Set AUTH_URL and AUTH_SECRET before starting the API.");
@@ -28,7 +31,7 @@ function createPool(connectionString: string) {
 const pools: Pool[] = [];
 if (BOOKING_SANDBOX === "true" && !STRIPE_WEBHOOK_SECRET) throw new Error("Set STRIPE_WEBHOOK_SECRET for the booking sandbox.");
 
-function postgresStore() {
+function postgresStores(sandbox: boolean) {
   if (!AUTH_DATABASE_URL || !APP_DATABASE_URL || !SERVICE_DATABASE_URL) {
     throw new Error("Set AUTH_DATABASE_URL, APP_DATABASE_URL and SERVICE_DATABASE_URL before starting the API.");
   }
@@ -36,11 +39,11 @@ function postgresStore() {
   const app = createPool(APP_DATABASE_URL);
   const service = createPool(SERVICE_DATABASE_URL);
   pools.push(auth, app, service);
-  return new PostgresAuthStore(auth, app, service);
+  return { store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox) };
 }
 
 if (BOOKING_SANDBOX === "true") {
-  const id = randomUUID();
+  const id = E2E_INTEGRATED_CLUB_ID ?? randomUUID();
   const start = new Date(Date.now() + 24 * 60 * 60 * 1000);
   start.setUTCMinutes(0, 0, 0);
   const timezone = "America/Chicago";
@@ -54,8 +57,18 @@ if (BOOKING_SANDBOX === "true") {
   const externalId = randomUUID();
   const externalBookingUrl = "https://booking.example.test/courts";
   const club = { city: "Austin", state: "TX", timezone, approved: true };
+  const auth = new MemoryAuthStore();
+  if (E2E_MINOR_COACH_TOKEN) {
+    const minor = await auth.register({
+      email: "minor-coach@example.test", role: "coach", name: null, isMinor: true, passwordHash: "",
+    });
+    await auth.createSession({
+      userId: minor.id, sessionToken: E2E_MINOR_COACH_TOKEN, expires: new Date(Date.now() + hour),
+    });
+  }
+  const unavailableId = E2E_UNAVAILABLE_CLUB_ID;
   const server = createApiServer({
-    store: new MemoryAuthStore(), origin, authSecret: AUTH_SECRET,
+    store: auth, origin, authSecret: AUTH_SECRET,
     booking: {
       store: new MemoryBookStore({ clubs: [{
         ...club, id, name: "Sandbox Tennis Club", adapter,
@@ -64,16 +77,35 @@ if (BOOKING_SANDBOX === "true") {
       }, {
         ...club, id: externalId, name: "External Courts", externalBookingUrl,
         adapter: createDeepLinkClubAdapter({ clubId: externalId, deepLinkUrl: externalBookingUrl }),
-      }] }),
+      }, ...(unavailableId ? [{
+        ...club, id: unavailableId, name: "Unavailable Tennis Club",
+        adapter: {
+          ...createBookingClubFixture({ clubId: unavailableId, slots: [] }),
+          async getAvailability() { throw new Error("Sandbox club provider unavailable"); },
+        },
+      }] : [])] }),
       stripe: createDelayedBookingFixture(), webhookSecret: STRIPE_WEBHOOK_SECRET!, webhookAccount: STRIPE_WEBHOOK_ACCOUNT,
     },
   });
   server.listen(Number(PORT), "127.0.0.1");
 } else {
+  const localSandbox = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname);
+  const { store, bookStore } = postgresStores(localSandbox);
+  const stripe = createDelayedBookingFixture();
+  function paymentUnavailable(): never { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); }
   const server = createApiServer({
-    store: postgresStore(), origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
+    store, origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
+    booking: {
+      store: bookStore,
+      stripe: localSandbox ? stripe : {
+        ...stripe, createBookingPaymentIntent: paymentUnavailable, capturePaymentIntent: paymentUnavailable,
+        cancelPaymentIntent: paymentUnavailable, refundPayment: paymentUnavailable,
+      },
+      webhookSecret: localSandbox ? STRIPE_WEBHOOK_SECRET : undefined,
+      webhookAccount: STRIPE_WEBHOOK_ACCOUNT,
+    },
   });
-  server.listen(Number(PORT));
+  server.listen(Number(PORT), localSandbox ? "127.0.0.1" : undefined);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => server.close(() => void Promise.all(pools.map((pool) => pool.end()))));
   }

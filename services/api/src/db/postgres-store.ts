@@ -5,7 +5,7 @@ import type { AccountUpdate, CoachProfile, PlayerProfile, PublicCoachProfile } f
 import { initialRating, type CoachProfileFields, type PlayerProfileFields } from "../schemas/profile.js";
 import {
   accountRecord, adapterUser, EmailAlreadyExists, entitlements,
-  type AccountRecord, type AuthStore, type CoachSearch, type Registration, type SessionUpdate,
+  type AccountRecord, type AuthStore, type CoachSearch, type OpeningSearch, type Registration, type SessionUpdate,
   type UserRecord, type UserUpdate,
 } from "./types.js";
 
@@ -301,8 +301,24 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
-  async listCoachAvailability(userId: string, coachUserId: string) {
-    return await this.getCoach(userId, coachUserId) ? { timezone: "UTC", items: [] } : null;
+  async listCoachAvailability(userId: string, coachUserId: string, { startsAt, endsAt, limit, offset }: OpeningSearch) {
+    if (!await this.getCoach(userId, coachUserId)) return null;
+    return this.asUser(userId, async (client) => {
+      const { rows } = await client.query<{
+        id: string; starts_at: Date; ends_at: Date; rate_cents: number; currency: string; timezone: string;
+      }>(
+        `SELECT o.id, o.starts_at, o.ends_at, o.rate_cents, o.currency, coalesce(c.timezone, 'UTC') AS timezone
+         FROM app.coach_openings o LEFT JOIN app.clubs c ON c.id = o.club_id
+         WHERE o.coach_id = $1 AND o.status = 'open' AND o.starts_at >= $2 AND o.starts_at < $3 AND o.starts_at > now()
+         ORDER BY o.starts_at, o.id LIMIT $4 OFFSET $5`,
+        [coachUserId, startsAt, endsAt, limit + 1, offset],
+      );
+      return { timezone: rows[0]?.timezone ?? "UTC", items: rows.map((row) => ({
+        slotRef: row.id, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString(),
+        durationMinutes: (row.ends_at.getTime() - row.starts_at.getTime()) / 60_000,
+        priceCents: row.rate_cents, currency: row.currency.toUpperCase(), bookable: true as const,
+      })) };
+    });
   }
 
   async getEntitlements({ id, roles }: AccountRecord) {

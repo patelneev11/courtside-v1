@@ -44,11 +44,28 @@ webhook resolves them. In sandbox, set `STRIPE_WEBHOOK_ACCOUNT` to bind handled
 events to that account; omitting it accepts only platform events. Restarting
 clears all sandbox state.
 
-Booking routes are disabled in Postgres mode until the follow-up migration can
-persist bookings, idempotency keys, Stripe events and the confirmation outbox
-under the appropriate database roles. The sandbox only enqueues notifications;
-it never sends them. On payment failure, adapters that support `releaseHold`
-can clear the hold; unresolved holds still block conflicting attempts.
+For the Phase 2 loopback E2E suite, set `E2E_MINOR_COACH_TOKEN` to a fresh
+synthetic bearer token, and `E2E_INTEGRATED_CLUB_ID` and
+`E2E_UNAVAILABLE_CLUB_ID` to distinct UUIDs in both the server and test
+environments. The sandbox uses those values to seed the minor coach session
+and identify the working and unavailable clubs. Set `E2E_STRIPE_WEBHOOK_SECRET` in the
+test environment to the sandbox's `STRIPE_WEBHOOK_SECRET` and sign up and log in
+as two separate adults for the player and coach tokens.
+
+Postgres booking routes require the Phase 2 migration from PR #21, in addition
+to the core schema. With a loopback `AUTH_URL` and `BOOKING_SANDBOX` unset, the
+server binds to loopback, reads seeded Postgres inventory, and uses the local
+club and Stripe fixtures. Set `STRIPE_WEBHOOK_SECRET` to enable signed fixture
+webhooks. Real provider writes are not enabled by this configuration; the
+in-process fixtures never contact live services. Use a non-loopback origin
+for non-sandbox auth deployments; unconfigured payment and club providers
+cannot perform paid or integrated reservations there.
+
+Postgres replay returns the original booking result without its
+`paymentAction`; the initial response is the only one that carries the
+fixture's payment-action secret. Bookings, verified Stripe event metadata and
+push/email confirmation entries remain in Postgres across restarts. The
+sandbox only enqueues notifications; it never sends them.
 
 Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a

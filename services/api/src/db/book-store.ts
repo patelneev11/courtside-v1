@@ -16,6 +16,7 @@ export type BookingClass = ClassSession & {
   code?: string;
   capacity: number;
   allowsMinors: boolean;
+  minorsOnly?: boolean;
   requiredEntitlement?: string;
 };
 export type ConfiguredClub = {
@@ -33,13 +34,14 @@ export type BookRecord = {
   holdRef?: string;
   bookingRef?: string;
   paymentId?: string;
+  refundId?: string;
   pendingClub?: { operation: "hold" | "book" | "cancel"; requestId: string };
 };
 export type BookingResponse = { status: 200 | 201; body: Booking };
 export type OutboxEntry = { bookingId: string; channel: "push" | "email" };
-type Replay = { response: BookingResponse } | { error: ErrorCode };
+export type Replay = { response: BookingResponse } | { error: ErrorCode };
 type RequestEntry = { fingerprint: string; replay?: Replay };
-export type StripeEventIdentity = { livemode: boolean; account?: string; id: string };
+export type StripeEventIdentity = { livemode: boolean; account?: string; id: string; type: string };
 
 function eventKey({ livemode, account, id }: StripeEventIdentity) {
   return JSON.stringify([livemode, account ?? null, id]);
@@ -49,29 +51,32 @@ function overlaps(a: { startsAt: string; endsAt: string }, b: { startsAt: string
   return Date.parse(a.startsAt) < Date.parse(b.endsAt) && Date.parse(b.startsAt) < Date.parse(a.endsAt);
 }
 
+type Stored<T> = T | Promise<T>;
+
 export interface BookStore {
-  listClubs(): ConfiguredClub[];
-  getClub(id: string): ConfiguredClub | undefined;
-  listClasses(): BookingClass[];
-  getClass(id: string): BookingClass | undefined;
-  getClassByCode(code: string): BookingClass | undefined;
-  rememberSlots(clubId: string, slots: readonly ClubSlot[]): void;
-  getSlot(clubId: string, slotRef: string): ClubSlot | undefined;
-  listOwned(ownerId: string): BookRecord[];
-  getOwned(ownerId: string, bookingId: string): BookRecord | undefined;
-  getByPayment(paymentId: string): BookRecord | undefined;
-  hasUnlinkedPaymentInFlight(): boolean;
-  isCourtReserved(clubId: string, slotRef: string): boolean;
-  reserve(record: BookRecord, capacity?: number): { record: BookRecord; created: boolean };
-  save(record: BookRecord): void;
-  startRequest(scope: string, fingerprint: string): Replay | undefined;
-  finishRequest(scope: string, replay: Replay): void;
-  forgetRequest(scope: string): void;
-  lockBooking(id: string): boolean;
-  unlockBooking(id: string): void;
-  startEvent(event: StripeEventIdentity): boolean;
-  finishEvent(event: StripeEventIdentity, record?: BookRecord): void;
-  retryEvent(event: StripeEventIdentity): void;
+  atomic<T>(work: () => Promise<T>): Promise<T>;
+  listClubs(userId: string): Stored<ConfiguredClub[]>;
+  getClub(id: string, userId?: string): Stored<ConfiguredClub | undefined>;
+  listClasses(userId: string): Stored<BookingClass[]>;
+  getClass(id: string, userId: string): Stored<BookingClass | undefined>;
+  getClassByCode(code: string): Stored<BookingClass | undefined>;
+  rememberSlots(clubId: string, slots: readonly ClubSlot[]): Stored<void>;
+  getSlot(clubId: string, slotRef: string): Stored<ClubSlot | undefined>;
+  listOwned(ownerId: string): Stored<BookRecord[]>;
+  getOwned(ownerId: string, bookingId: string): Stored<BookRecord | undefined>;
+  getByPayment(paymentId: string): Stored<BookRecord | undefined>;
+  hasUnlinkedPaymentInFlight(): Stored<boolean>;
+  isCourtReserved(clubId: string, slotRef: string): Stored<boolean>;
+  reserve(record: BookRecord, capacity?: number): Stored<{ record: BookRecord; created: boolean }>;
+  save(record: BookRecord): Stored<void>;
+  startRequest(scope: string, fingerprint: string): Stored<Replay | undefined>;
+  finishRequest(scope: string, fingerprint: string, replay: Replay): Stored<void>;
+  forgetRequest(scope: string): Stored<void>;
+  lockBooking(id: string): Stored<boolean>;
+  unlockBooking(id: string): Stored<void>;
+  startEvent(event: StripeEventIdentity): Stored<boolean>;
+  finishEvent(event: StripeEventIdentity, record?: BookRecord): Stored<void>;
+  retryEvent(event: StripeEventIdentity): Stored<void>;
 }
 
 export class MemoryBookStore implements BookStore {
@@ -105,6 +110,7 @@ export class MemoryBookStore implements BookStore {
     for (const item of classes) this.classes.set(item.id, structuredClone(item));
   }
 
+  atomic<T>(work: () => Promise<T>) { return work(); }
   listClubs() { return [...this.clubs.values()]; }
   getClub(id: string) { return this.clubs.get(id); }
   listClasses() { return [...this.classes.values()].filter((item) => item.discoverable); }
@@ -200,7 +206,7 @@ export class MemoryBookStore implements BookStore {
     return structuredClone(request.replay);
   }
 
-  finishRequest(scope: string, replay: Replay) {
+  finishRequest(scope: string, _fingerprint: string, replay: Replay) {
     this.requests.get(scope)!.replay = structuredClone(replay);
   }
 

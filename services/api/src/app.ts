@@ -27,7 +27,7 @@ type ApiOptions = {
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
   booking?: {
-    store: BookStore; stripe: StripeAdapter; webhookSecret: string; webhookAccount?: string;
+    store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
     joinRateLimit?: AuthRateLimitOptions;
   };
 };
@@ -263,11 +263,11 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
         }
 
         if (method === "GET" && path === "/api/v1/clubs") {
-          await requireSession(request, adapter);
+          const { user } = await requireSession(request, adapter);
           const { city, state, cursor, limit } = parseProfileInput(coachQuery, Object.fromEntries(url.searchParams));
           const scope = JSON.stringify([path, city, state]);
           const offset = pageOffset(cursor, scope);
-          const items = bookStore.listClubs().map(({ club }) => club)
+          const items = (await bookStore.listClubs(user.id)).map(({ club }) => club)
             .filter((club) => (city === undefined || club.city === city) && (state === undefined || club.state === state))
             .sort((a, b) => a.id.localeCompare(b.id)).slice(offset, offset + limit + 1);
           return json(response, 200, pageResult(items, limit, offset, scope));
@@ -275,12 +275,12 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
 
         const clubPath = method === "GET" && /^\/api\/v1\/clubs\/([^/]+)\/availability$/.exec(path);
         if (clubPath) {
-          await requireSession(request, adapter);
+          const { user } = await requireSession(request, adapter);
           const id = parseProfileInput(entityId, clubPath[1]);
           const { startsAt, endsAt, cursor, limit } = parseProfileInput(openingQuery, Object.fromEntries(url.searchParams));
           const scope = JSON.stringify([path, startsAt, endsAt]);
           const offset = pageOffset(cursor, scope);
-          const items = await bookingService.availability(id, startsAt, endsAt);
+          const items = await bookingService.availability(user.id, id, startsAt, endsAt);
           return json(response, 200, pageResult(items.slice(offset, offset + limit + 1), limit, offset, scope));
         }
 
@@ -290,12 +290,12 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
           const scope = JSON.stringify([path, user.id]);
           const offset = pageOffset(cursor, scope);
           if (path === "/api/v1/classes") {
-            const items = bookStore.listClasses().sort((a, b) => a.id.localeCompare(b.id)).slice(offset, offset + limit + 1)
+            const items = (await bookStore.listClasses(user.id)).sort((a, b) => a.id.localeCompare(b.id)).slice(offset, offset + limit + 1)
               .map(({ id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents }) =>
                 ({ id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents }));
             return json(response, 200, pageResult(items, limit, offset, scope));
           }
-          const items = bookStore.listOwned(user.id).slice(offset, offset + limit + 1).map((entry) => entry.booking);
+          const items = (await bookStore.listOwned(user.id)).slice(offset, offset + limit + 1).map((entry) => entry.booking);
           return json(response, 200, pageResult(items, limit, offset, scope));
         }
 
@@ -318,7 +318,7 @@ export function createApiServer({ store, origin, authSecret, rateLimit, trustPro
           const { user, session } = await requireSession(request, adapter);
           const id = parseProfileInput(entityId, bookingPath[1]);
           if (method === "GET") {
-            const reservation = bookStore.getOwned(user.id, id);
+            const reservation = await bookStore.getOwned(user.id, id);
             if (!reservation) throw new ApiError("BOOKING_NOT_FOUND");
             return json(response, 200, reservation.booking);
           }

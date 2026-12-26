@@ -59,16 +59,19 @@ export function bookingPricing(currency: string, subtotalCents: number, tier: Pl
 export class BookingService {
   constructor(readonly store: BookStore, private readonly auth: AuthStore, private readonly stripe: StripeAdapter) {}
 
-  async availability(clubId: string, startsAt: string, endsAt: string): Promise<CourtSlot[]> {
-    const club = this.store.getClub(clubId);
+  async availability(ownerId: string, clubId: string, startsAt: string, endsAt: string): Promise<CourtSlot[]> {
+    const club = await this.store.getClub(clubId, ownerId);
     if (!club) throw new ApiError("CLUB_NOT_FOUND");
     if (club.club.bookingMode === "external_link") throw new ApiError("EXTERNAL_BOOKING_REQUIRED");
     const result = await readAvailability(club.adapter, { startAt: startsAt, endAt: endsAt });
     if (result.status === "deep_link") throw new ApiError("EXTERNAL_BOOKING_REQUIRED");
     const now = Date.now();
-    const slots = result.slots.filter((slot) => Date.parse(slot.endAt) > now && Date.parse(slot.startAt) >= Date.parse(startsAt)
-      && Date.parse(slot.startAt) < Date.parse(endsAt) && !this.store.isCourtReserved(clubId, slot.slotRef));
-    this.store.rememberSlots(clubId, slots);
+    const slots = [];
+    for (const slot of result.slots) {
+      if (Date.parse(slot.endAt) > now && Date.parse(slot.startAt) >= Date.parse(startsAt)
+        && Date.parse(slot.startAt) < Date.parse(endsAt) && !await this.store.isCourtReserved(clubId, slot.slotRef)) slots.push(slot);
+    }
+    await this.store.rememberSlots(clubId, slots);
     return slots.map(({ slotRef, startAt, endAt, clubTimeZone, quote }) => ({
       slotRef, courtName: Object.hasOwn(club.courtNames, slotRef) ? club.courtNames[slotRef] : club.club.name,
       startsAt: startAt, endsAt: endAt, timezone: clubTimeZone, currency: quote.currency.toUpperCase(), priceCents: quote.amountMinor,
@@ -80,20 +83,27 @@ export class BookingService {
   ) {
     const scope = JSON.stringify([ownerId, operation, key]);
     const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const replay = this.store.startRequest(scope, fingerprint);
-    if (replay) {
-      if ("error" in replay) throw new ApiError(replay.error);
-      return replay.response;
-    }
-    try {
-      const response = await run();
-      this.store.finishRequest(scope, { response });
-      return response;
-    } catch (error) {
-      if (error instanceof ApiError && error.code === "RATE_LIMITED") this.store.forgetRequest(scope);
-      else this.store.finishRequest(scope, { error: error instanceof ApiError ? error.code : "INTERNAL_ERROR" });
-      throw error;
-    }
+    const result = await this.store.atomic(async () => {
+      const replay = await this.store.startRequest(scope, fingerprint);
+      if (replay) return replay;
+      let response: BookingResponse;
+      try {
+        response = await run();
+      } catch (error) {
+        if (!(error instanceof ApiError)) {
+          await this.store.forgetRequest(scope);
+          throw error;
+        }
+        const failure = { error: error.code } as const;
+        if (failure.error === "RATE_LIMITED") await this.store.forgetRequest(scope);
+        else await this.store.finishRequest(scope, fingerprint, failure);
+        return failure;
+      }
+      await this.store.finishRequest(scope, fingerprint, { response });
+      return { response };
+    });
+    if ("error" in result) throw new ApiError(result.error);
+    return result.response;
   }
 
   create(account: AccountRecord, item: CreateBookingInput, key: string) {
@@ -104,7 +114,7 @@ export class BookingService {
     return this.idempotent(account.id, "join", key, { code }, async () => {
       onAttempt();
       if (!account.ageScreenedAt) throw new ApiError("AGE_INELIGIBLE");
-      const item = this.store.getClassByCode(code);
+      const item = await this.store.getClassByCode(code);
       if (!item) throw new ApiError("CLASS_CODE_NOT_FOUND");
       return this.reserve(account, { kind: "class", classId: item.id }, item);
     });
@@ -121,14 +131,14 @@ export class BookingService {
     let club: ConfiguredClub | undefined;
     let capacity: number | undefined;
     if (item.kind === "court") {
-      club = this.store.getClub(item.clubId);
+      club = await this.store.getClub(item.clubId, account.id);
       if (!club || !club.adapter.capabilities.bookable) throw new ApiError("BOOKABLE_ITEM_NOT_FOUND");
       requireEntitlement(club.prioritySlotRefs.includes(item.slotRef) ? "booking.priority" : undefined);
-      if (this.store.isCourtReserved(item.clubId, item.slotRef)) throw new ApiError("BOOKING_CONFLICT");
-      const quote = this.store.getSlot(item.clubId, item.slotRef);
+      if (await this.store.isCourtReserved(item.clubId, item.slotRef)) throw new ApiError("BOOKING_CONFLICT");
+      const quote = await this.store.getSlot(item.clubId, item.slotRef);
       if (!quote) throw new ApiError("BOOKABLE_ITEM_NOT_FOUND");
       const result = await readAvailability(club.adapter, { startAt: quote.startAt, endAt: quote.endAt });
-      if (this.store.isCourtReserved(item.clubId, item.slotRef)) throw new ApiError("BOOKING_CONFLICT");
+      if (await this.store.isCourtReserved(item.clubId, item.slotRef)) throw new ApiError("BOOKING_CONFLICT");
       const slot = result.status === "available" && result.slots.find((slot) => slot.slotRef === item.slotRef);
       if (!slot || !(Date.parse(slot.endAt) > Date.now())) throw new ApiError("BOOKING_UNAVAILABLE");
       resource = {
@@ -155,9 +165,10 @@ export class BookingService {
         offset += 100;
       }
     } else {
-      const session = invitation ?? this.store.getClass(item.classId);
+      const session = invitation ?? await this.store.getClass(item.classId, account.id);
       if (!session || (!invitation && !session.discoverable)) throw new ApiError("BOOKABLE_ITEM_NOT_FOUND");
       if (account.isMinor && !session.allowsMinors) throw new ApiError("MINOR_BOOKING_RESTRICTED");
+      if (!account.isMinor && session.minorsOnly) throw new ApiError("AGE_INELIGIBLE");
       requireEntitlement(session.requiredEntitlement);
       resource = session;
       capacity = session.capacity;
@@ -175,21 +186,21 @@ export class BookingService {
         paymentAction: null, retryable: false, createdAt: now, updatedAt: now,
       },
     };
-    const result = this.store.reserve(record, capacity);
+    const result = await this.store.reserve(record, capacity);
     if (!result.created) return { status: 200, body: result.record.booking };
-    this.store.lockBooking(record.booking.id);
+    await this.store.lockBooking(record.booking.id);
     try {
       await this.fulfil(record, club?.adapter);
-      this.save(record);
+      await this.save(record);
       return { status: 201, body: record.booking };
     } finally {
-      this.store.unlockBooking(record.booking.id);
+      await this.store.unlockBooking(record.booking.id);
     }
   }
 
   private save(record: BookRecord) {
     record.booking.updatedAt = new Date().toISOString();
-    this.store.save(record);
+    return this.store.save(record);
   }
 
   private confirm(record: BookRecord) {
@@ -246,7 +257,7 @@ export class BookingService {
         return;
       }
       record.holdRef = held.holdRef;
-      this.save(record);
+      await this.save(record);
     }
 
     let payment: StripePaymentIntent | undefined;
@@ -263,13 +274,13 @@ export class BookingService {
           return;
         }
         this.applyPayment(record, payment);
-        this.save(record);
       } catch (error) {
         const reason = failedPaymentReason(providerCode(error));
         if (reason) booking.paymentState = "failed";
         await this.fail(record, reason ?? "internal_error", adapter);
         return;
       }
+      await this.save(record);
     }
 
     if (adapter && item.kind === "court") {
@@ -287,7 +298,7 @@ export class BookingService {
       record.holdRef = undefined;
     }
     record.resourceConfirmed = true;
-    this.save(record);
+    await this.save(record);
     if (payment?.status === "requires_capture") await this.capture(record);
     this.confirm(record);
   }
@@ -311,12 +322,12 @@ export class BookingService {
       const paymentId = record.paymentId;
       this.applyPayment(record, await withinTimeout(() =>
         this.stripe.capturePaymentIntent(paymentId, `${record.booking.id}:capture`)));
-      if (record.booking.paymentState === "canceled") await this.fail(record, "payment_declined", this.adapterFor(record));
+      if (record.booking.paymentState === "canceled") await this.fail(record, "payment_declined", await this.adapterFor(record));
     } catch (error) {
       const reason = failedPaymentReason(providerCode(error));
       if (reason) {
         if (await this.reversePayment(record)) record.booking.paymentState = "failed";
-        await this.fail(record, reason, this.adapterFor(record));
+        await this.fail(record, reason, await this.adapterFor(record));
       }
     }
   }
@@ -355,7 +366,8 @@ export class BookingService {
     if (["canceled", "failed", "refunded"].includes(booking.paymentState)) return true;
     try {
       if (booking.paymentState === "succeeded") {
-        await withinTimeout(() => this.stripe.refundPayment(paymentId, `${booking.id}:refund`));
+        const refund = await withinTimeout(() => this.stripe.refundPayment(paymentId, `${booking.id}:refund`));
+        record.refundId = refund.id;
         booking.paymentState = "refunded";
       } else {
         const cancelled = await withinTimeout(() => this.stripe.cancelPaymentIntent(paymentId, `${booking.id}:cancel-intent`));
@@ -376,9 +388,9 @@ export class BookingService {
     Object.assign(record.booking, { status: "failed", failureReason: reason, paymentAction: null, retryable });
   }
 
-  private adapterFor(record: BookRecord) {
+  private async adapterFor(record: BookRecord) {
     const item = record.booking.item;
-    return item.kind === "court" ? this.store.getClub(item.clubId)?.adapter : undefined;
+    return item.kind === "court" ? (await this.store.getClub(item.clubId))?.adapter : undefined;
   }
 
   private async resolvePendingClub(record: BookRecord, adapter?: ClubAdapter) {
@@ -404,15 +416,17 @@ export class BookingService {
 
   cancel(ownerId: string, bookingId: string, key: string) {
     return this.idempotent(ownerId, `cancel:${bookingId}`, key, { bookingId }, async () => {
-      const record = this.store.getOwned(ownerId, bookingId);
-      if (!record) throw new ApiError("BOOKING_NOT_FOUND");
-      if (record.booking.status === "cancelled") return { status: 200, body: record.booking };
-      if (!this.store.lockBooking(bookingId)) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
+      if (!await this.store.getOwned(ownerId, bookingId)) throw new ApiError("BOOKING_NOT_FOUND");
+      if (!await this.store.lockBooking(bookingId)) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
       try {
-        const adapter = this.adapterFor(record);
+        const record = await this.store.getOwned(ownerId, bookingId);
+        if (!record) throw new ApiError("BOOKING_NOT_FOUND");
+        if (record.booking.status === "cancelled") return { status: 200, body: record.booking };
+        if (Date.parse(record.booking.startsAt) <= Date.now()) throw new ApiError("CANCELLATION_NOT_ALLOWED");
+        const adapter = await this.adapterFor(record);
         await this.resolvePendingClub(record, adapter);
         if (record.holdRef && !record.pendingClub) {
-          this.save(record);
+          await this.save(record);
           throw new ApiError("CANCELLATION_NOT_ALLOWED");
         }
         const released = await this.releaseResource(record, adapter);
@@ -422,10 +436,10 @@ export class BookingService {
         Object.assign(record.booking, {
           status: settled ? "cancelled" : "cancellation_pending", paymentAction: null, retryable: false,
         });
-        this.save(record);
+        await this.save(record);
         return { status: 200, body: record.booking };
       } finally {
-        this.store.unlockBooking(bookingId);
+        await this.store.unlockBooking(bookingId);
       }
     });
   }
@@ -445,40 +459,49 @@ export class BookingService {
     const { event } = result;
     const account = "account" in event ? event.account : undefined;
     if (event.livemode !== false || account !== expectedAccount) throw new ApiError("VALIDATION_ERROR");
-    const identity = { id: event.id, livemode: event.livemode, account: expectedAccount };
-    if (!this.store.startEvent(identity)) return;
+    await this.store.atomic(() => this.acceptEvent(event, expectedAccount));
+  }
+
+  private async acceptEvent(event: StripeWebhookEvent, account?: string) {
+    const identity = { id: event.id, type: event.type, livemode: event.livemode, account };
+    if (!await this.store.startEvent(identity)) return;
     const object = event.data.object;
     const paymentId = event.type === "charge.refunded" ? object.payment_intent : object.id;
-    const record = typeof paymentId === "string" ? this.store.getByPayment(paymentId) : undefined;
-    if (!record) {
-      if (typeof paymentId === "string" && this.store.hasUnlinkedPaymentInFlight()) {
-        this.store.retryEvent(identity);
+    let record = typeof paymentId === "string" ? await this.store.getByPayment(paymentId) : undefined;
+    if (!record && typeof paymentId === "string") {
+      if (await this.store.hasUnlinkedPaymentInFlight()) {
+        await this.store.retryEvent(identity);
         throw new ApiError("WEBHOOK_UNAVAILABLE");
       }
-      this.store.finishEvent(identity);
+      record = await this.store.getByPayment(paymentId);
+    }
+    if (!record || typeof paymentId !== "string") {
+      await this.store.finishEvent(identity);
       return;
     }
     const bookingId = record.booking.id;
-    if (!this.store.lockBooking(bookingId)) {
-      this.store.retryEvent(identity);
+    if (!await this.store.lockBooking(bookingId)) {
+      await this.store.retryEvent(identity);
       throw new ApiError("WEBHOOK_UNAVAILABLE");
     }
     try {
-      await this.reconcilePayment(record, event);
-      record.booking.updatedAt = new Date().toISOString();
-      this.store.finishEvent(identity, record);
+      const current = await this.store.getByPayment(paymentId);
+      if (!current) throw new ApiError("WEBHOOK_UNAVAILABLE");
+      await this.reconcilePayment(current, event);
+      current.booking.updatedAt = new Date().toISOString();
+      await this.store.finishEvent(identity, current);
     } catch (error) {
-      this.store.retryEvent(identity);
+      await this.store.retryEvent(identity);
       throw error;
     } finally {
-      this.store.unlockBooking(bookingId);
+      await this.store.unlockBooking(bookingId);
     }
   }
 
   private async reconcilePayment(record: BookRecord, { type, data }: StripeWebhookEvent) {
     const { booking } = record;
     const { object } = data;
-    const adapter = this.adapterFor(record);
+    const adapter = await this.adapterFor(record);
     if (booking.paymentState === "refunded") return;
     if (type === "payment_intent.succeeded" || type === "payment_intent.amount_capturable_updated") {
       if (typeof object.amount === "number" && object.amount !== booking.pricing.totalCents
@@ -507,7 +530,7 @@ export class BookingService {
     } else if (type === "payment_intent.payment_failed" && booking.status === "pending" && booking.paymentState !== "succeeded") {
       const error = object.last_payment_error;
       const reason = failedPaymentReason(error && typeof error === "object" && "code" in error ? error.code : undefined);
-      if (object.status === "requires_payment_method" && reason !== "card_expired" && booking.paymentAction && record.resourceConfirmed) {
+      if (object.status === "requires_payment_method" && reason !== "card_expired" && booking.paymentState === "requires_action" && record.resourceConfirmed) {
         Object.assign(booking, { paymentState: "requires_action", failureReason: reason ?? "payment_declined", retryable: true });
         return;
       }

@@ -1,4 +1,6 @@
-# Foundation sign-up smoke tests
+# Courtside E2E tests
+
+## Foundation sign-up smoke tests
 
 The Foundation exit gate is: a new user can sign up on web and mobile **in staging**. This suite checks the web and mobile browser (for example, Expo web) sign-up journeys. A local or mock pass validates the harness, not staging. A mobile browser pass does not verify native iOS or Android.
 
@@ -17,7 +19,7 @@ set +a
 npm test              # both targets
 npm run test:web      # only web
 npm run test:mobile   # only mobile (Chromium, touch and phone viewport)
-npm run test:self     # isolated loopback fixture; ignores inherited E2E_* variables
+npm run test:self     # Foundation and Phase 2 loopback fixtures; ignore inherited E2E_* variables
 ```
 
 Only run against staging or local sandboxes. Each happy path creates a unique account; use a sandbox email sink if email delivery is enabled and clean up the `courtside-smoke-` accounts per the sandbox policy. Do not use production URLs, credentials, or real recipient domains.
@@ -33,3 +35,13 @@ Missing or invalid configuration, unavailable targets, selector/contract mismatc
 ## Native mobile follow-up
 
 Once `apps/mobile` lands, run the same sign-up and failure cases on staging-connected Expo development builds for iOS and Android. Add native flows under `tests/e2e/` using a device runner (for example, Maestro), the installed build's app ID, and stable accessibility/test IDs for the form, confirmation and errors. Have the runner open the actual app and verify confirmation or an authenticated screen on both platforms. Report native and browser results separately; neither Expo web nor a direct auth API call is native exit-gate evidence.
+
+## Phase 2 Book & Profile
+
+Run `npm run test:phase2` from `tests/e2e/` with Node 24. Set `E2E_API_BASE_URL` to a local or staging sandbox HTTP(S) origin (without `/api/v1`), and inject `E2E_PLAYER_TOKEN` and `E2E_COACH_TOKEN` for separate screened adult accounts with **no existing profiles**. Reset these disposable accounts before reruns. `E2E_TIMEOUT_MS` defaults to 15000 ms.
+
+The suite discovers integrated and external-link clubs (or uses `E2E_INTEGRATED_CLUB_ID` and `E2E_EXTERNAL_CLUB_ID` to select them). Seed a paid, holdable and cancellable integrated slot in the next 14 days, or two distinct paid slots for payment coverage. It verifies the external HTTPS link without following it. Optional fixtures enable extra cases: `E2E_MINOR_COACH_TOKEN` for publication denial, `E2E_MINOR_COACH_USER_ID` (or the minor token) for directory exclusion, and `E2E_UNAVAILABLE_CLUB_ID` for a provider outage. The minor must be seeded because normal coach signup requires adulthood.
+
+Set `E2E_STRIPE_WEBHOOK_SECRET` for a sandbox webhook endpoint that accepts test events for those holds. The suite sends signed synthetic events with `livemode: false`; it does not call Stripe or charge a card. Use a test-only payment/booking backend, never a production URL, and clean up the disposable profiles and bookings per sandbox policy. Live Stripe keys are rejected. Without optional fixtures, their scenarios are reported as skipped.
+
+`npm run test:self:phase2` exercises all Phase 2 scenarios against an isolated, signed-webhook loopback fixture with no credentials or external services. `npm run test:self` runs both self-test suites. A loopback pass validates the harness, not a deployment or Stripe delivery.

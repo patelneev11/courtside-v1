@@ -35,7 +35,7 @@ LANGUAGE sql AS $$ SELECT pg_temp.expect_error(statement, '42501') $$;
 -- Table name, fixture rows.
 CREATE TEMP TABLE fixtures (name text, rows integer);
 INSERT INTO fixtures VALUES ('leagues',1), ('seasons',1), ('divisions',2), ('enrollments',2),
-  ('weekly_pairings',1), ('matches',2), ('match_score_confirmations',1), ('standings',2),
+  ('weekly_pairings',1), ('matches',2), ('match_score_confirmations',1), ('match_schedule_proposals',0), ('standings',2),
   ('playoff_brackets',1), ('playoff_bracket_matches',1), ('gauntlet_runs',1), ('gauntlet_posts',1),
   ('gauntlet_entries',1), ('partner_preferences',2), ('partner_suggestions',1), ('partner_requests',1),
   ('rating_history',2), ('honor_ratings',1), ('honor_scores',2), ('blocks',1), ('reports',1),
@@ -543,5 +543,249 @@ BEGIN
 END;
 $$;
 \echo 'PASS: deleting an account keeps the other player''s matches, ratings and bracket history'
+
+-- Security and QA review regressions.
+RESET ROLE;
+INSERT INTO app.users (id, name, email, is_minor, age_screened_at) VALUES
+  ('00000000-0000-4000-8000-00000000000a', 'Avery', 'avery@example.test', false, now()),
+  ('00000000-0000-4000-8000-00000000000b', 'Blake', 'blake@example.test', false, now());
+INSERT INTO app.user_roles (user_id, role) VALUES
+  ('00000000-0000-4000-8000-00000000000a', 'player'), ('00000000-0000-4000-8000-00000000000b', 'player');
+INSERT INTO app.matches (id, source, player_a_id, player_b_id) VALUES
+  ('40000000-0000-4000-8000-000000000001', 'casual',
+   '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b');
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-00000000000a';
+INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES
+  ('00000000-0000-4000-8000-00000000000a', 'video_analysis', '1'),
+  ('00000000-0000-4000-8000-00000000000a', 'health_data', '1');
+INSERT INTO app.session_logs (player_id, session_type, source, external_id, starts_at, ends_at) VALUES
+  ('00000000-0000-4000-8000-00000000000a', 'fitness',
+   'apple_health', 'x', now(), now() + interval '1 hour');
+
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.clips (id, user_id, storage_key, content_type, size_bytes, status) VALUES
+  ('40000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-00000000000a', 'a.mp4', 'video/mp4', 1, 'ready');
+INSERT INTO app.ai_coach_jobs (id, user_id, kind, clip_id, idempotency_key, deadline_at, reserved_cost_microusd)
+  SELECT id::uuid, '00000000-0000-4000-8000-00000000000a', 'clip_analysis',
+    '40000000-0000-4000-8000-000000000003', id, now() + interval '1 hour', 7
+  FROM unnest(ARRAY['40000000-0000-4000-8000-000000000004', '40000000-0000-4000-8000-000000000005']) id;
+INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, hud) VALUES
+  ('40000000-0000-4000-8000-000000000004', '40000000-0000-4000-8000-000000000003',
+   '00000000-0000-4000-8000-00000000000a', 'ok', '{}');
+INSERT INTO app.drills (user_id, job_id, title, instructions) VALUES
+  ('00000000-0000-4000-8000-00000000000a', '40000000-0000-4000-8000-000000000004', 'd', 'd');
+
+DO $$
+DECLARE
+  job constant uuid := '40000000-0000-4000-8000-000000000005';
+BEGIN
+  PERFORM pg_temp.expect_denied('UPDATE app.clip_analyses SET summary = ''x''');
+  PERFORM pg_temp.expect_denied('UPDATE app.ai_coach_jobs SET clip_id = NULL');
+  PERFORM pg_temp.expect_denied('UPDATE app.clips SET consent_id = NULL');
+  -- The analysis must name the job's own clip.
+  PERFORM pg_temp.expect_error(format(
+    'INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, hud)
+     VALUES (%L, ''31600000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-00000000000a'', ''x'', ''{}'')',
+    job), '42501');
+  PERFORM pg_temp.expect_error(
+    'SELECT app.purge_clip(''40000000-0000-4000-8000-000000000003'')', '23514');
+  PERFORM pg_temp.expect_error(
+    'SELECT app.purge_ai_coach_job(''40000000-0000-4000-8000-000000000004'')', '23514');
+  UPDATE app.clips SET expires_at = now() - interval '1 second'
+    WHERE id = '40000000-0000-4000-8000-000000000003';
+  PERFORM pg_temp.expect_denied(format('UPDATE app.ai_coach_jobs SET status = ''succeeded'' WHERE id = %L', job));
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, hud)
+     SELECT id, clip_id, user_id, ''late'', ''{}'' FROM app.ai_coach_jobs WHERE id = %L', job));
+END;
+$$;
+
+SET LOCAL ROLE courtside_app;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clip_analyses', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.drills', 0);
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.clips SET expires_at = NULL WHERE id = '40000000-0000-4000-8000-000000000003';
+
+SET LOCAL ROLE courtside_app;
+DO $$
+DECLARE
+  me constant uuid := '00000000-0000-4000-8000-00000000000a';
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clip_analyses', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.consent_records SET revoked_at = now() WHERE revoked_at IS NULL', 2);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clip_analyses', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.drills', 0);
+  PERFORM pg_temp.expect_denied('UPDATE app.session_logs SET ends_at = ends_at + interval ''1 minute''');
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES (%L, ''video_analysis'', ''2'')', me), 1);
+  -- A new grant does not revive work from the old one.
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clip_analyses', 0);
+  -- Feed posts are private unless the author chooses otherwise.
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.feed_posts (author_id) VALUES (%L)', me), 1);
+  PERFORM pg_temp.expect_rows(
+    'SELECT 1 FROM app.feed_posts WHERE author_id = app.current_user_id() AND visibility = ''only_me''', 1);
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_denied(
+    'UPDATE app.consent_records SET revoked_at = NULL WHERE user_id = ''00000000-0000-4000-8000-00000000000a''');
+  PERFORM pg_temp.expect_denied(
+    'UPDATE app.ai_coach_jobs SET status = ''running'' WHERE id = ''40000000-0000-4000-8000-000000000005''');
+  PERFORM pg_temp.expect_denied(
+    'INSERT INTO app.consent_records (user_id, purpose, policy_version)
+     VALUES (''00000000-0000-4000-8000-000000000006'', ''calendar'', ''1'')');
+  PERFORM pg_temp.expect_denied(
+    'INSERT INTO app.consent_records (user_id, purpose, policy_version)
+     VALUES (''00000000-0000-4000-8000-000000000008'', ''calendar'', ''1'')');
+  PERFORM pg_temp.expect_error(
+    'UPDATE app.divisions SET is_junior = true WHERE id = ''30200000-0000-4000-8000-000000000001''', '23514');
+END;
+$$;
+
+-- Clip deletion and purge.
+SET LOCAL ROLE courtside_app;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows(
+    'UPDATE app.ai_coach_jobs SET deleted_at = now() WHERE id = ''40000000-0000-4000-8000-000000000005''', 1);
+  PERFORM pg_temp.expect_rows(
+    'UPDATE app.clips SET status = ''deleted'' WHERE id = ''40000000-0000-4000-8000-000000000003''', 1);
+  PERFORM pg_temp.expect_denied('SELECT app.purge_clip(''40000000-0000-4000-8000-000000000003'')');
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clips WHERE deleted_at IS NOT NULL AND purged_at IS NULL
+    AND id = ''40000000-0000-4000-8000-000000000003''', 1);
+  PERFORM app.purge_clip('40000000-0000-4000-8000-000000000003');
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clips WHERE storage_key IS NULL AND purged_at IS NOT NULL
+    AND id = ''40000000-0000-4000-8000-000000000003''', 1);
+  PERFORM pg_temp.expect_rows(
+    'SELECT 1 FROM app.clip_analyses WHERE user_id = ''00000000-0000-4000-8000-00000000000a''', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.drills WHERE user_id = ''00000000-0000-4000-8000-00000000000a''', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_jobs WHERE user_id = ''00000000-0000-4000-8000-00000000000a''
+    AND reserved_cost_microusd = 7 AND purged_at IS NOT NULL AND status = ''failed''', 2);
+END;
+$$;
+
+-- A removed clip row keeps the job accounting.
+RESET ROLE;
+DELETE FROM app.clips WHERE id = '40000000-0000-4000-8000-000000000003';
+SELECT pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_jobs WHERE clip_id IS NULL AND reserved_cost_microusd = 7', 2);
+
+-- Schedule proposals and independent score reports.
+SET LOCAL ROLE courtside_app;
+DO $$
+DECLARE
+  me constant uuid := '00000000-0000-4000-8000-00000000000a';
+  game constant uuid := '40000000-0000-4000-8000-000000000001';
+  propose text;
+BEGIN
+  propose := format('INSERT INTO app.match_schedule_proposals (match_id, proposed_by, starts_at, ends_at)
+    VALUES (%L, %L, now(), now() + interval ''1 hour'')', game, me);
+  PERFORM pg_temp.expect_rows(propose, 1);
+  PERFORM pg_temp.expect_rows(propose, 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.match_schedule_proposals WHERE status = ''pending''', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.match_schedule_proposals WHERE status = ''replaced''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.match_schedule_proposals SET status = ''accepted''', 0);
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.match_score_confirmations (match_id, reported_by, sets, winner_id)
+    VALUES (%L, %L, ''[[6,4],[6,4]]'', %L)', game, me, me), 1);
+END;
+$$;
+
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-00000000000b';
+DO $$
+DECLARE
+  me constant uuid := '00000000-0000-4000-8000-00000000000b';
+  report text;
+BEGIN
+  report := format('INSERT INTO app.match_score_confirmations (match_id, reported_by, sets, winner_id)
+    VALUES (''40000000-0000-4000-8000-000000000001'', %L, ''[[4,6],[4,6]]'', %L)', me, me);
+  PERFORM pg_temp.expect_rows(report, 1);
+  PERFORM pg_temp.expect_error(report, '23505');
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.match_score_confirmations', 2);
+  PERFORM pg_temp.expect_rows(
+    'UPDATE app.match_schedule_proposals SET status = ''accepted'' WHERE status = ''replaced''', 0);
+  PERFORM pg_temp.expect_rows(
+    'UPDATE app.match_schedule_proposals SET status = ''accepted'' WHERE status = ''pending''', 1);
+END;
+$$;
+
+-- Blocks hide shared records from both sides.
+RESET ROLE;
+INSERT INTO app.partner_requests (requester_id, recipient_id) VALUES
+  ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b');
+INSERT INTO app.weekly_pairings (division_id, week_number, player_a_id, player_b_id, window_starts_at, window_ends_at)
+  VALUES ('30200000-0000-4000-8000-000000000001', 4, '00000000-0000-4000-8000-00000000000a',
+    '00000000-0000-4000-8000-00000000000b', now(), now() + interval '7 days');
+INSERT INTO app.blocks (blocker_id, blocked_id) VALUES
+  ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b');
+SET LOCAL ROLE courtside_app;
+DO $$
+DECLARE
+  viewer text;
+BEGIN
+  FOREACH viewer IN ARRAY ARRAY['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b']
+  LOOP
+    PERFORM set_config('app.current_user_id', viewer, true);
+    PERFORM pg_temp.expect_rows('SELECT 1 FROM app.matches', 0);
+    PERFORM pg_temp.expect_rows('SELECT 1 FROM app.weekly_pairings', 0);
+    PERFORM pg_temp.expect_rows('SELECT 1 FROM app.match_score_confirmations', 0);
+    PERFORM pg_temp.expect_rows('SELECT 1 FROM app.match_schedule_proposals', 0);
+    PERFORM pg_temp.expect_rows('SELECT 1 FROM app.partner_requests', 0);
+    PERFORM pg_temp.expect_rows('UPDATE app.match_score_confirmations SET status = ''confirmed'',
+      responded_by = app.current_user_id(), responded_at = now()', 0);
+  END LOOP;
+END;
+$$;
+
+-- A host or author who is no longer an adult cannot run Gauntlet.
+RESET ROLE;
+INSERT INTO app.gauntlet_posts (id, author_id, kind, city, state, level_min, level_max, starts_at, ends_at)
+  VALUES ('40000000-0000-4000-8000-000000000006', '00000000-0000-4000-8000-00000000000a', 'casual',
+    'Palatine', 'IL', 3.0, 4.0, now(), now() + interval '1 hour');
+INSERT INTO app.gauntlet_entries (post_id, player_id) VALUES
+  ('40000000-0000-4000-8000-000000000006', '00000000-0000-4000-8000-000000000001');
+UPDATE app.users SET is_minor = true WHERE id = '00000000-0000-4000-8000-00000000000a';
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-00000000000a';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_denied('UPDATE app.gauntlet_entries SET status = ''accepted''
+    WHERE post_id = ''40000000-0000-4000-8000-000000000006''');
+  PERFORM pg_temp.expect_denied('UPDATE app.gauntlet_posts SET note = ''x''
+    WHERE id = ''40000000-0000-4000-8000-000000000006''');
+END;
+$$;
+RESET ROLE;
+DO $$
+BEGIN
+  -- Avery still holds an unrevoked grant but is now a minor.
+  IF app_private.has_consent('00000000-0000-4000-8000-00000000000a', 'video_analysis') THEN
+    RAISE EXCEPTION 'A minor must not hold effective consent';
+  END IF;
+END;
+$$;
+RESET ROLE;
+-- Deleting a clip row that still has analyses keeps its job.
+DELETE FROM app.clips WHERE id = '31600000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT 1 FROM app.clip_analyses WHERE clip_id = ''31600000-0000-4000-8000-000000000001''', 0);
+SELECT pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_jobs
+  WHERE id = ''31700000-0000-4000-8000-000000000001'' AND clip_id IS NULL', 1);
+SELECT pg_temp.expect_error('INSERT INTO app.ai_coach_jobs (user_id, kind, idempotency_key, deadline_at)
+  VALUES (''00000000-0000-4000-8000-000000000001'', ''clip_analysis'', ''no-clip'', now())', '23514');
+\echo 'PASS: review regressions for consent, adults, divisions, blocks, purge, scheduling and scores'
 
 ROLLBACK;

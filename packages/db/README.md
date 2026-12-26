@@ -130,3 +130,5 @@ Health metrics need an active `health_data` consent and are never readable by
 consent. The request role deletes a clip by setting its status to `deleted`; the server must then
 remove the stored object. `app.ai_coach_jobs` is also the outbox (`published_at`). Policy helpers
 live in the `app_private` schema, which runtime roles cannot use directly.
+
+Video feedback needs a current `video_analysis` grant from a screened adult: clips record the grant they were uploaded under, so a new grant does not restore older results. Owners delete a clip (`status = 'deleted'`) or a job (`deleted_at`); after removing the stored object, `courtside_service` calls `app.purge_clip` (or `app.purge_ai_coach_job`), which removes the storage key and derived results but keeps the job's cost and quota accounting. Each match participant files one score report, and a new schedule proposal replaces the pending one. A block in either direction hides shared pairings, matches, reports, proposals and partner requests. Feed posts default to `only_me`.

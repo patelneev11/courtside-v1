@@ -1,0 +1,16 @@
+BEGIN;
+
+DROP TABLE app.player_bag_items;
+DROP TABLE app.payouts;
+DROP TABLE app.payments;
+DROP TABLE app.subscriptions;
+DROP TABLE app.class_waitlists;
+DROP TABLE app.class_rosters;
+DROP TABLE app.coach_classes;
+DROP TABLE app.coach_lessons;
+DROP TABLE app.court_bookings;
+DROP TABLE app.court_availability;
+DROP TABLE app.courts;
+DROP TABLE app.clubs;
+
+COMMIT;

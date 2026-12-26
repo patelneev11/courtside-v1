@@ -1,9 +1,9 @@
 # Courtside standalone API
 
-Run on Node.js 24. In `services/api`:
+Run on Node.js 24. Install dependencies with the repository workspace tooling.
+In `services/api`:
 
 ```sh
-npm ci
 npm run generate:client
 npm run lint
 npm run typecheck
@@ -12,23 +12,35 @@ npm run build
 npm start
 ```
 
-The test suite uses an in-memory store and starts a loopback HTTP server; it does
-not need credentials or a database. For runtime, apply the PR #4 core migration
-from `packages/db` and configure:
+The in-memory tests use a loopback HTTP server and need no database. To also run
+the PostgreSQL tests, apply PR #4's core migration to a disposable local database
+and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
+credentials. Runtime configuration:
 
-- `DATABASE_URL`: PostgreSQL login authorized to `SET ROLE courtside_auth` and
-  `SET ROLE courtside_app`. Do not run the service as the schema owner or as a
-  superuser. Keep this connection string on the server.
+- `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
+- `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
+  Neither login should own the schema or inherit `courtside_service`.
 - `AUTH_URL`: public API origin (HTTPS outside local development).
-- `AUTH_SECRET`: Auth.js secret supplied through the environment.
 - `PORT`: listener port (defaults to 3001).
 
-The API exposes `GET /api/v1/openapi.json`. Edit `openapi/openapi.json` alongside
-the validated routes and regenerate `src/client/generated.ts`. The generated
-client takes a base URL ending in `/api/v1` and has no server imports.
+Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before
+that file lands, pass its file path to `npm run generate:client -- <path>`.
+The generated client takes a base URL ending in `/api/v1` and has no server imports.
 
-Password signup/signin use the Auth.js adapter's database session model. Auth.js's
-built-in Credentials provider requires JWT sessions and is not mounted. The
-session token is available for native clients as a Bearer token and is set as an
-HttpOnly cookie for same-origin web clients. HTTPS enables the Secure flag.
-Deploy behind an HTTPS ingress with rate limits on signup and signin.
+Signup creates only the account and its selected role. In addition to the shared
+contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a
+password of at least 12 characters, and applies the following eligibility rules:
+under-13 signup is blocked (`PARENTAL_CONSENT_REQUIRED`) until verified parental
+consent exists, and coaches must be at least 18 (`COACH_AGE_REQUIREMENT`). Only
+the computed `isMinor` flag is stored; a client consent flag is not accepted.
+
+Login uses the Auth.js adapter's database sessions and requires an explicit
+`transport`. Only the bearer response contains `accessToken`. The cookie
+transport uses `__Secure-authjs.session-token`; cookie login and cookie-bearing
+POSTs require matching `Origin` and `Sec-Fetch-Site: same-origin` or return
+`403 CSRF_FAILED`. Host browser clients on the API's HTTPS origin.
+
+Signup and login share per-IP and normalized-email attempt budgets. A rejected
+request returns `429 RATE_LIMITED` with `Retry-After`. Budgets are per process;
+deploy an ingress limit for multiple replicas or a reverse proxy. The API uses
+the socket peer address, not client-provided forwarding headers.

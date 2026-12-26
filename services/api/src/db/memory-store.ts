@@ -1,33 +1,35 @@
 import { randomUUID } from "node:crypto";
 import type { AdapterAccount, AdapterSession, AdapterUser, VerificationToken } from "@auth/core/adapters";
-import { adapterUser, EmailAlreadyExists, type AuthStore, type Registration, type Role, type SessionUpdate, type SignupRole, type UserRecord, type UserUpdate } from "./types.js";
+import { accountRecord, adapterUser, EmailAlreadyExists, type AuthStore, type Registration, type Role, type SessionUpdate, type UserRecord, type UserUpdate } from "./types.js";
 
 export class MemoryAuthStore implements AuthStore {
   private users = new Map<string, UserRecord>();
   private sessions = new Map<string, AdapterSession>();
   private accounts = new Map<string, AdapterAccount>();
   private verificationTokens = new Map<string, VerificationToken>();
-  readonly roles = new Map<string, Role[]>();
-  readonly profiles = new Map<string, { role: SignupRole; displayName: string }>();
+  private roles = new Map<string, Role[]>();
+
+  async healthCheck() {}
 
   async register(input: Registration) {
+    const now = new Date();
     const user = this.insertUser({
       id: randomUUID(), name: input.name, email: input.email, emailVerified: null, passwordHash: input.passwordHash,
+      isMinor: input.isMinor, createdAt: now, updatedAt: now,
     });
     this.roles.set(user.id, [input.role]);
-    this.profiles.set(user.id, { role: input.role, displayName: input.name });
-    const session = await this.createSession({ sessionToken: input.sessionToken, userId: user.id, expires: input.expires });
-    return { user, session };
+    return accountRecord(user, [input.role]);
   }
 
   async createUser(user: AdapterUser) {
-    return this.insertUser({ ...user, passwordHash: null });
+    const now = new Date();
+    return adapterUser(this.insertUser({ ...user, passwordHash: null, isMinor: false, createdAt: now, updatedAt: now }));
   }
 
   private insertUser(user: UserRecord) {
-    if ([...this.users.values()].some(({ email }) => email === user.email)) throw new EmailAlreadyExists();
+    if (this.findUserByEmail(user.email)) throw new EmailAlreadyExists();
     this.users.set(user.id, user);
-    return adapterUser(user);
+    return user;
   }
 
   async getUser(id: string) {
@@ -38,18 +40,24 @@ export class MemoryAuthStore implements AuthStore {
   async updateUser(input: UserUpdate) {
     const user = this.users.get(input.id);
     if (!user) throw new Error("User not found");
-    if (input.email !== undefined && input.email !== user.email && await this.getUserByEmail(input.email)) {
+    const existing = input.email === undefined ? null : this.findUserByEmail(input.email);
+    if (existing && existing.id !== user.id) {
       throw new EmailAlreadyExists();
     }
     if (input.email !== undefined) user.email = input.email;
     if (input.name !== undefined) user.name = input.name;
     if (input.emailVerified !== undefined) user.emailVerified = input.emailVerified;
     if (input.image !== undefined) user.image = input.image;
+    user.updatedAt = new Date();
     return adapterUser(user);
   }
 
   async getUserByEmail(email: string) {
-    return [...this.users.values()].find((user) => user.email === email) ?? null;
+    return this.findUserByEmail(email);
+  }
+
+  private findUserByEmail(email: string) {
+    return [...this.users.values()].find((user) => user.email.toLowerCase() === email.toLowerCase()) ?? null;
   }
 
   async getUserByAccount(provider: string, accountId: string) {
@@ -65,8 +73,9 @@ export class MemoryAuthStore implements AuthStore {
     this.accounts.delete(JSON.stringify([provider, accountId]));
   }
 
-  async getRoles(userId: string) {
-    return this.roles.get(userId) ?? [];
+  async getAccount(userId: string) {
+    const user = this.users.get(userId);
+    return user ? accountRecord(user, this.roles.get(userId) ?? []) : null;
   }
 
   async createSession(session: AdapterSession) {

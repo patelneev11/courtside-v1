@@ -1,55 +1,46 @@
 import type { AdapterAccount, AdapterSession, AdapterUser, VerificationToken } from "@auth/core/adapters";
 import type { Pool, PoolClient } from "pg";
-import { adapterUser, EmailAlreadyExists, type AuthStore, type Registration, type Role, type SessionUpdate, type UserRecord, type UserUpdate } from "./types.js";
+import { accountRecord, adapterUser, EmailAlreadyExists, type AuthStore, type Registration, type Role, type SessionUpdate, type UserRecord, type UserUpdate } from "./types.js";
 
 const userColumns = 'u.id, u.name, u.email, u.email_verified AS "emailVerified", u.image';
+const accountColumns = `${userColumns}, u.is_minor AS "isMinor", u.created_at AS "createdAt", u.updated_at AS "updatedAt"`;
 const sessionColumns = 'session_token AS "sessionToken", user_id AS "userId", expires';
 
 export class PostgresAuthStore implements AuthStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly authPool: Pool, private readonly appPool: Pool) {}
 
-  private async transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
+  private async transaction<T>(run: (client: PoolClient) => Promise<T>, pool = this.authPool): Promise<T> {
+    const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SET LOCAL ROLE courtside_auth");
       const result = await run(client);
       await client.query("COMMIT");
+      client.release();
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      client.release(true);
       throw error;
-    } finally {
-      client.release();
     }
   }
 
-  private async asUser(client: PoolClient, userId: string) {
-    await client.query("SET LOCAL ROLE courtside_app");
-    await client.query("SELECT set_config('app.current_user_id', $1, true)", [userId]);
+  async healthCheck() {
+    await Promise.all([this.authPool.query("SELECT 1"), this.appPool.query("SELECT 1")]);
   }
 
   async register(input: Registration) {
     try {
       return await this.transaction(async (client) => {
-        const { rows: [user] } = await client.query<AdapterUser>(
-          `INSERT INTO app.users AS u (email, name, password_hash) VALUES ($1, $2, $3) RETURNING ${userColumns}`,
-          [input.email, input.name, input.passwordHash],
+        const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
+          `INSERT INTO app.users AS u (email, name, password_hash, is_minor)
+           VALUES ($1, $2, $3, $4) RETURNING ${accountColumns}`,
+          [input.email, input.name, input.passwordHash, input.isMinor],
         );
         await client.query("INSERT INTO app.user_roles (user_id, role) VALUES ($1, $2)", [user.id, input.role]);
-        const session = await this.insertSession(client, {
-          sessionToken: input.sessionToken, userId: user.id, expires: input.expires,
-        });
-        await this.asUser(client, user.id);
-        const insertProfile = input.role === "player"
-          ? "INSERT INTO app.player_profiles (user_id, display_name) VALUES ($1, $2)"
-          : "INSERT INTO app.coach_profiles (user_id, display_name) VALUES ($1, $2)";
-        await client.query(insertProfile, [user.id, input.name]);
-        return { user, session };
+        return accountRecord(user, [input.role]);
       });
     } catch (error) {
       if (typeof error === "object" && error && "code" in error && error.code === "23505"
-        && "constraint" in error && error.constraint === "users_email_key") throw new EmailAlreadyExists();
+        && "constraint" in error && error.constraint === "idx_users_email_lower") throw new EmailAlreadyExists();
       throw error;
     }
   }
@@ -93,7 +84,7 @@ export class PostgresAuthStore implements AuthStore {
   async getUserByEmail(email: string) {
     return this.transaction(async (client) => {
       const { rows } = await client.query<UserRecord>(
-        `SELECT ${userColumns}, u.password_hash AS "passwordHash" FROM app.users AS u WHERE u.email = $1`, [email],
+        `SELECT ${accountColumns}, u.password_hash AS "passwordHash" FROM app.users AS u WHERE lower(u.email) = lower($1)`, [email],
       );
       return rows[0] ?? null;
     });
@@ -126,14 +117,16 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
-  async getRoles(userId: string) {
+  async getAccount(userId: string) {
     return this.transaction(async (client) => {
-      await this.asUser(client, userId);
-      const { rows } = await client.query<{ role: Role }>(
-        "SELECT role FROM app.user_roles WHERE user_id = $1 ORDER BY role", [userId],
+      await client.query("SELECT set_config('app.current_user_id', $1, true)", [userId]);
+      const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash"> & { roles: Role[] }>(
+        `SELECT ${accountColumns},
+           ARRAY(SELECT role FROM app.user_roles WHERE user_id = u.id ORDER BY role) AS roles
+         FROM app.users AS u WHERE u.id = $1`, [userId],
       );
-      return rows.map(({ role }) => role);
-    });
+      return user ? accountRecord(user, user.roles) : null;
+    }, this.appPool);
   }
 
   private async insertSession(client: PoolClient, session: AdapterSession) {

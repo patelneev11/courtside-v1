@@ -2,19 +2,26 @@ import { Pool } from "pg";
 import { createApiServer } from "./app.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 
-const { AUTH_SECRET, AUTH_URL, DATABASE_URL, PORT = "3001" } = process.env;
-if (!AUTH_SECRET || !AUTH_URL || !DATABASE_URL) {
-  throw new Error("Set AUTH_SECRET, AUTH_URL, and DATABASE_URL before starting the API.");
+const { AUTH_URL, AUTH_DATABASE_URL, APP_DATABASE_URL, PORT = "3001" } = process.env;
+if (!AUTH_URL || !AUTH_DATABASE_URL || !APP_DATABASE_URL) {
+  throw new Error("Set AUTH_URL, AUTH_DATABASE_URL, and APP_DATABASE_URL before starting the API.");
 }
 
 const origin = new URL(AUTH_URL).origin;
-const pool = new Pool({ connectionString: DATABASE_URL });
-pool.on("error", (error) => {
-  console.error("Unexpected idle PostgreSQL client error:", error.message);
-});
-const server = createApiServer({ store: new PostgresAuthStore(pool), origin, secret: AUTH_SECRET });
+function createPool(connectionString: string) {
+  const pool = new Pool({
+    connectionString, connectionTimeoutMillis: 2_000, statement_timeout: 4_000, query_timeout: 5_000,
+  });
+  pool.on("error", (error) => {
+    console.error("Unexpected idle PostgreSQL client error:", error.message);
+  });
+  return pool;
+}
+const authPool = createPool(AUTH_DATABASE_URL);
+const appPool = createPool(APP_DATABASE_URL);
+const server = createApiServer({ store: new PostgresAuthStore(authPool, appPool), origin });
 server.listen(Number(PORT));
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => server.close(() => void pool.end()));
+  process.once(signal, () => server.close(() => void Promise.all([authPool.end(), appPool.end()])));
 }

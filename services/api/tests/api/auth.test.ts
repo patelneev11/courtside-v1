@@ -2,146 +2,241 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiServer } from "../../src/app.js";
+import * as passwords from "../../src/auth/password.js";
 import { createClient } from "../../src/client/generated.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
 
 let store: MemoryAuthStore;
 let server: Server;
 let baseUrl: string;
-const player = { email: "player@example.test", password: "a-long-passphrase", name: "Player", role: "player" } as const;
+const origin = "https://api.example.test";
+const sameOrigin = { origin, "sec-fetch-site": "same-origin" };
+const dob = (age: number) => `${new Date().getUTCFullYear() - age}-01-01`;
+const player = {
+  email: "player@example.test", password: "a-long-passphrase", name: "Player", role: "player", dateOfBirth: dob(25),
+} as const;
 const coach = { ...player, email: "coach@example.test", name: "Coach", role: "coach" } as const;
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
-const post = (path: string, body: unknown) => fetch(`${baseUrl}${path}`, {
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+const post = (path: string, body: unknown, headers?: Record<string, string>) => fetch(`${baseUrl}${path}`, {
+  method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
 });
+const browserCookie = (response: Response) => response.headers.get("set-cookie")!.split(";")[0];
 
-beforeEach(async () => {
+async function start(rateLimit?: { perIp: number; perEmail: number; windowMs: number }) {
   store = new MemoryAuthStore();
-  server = createApiServer({ store, origin: "https://api.example.test", secret: "test-only-not-a-real-secret" });
+  server = createApiServer({ store, origin, rateLimit });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No port");
   baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
-});
+}
+beforeEach(() => start());
 
-afterEach(async () => {
+async function stop() {
   if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await stop();
 });
 
 async function error(response: Response, status: number, code: string) {
   expect(response.status).toBe(status);
-  expect(await response.json()).toMatchObject({ error: { code } });
+  expect(await response.json()).toEqual({
+    error: { code, details: {}, message: expect.any(String), requestId: expect.any(String) },
+  });
+}
+
+async function login(
+  email: string = player.email, password: string = player.password, transport: "cookie" | "bearer" = "bearer",
+  headers?: Record<string, string>,
+) {
+  return post("/auth/login", { email, password, transport }, headers);
 }
 
 describe("standalone API", () => {
-  it("serves health and the OpenAPI document", async () => {
+  it("serves health only when the store is ready", async () => {
     expect(await (await fetch(`${baseUrl}/health`)).json()).toEqual({ status: "ok" });
-    const response = await fetch(`${baseUrl}/openapi.json`);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ openapi: "3.1.0", paths: { "/auth/signup": { post: {} } } });
+    vi.spyOn(store, "healthCheck").mockRejectedValueOnce(new Error("Store unavailable"));
+    await error(await fetch(`${baseUrl}/health`), 503, "SERVICE_UNAVAILABLE");
   });
 
-  it.each([player, coach])("signs up a $role and atomically creates a role, profile, and session", async (input) => {
+  it.each([player, coach])("signs up a $role and grants only their role without starting a session", async (input) => {
+    const sessionWrites = vi.spyOn(store, "createSession");
     const response = await post("/auth/signup", input);
     expect(response.status).toBe(201);
+    expect(response.headers.get("set-cookie")).toBeNull();
     const body = await response.json();
-    expect(body).toMatchObject({ user: { email: input.email, name: input.name }, roles: [input.role] });
-    expect(body.user).not.toHaveProperty("passwordHash");
-    expect(store.profiles.get(body.user.id)).toEqual({ role: input.role, displayName: input.name });
-    expect(await store.getSessionAndUser(body.sessionToken)).toMatchObject({
-      user: { id: body.user.id }, session: { userId: body.user.id },
+    expect(body).toEqual({
+      id: expect.any(String), email: input.email, name: input.name, roles: [input.role], image: null,
+      emailVerified: null, isMinor: false, createdAt: expect.any(String), updatedAt: expect.any(String),
     });
-    await error(await post("/auth/signup", { ...input, email: input.email.toUpperCase() }), 409, "EMAIL_ALREADY_EXISTS");
+    expect(sessionWrites).not.toHaveBeenCalled();
+    await error(await post("/auth/signup", { ...input, email: input.email.toUpperCase() }), 409, "EMAIL_IN_USE");
   });
 
-  it("accepts an equals sign in the email local part at signup", async () => {
+  it("accepts an equals sign in the email local part and allows omission of name at signup", async () => {
     const email = "alex=tennis@example.com";
-    const response = await post("/auth/signup", { ...player, email });
+    const response = await post("/auth/signup", { ...player, email, name: undefined });
     expect(response.status).toBe(201);
-    expect(await response.json()).toMatchObject({ user: { email } });
+    expect(await response.json()).toMatchObject({ email, name: null });
   });
 
   it("rejects invalid and admin signup input", async () => {
     await error(await post("/auth/signup", { ...player, role: "admin" }), 400, "VALIDATION_ERROR");
     await error(await post("/auth/signup", { email: "", password: "", role: "player" }), 400, "VALIDATION_ERROR");
+    await error(await post("/auth/signup", { ...player, password: "too-short" }), 400, "VALIDATION_ERROR");
+    await error(await post("/auth/signup", { ...player, name: "A\u0000B" }), 400, "VALIDATION_ERROR");
   });
 
-  it("returns stable errors for malformed requests, cross-origin POSTs and store failures", async () => {
-    const send = (body: string, origin?: string) => fetch(`${baseUrl}/auth/signup`, {
-      method: "POST", body, headers: { "content-type": "application/json", ...(origin ? { origin } : {}) },
+  it("returns stable errors and logs unexpected failures with the response request ID", async () => {
+    const malformed = fetch(`${baseUrl}/auth/signup`, {
+      method: "POST", body: "{", headers: { "content-type": "application/json" },
     });
-    await error(await send("{"), 400, "VALIDATION_ERROR");
-    await error(await send(JSON.stringify(player), "https://other.example.test"), 403, "FORBIDDEN");
+    await error(await malformed, 400, "VALIDATION_ERROR");
+    await error(await post("/auth/signup", player, { origin: "https://other.example.test" }), 403, "FORBIDDEN");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(store, "getUserByEmail").mockRejectedValueOnce(new Error("Store unavailable"));
-    await error(await post("/auth/signin", player), 500, "INTERNAL_ERROR");
+    const response = await login();
+    const { error: { requestId } } = await response.clone().json();
+    await error(response, 500, "INTERNAL_ERROR");
+    expect(log).toHaveBeenCalledWith(expect.any(String), {
+      method: "POST", path: "/api/v1/auth/login", requestId, message: "Store unavailable",
+    });
     await error(await fetch(`${baseUrl}/missing`), 404, "NOT_FOUND");
   });
 
-  it("signs in with a database session and refuses unknown users and bad passwords", async () => {
+  it("logs in with a database session and refuses unknown users and bad passwords", async () => {
     await post("/auth/signup", player);
-    const response = await post("/auth/signin", player);
+    const response = await login();
     expect(response.status).toBe(200);
-    expect(response.headers.get("set-cookie")).toMatch(/^authjs.session-token=.+; Path=\/api\/v1; HttpOnly; SameSite=Lax; Secure;/);
+    expect(response.headers.get("set-cookie")).toBeNull();
     expect(await response.json()).toMatchObject({
-      user: { email: player.email }, roles: ["player"], session: { expires: expect.any(String) },
-      sessionToken: expect.any(String),
+      transport: "bearer", session: { account: { email: player.email, roles: ["player"] }, expiresAt: expect.any(String) },
+      accessToken: expect.any(String),
     });
-    await error(await post("/auth/signin", { ...player, password: "wrong" }), 401, "INVALID_CREDENTIALS");
-    await error(await post("/auth/signin", coach), 401, "INVALID_CREDENTIALS");
+    await error(await login(player.email, "wrong"), 401, "INVALID_CREDENTIALS");
+    await error(await login(coach.email), 401, "INVALID_CREDENTIALS");
   });
 
-  it("accepts bearer tokens and cookies, rejects missing/invalid/expired sessions, and signs out", async () => {
-    const signup = await post("/auth/signup", player);
-    const { sessionToken } = await signup.json();
-    const headers = bearer(sessionToken);
+  it("reads and revokes bearer sessions without cookies and rejects missing, invalid or expired sessions", async () => {
+    await post("/auth/signup", player);
+    const { accessToken } = await (await login()).json();
+    const headers = bearer(accessToken);
     const session = (headers?: HeadersInit) => fetch(`${baseUrl}/auth/session`, { headers });
-    expect((await session(headers)).status).toBe(200);
-    expect((await session({ cookie: `authjs.session-token=${sessionToken}` })).status).toBe(200);
-    await error(await session(), 401, "UNAUTHORIZED");
-    await error(await session(bearer("invalid")), 401, "UNAUTHORIZED");
-    const expired = await post("/auth/signin", player);
-    const second = (await expired.json()).sessionToken;
+    expect(await (await session(headers)).json()).toMatchObject({
+      account: { email: player.email, roles: ["player"] }, expiresAt: expect.any(String),
+    });
+    await error(await session(), 401, "UNAUTHENTICATED");
+    await error(await session(bearer("invalid")), 401, "UNAUTHENTICATED");
+    const expired = await login();
+    const second = (await expired.json()).accessToken;
     await store.updateSession({ sessionToken: second, expires: new Date(0) });
-    await error(await session(bearer(second)), 401, "UNAUTHORIZED");
-    const signout = await fetch(`${baseUrl}/auth/signout`, { method: "POST", headers });
-    expect(signout.status).toBe(204);
-    expect(signout.headers.get("set-cookie")).toContain("Max-Age=0");
-    await error(await session(headers), 401, "UNAUTHORIZED");
+    await error(await session(bearer(second)), 401, "UNAUTHENTICATED");
+    const logout = await fetch(`${baseUrl}/auth/logout`, { method: "POST", headers });
+    expect(logout.status).toBe(204);
+    expect(logout.headers.get("set-cookie")).toBeNull();
+    await error(await session(headers), 401, "UNAUTHENTICATED");
   });
 
-  it("enforces roles and lets admins pass each role check", async () => {
-    const playerData = await (await post("/auth/signup", player)).json();
-    const coachData = await (await post("/auth/signup", coach)).json();
-    store.roles.set(coachData.user.id, ["admin"]);
+  it("returns only the authenticated account from /me and does not expose uncontracted routes", async () => {
+    await post("/auth/signup", player);
+    const { accessToken } = await (await login()).json();
+    const headers = bearer(accessToken);
     const me = (headers?: HeadersInit) => fetch(`${baseUrl}/me`, { headers });
-    await error(await me(), 401, "UNAUTHORIZED");
-    const headers = bearer(playerData.sessionToken);
-    expect(await (await me(headers)).json()).toMatchObject({ user: { email: player.email }, roles: ["player"] });
-    for (const role of ["player", "coach", "admin"]) {
-      const check = (headers?: HeadersInit) => fetch(`${baseUrl}/roles/${role}`, { headers });
-      await error(await check(), 401, "UNAUTHORIZED");
-      expect((await check(bearer(coachData.sessionToken))).status).toBe(200);
-      if (role === "player") expect((await check(headers)).status).toBe(200);
-      else await error(await check(headers), 403, "FORBIDDEN");
+    await error(await me(), 401, "UNAUTHENTICATED");
+    expect(await (await me(headers)).json()).toMatchObject({ email: player.email, roles: ["player"] });
+    for (const path of ["/roles/player", "/roles/coach", "/roles/admin", "/auth/csrf", "/auth/providers"]) {
+      await error(await fetch(`${baseUrl}${path}`, { headers }), 404, "NOT_FOUND");
+    }
+    for (const path of ["/auth/signin", "/auth/signout"]) {
+      await error(await post(path, {}), 404, "NOT_FOUND");
     }
   });
 
-  it("exposes an Auth.js route", async () => {
-    const response = await fetch(`${baseUrl}/auth/csrf`);
+  it("sets a Secure HttpOnly cookie on web login without exposing its token", async () => {
+    const signup = await post("/auth/signup", player, sameOrigin);
+    expect(signup.status).toBe(201);
+    expect(signup.headers.get("set-cookie")).toBeNull();
+    const response = await login(player.email, player.password, "cookie", sameOrigin);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ csrfToken: expect.any(String) });
-    expect(await (await fetch(`${baseUrl}/auth/providers`)).json()).toEqual({});
+    expect(response.headers.get("set-cookie")).toMatch(
+      /^__Secure-authjs.session-token=.+; Path=\/api\/v1; HttpOnly; SameSite=Lax; Secure;/,
+    );
+    expect(await response.json()).toEqual({
+      transport: "cookie", session: { account: expect.objectContaining({ email: player.email }), expiresAt: expect.any(String) },
+    });
   });
 
-  it("uses the generated client for signup, signin, session and roles", async () => {
+  it("requires same-origin browser metadata on cookie login and cookie-authenticated POSTs", async () => {
+    await error(await login(player.email, player.password, "cookie"), 403, "CSRF_FAILED");
+    await error(await login(player.email, player.password, "cookie", { origin }), 403, "CSRF_FAILED");
+    await post("/auth/signup", player);
+    const signedIn = await login(player.email, player.password, "cookie", sameOrigin);
+    const cookie = browserCookie(signedIn);
+    expect((await fetch(`${baseUrl}/auth/session`, { headers: { cookie } })).status).toBe(200);
+    const logout = (headers?: Record<string, string>) => fetch(`${baseUrl}/auth/logout`, {
+      method: "POST", headers: { cookie, ...headers },
+    });
+    await error(await post("/auth/signup", { ...coach }, { cookie }), 403, "CSRF_FAILED");
+    await error(await logout(), 403, "CSRF_FAILED");
+    await error(await logout(bearer("invalid")), 403, "CSRF_FAILED");
+    await error(await logout({ ...sameOrigin, origin: "https://other.example.test" }), 403, "CSRF_FAILED");
+    await error(await logout({ ...sameOrigin, "sec-fetch-site": "same-site" }), 403, "CSRF_FAILED");
+    const response = await logout(sameOrigin);
+    expect(response.status).toBe(204);
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+    await error(await fetch(`${baseUrl}/auth/session`, { headers: { cookie } }), 401, "UNAUTHENTICATED");
+  });
+
+  it("validates DOB and blocks ineligible signups without trusting a client consent flag", async () => {
+    for (const dateOfBirth of [undefined, "2013-02-30", "2999-01-01"]) {
+      await error(await post("/auth/signup", { ...player, dateOfBirth }), 400, "VALIDATION_ERROR");
+    }
+    await error(await post("/auth/signup", { ...player, dateOfBirth: dob(12) }), 403, "PARENTAL_CONSENT_REQUIRED");
+    await error(await post("/auth/signup", { ...player, dateOfBirth: dob(12), parentalConsentVerified: true }),
+      400, "VALIDATION_ERROR");
+    await error(await post("/auth/signup", { ...coach, dateOfBirth: dob(17) }), 403, "COACH_AGE_REQUIREMENT");
+    await error(await post("/auth/signup", { ...player, dateOfBirth: dob(13), isMinor: false }), 400, "VALIDATION_ERROR");
+    expect(await store.getUserByEmail(coach.email)).toBeNull();
+    const signup = await post("/auth/signup", { ...player, dateOfBirth: dob(13) });
+    expect(signup.status).toBe(201);
+    const body = await signup.json();
+    expect(body).not.toHaveProperty("dateOfBirth");
+    expect(body).toMatchObject({ isMinor: true });
+    expect(await store.getUserByEmail(player.email)).toMatchObject({ isMinor: true });
+    expect((await post("/auth/signup", { ...coach, dateOfBirth: dob(18) })).status).toBe(201);
+    expect(await store.getUserByEmail(coach.email)).toMatchObject({ isMinor: false });
+  });
+
+  it.each([
+    { perIp: 1, perEmail: 5, email: "another@example.test" },
+    { perIp: 5, perEmail: 1, email: " PLAYER@EXAMPLE.TEST " },
+  ])("limits $email before hashing or verifying, across signup and login", async ({ perIp, perEmail, email }) => {
+    await stop();
+    await start({ perIp, perEmail, windowMs: 60_000 });
+    const hash = vi.spyOn(passwords, "hashPassword");
+    const verify = vi.spyOn(passwords, "verifyPassword");
+    expect((await post("/auth/signup", player)).status).toBe(201);
+    const rejected = await login(email);
+    expect(Number(rejected.headers.get("retry-after"))).toBeGreaterThan(0);
+    await error(rejected, 429, "RATE_LIMITED");
+    await error(await post("/auth/signup", { ...player, email }), 429, "RATE_LIMITED");
+    expect(hash).toHaveBeenCalledTimes(1);
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("uses the generated client for signup, bearer login, session and logout", async () => {
     const client = createClient(baseUrl);
     expect((await client.signUp(player)).roles).toEqual(["player"]);
-    const { sessionToken } = await client.signIn(player);
-    expect((await client.getSession({ token: sessionToken })).user.email).toBe(player.email);
-    expect((await client.checkPlayerRole({ token: sessionToken })).allowed).toBe(true);
-    await expect(client.checkCoachRole({ token: sessionToken })).rejects.toMatchObject({
-      status: 403, code: "FORBIDDEN",
-    });
+    const result = await client.logIn({ email: player.email, password: player.password, transport: "bearer" });
+    expect(result.transport).toBe("bearer");
+    if (result.transport !== "bearer") throw new Error("Missing bearer login");
+    const token = result.accessToken;
+    expect((await client.getSession({ token })).account.email).toBe(player.email);
+    expect((await client.getMe({ token })).roles).toEqual(["player"]);
+    await client.logOut({ token });
+    await expect(client.getSession({ token })).rejects.toMatchObject({ status: 401, code: "UNAUTHENTICATED" });
   });
 });

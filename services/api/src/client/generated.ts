@@ -1,23 +1,25 @@
-// Generated from openapi/openapi.json. Do not edit.
-export type SignInInput = { "email": string; "password": string };
-export type SignUpInput = { "email": string; "password": string; "name": string; "role": "player" | "coach" };
-export type Role = "player" | "coach" | "admin";
-export type User = { "id": string; "email": string; "name": string | null; "image": string | null; "emailVerified": string | null };
-export type Session = { "expires": string };
-export type Identity = { "user": User; "roles": Array<Role> };
-export type CurrentSession = { "user": User; "roles": Array<Role>; "session": Session };
-export type NewSession = { "user": User; "roles": Array<Role>; "session": Session; "sessionToken": string };
-export type RoleCheck = { "allowed": true };
+// Generated from docs/api/openapi.yaml. Do not edit.
 export type Health = { "status": "ok" };
-export type CsrfToken = { "csrfToken": string };
-export type Providers = Record<string, never>;
-export type ErrorCode = "VALIDATION_ERROR" | "EMAIL_ALREADY_EXISTS" | "INVALID_CREDENTIALS" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "INTERNAL_ERROR";
-export type ErrorResponse = { "error": { "code": ErrorCode; "message": string } };
+export type SignupInput = { "email": string; "password": string; "role": "player" | "coach"; "name"?: string; "dateOfBirth": string };
+export type Account = { "id": string; "email": string; "emailVerified": string | null; "roles": Array<Role>; "name": string | null; "image": string | null; "isMinor": boolean; "createdAt": string; "updatedAt": string };
+export type LoginInput = { "email": string; "password": string; "transport": "cookie" | "bearer" };
+export type LoginResult = CookieLogin | BearerLogin;
+export type Session = { "account": Account; "expiresAt": string };
+export type ErrorResponse = { "error": { "code": string; "message": string; "details": Record<string, unknown>; "requestId": string } };
+export type Role = "player" | "coach" | "admin";
+export type CookieLogin = { "transport": "cookie"; "session": Session };
+export type BearerLogin = { "transport": "bearer"; "session": Session; "accessToken": string };
 
 export type SessionOptions = { token?: string };
 
 export class ApiClientError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: ErrorResponse["error"]["details"],
+    readonly requestId?: string,
+  ) {
     super(message);
   }
 }
@@ -27,29 +29,25 @@ export function createClient(baseUrl: string, fetcher: typeof fetch = fetch) {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (options?.token) headers.set("Authorization", "Bearer " + options.token);
+    const bearer = options?.token || (body && typeof body === "object" && "transport" in body && body.transport === "bearer");
     const response = await fetcher(baseUrl.replace(/\/$/, "") + path, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: bearer ? "omit" : "same-origin",
     });
     if (!response.ok) {
       const error = (await response.json().catch(() => null)) as ErrorResponse | null;
       throw new ApiClientError(response.status, error?.error?.code ?? "HTTP_ERROR",
-        error?.error?.message ?? response.statusText);
+        error?.error?.message ?? response.statusText, error?.error?.details, error?.error?.requestId);
     }
     return (response.status === 204 ? undefined : await response.json()) as T;
   }
 
   return {
-    health: () => request<Health>("/health", "GET"),
-    signUp: (body: SignUpInput) => request<NewSession>("/auth/signup", "POST", body),
-    signIn: (body: SignInInput) => request<NewSession>("/auth/signin", "POST", body),
-    getSession: (options?: SessionOptions) => request<CurrentSession>("/auth/session", "GET", undefined, options),
-    signOut: (options?: SessionOptions) => request<void>("/auth/signout", "POST", undefined, options),
-    getMe: (options?: SessionOptions) => request<Identity>("/me", "GET", undefined, options),
-    checkPlayerRole: (options?: SessionOptions) => request<RoleCheck>("/roles/player", "GET", undefined, options),
-    checkCoachRole: (options?: SessionOptions) => request<RoleCheck>("/roles/coach", "GET", undefined, options),
-    checkAdminRole: (options?: SessionOptions) => request<RoleCheck>("/roles/admin", "GET", undefined, options),
-    getCsrfToken: () => request<CsrfToken>("/auth/csrf", "GET"),
-    getAuthProviders: () => request<Providers>("/auth/providers", "GET"),
-    getOpenApi: () => request<Record<string, unknown>>("/openapi.json", "GET"),
+    getHealth: () => request<Health>("/health", "GET"),
+    signUp: (body: SignupInput) => request<Account>("/auth/signup", "POST", body),
+    logIn: (body: LoginInput) => request<LoginResult>("/auth/login", "POST", body),
+    logOut: (options?: SessionOptions) => request<void>("/auth/logout", "POST", undefined, options),
+    getSession: (options?: SessionOptions) => request<Session>("/auth/session", "GET", undefined, options),
+    getMe: (options?: SessionOptions) => request<Account>("/me", "GET", undefined, options),
   };
 }

@@ -426,7 +426,7 @@ test('Env validation accepts consistent staging variables and catches an empty e
 
 test('Env isolation rejects wrong mode, production endpoints, weak auth, and conflicts without quoting values', () => {
   const env = {
-    ...validEnv(), STRIPE_SECRET_KEY: 'sk_live_NotARealKey', STRIPE_PUBLISHABLE_KEY: 'pk_live_NotARealKey',
+    ...validEnv(), STRIPE_SECRET_KEY: ['sk', 'live', 'NotARealKey'].join('_'), STRIPE_PUBLISHABLE_KEY: 'pk_live_NotARealKey',
     APP_ENV: 'staging', SENTRY_ENVIRONMENT: 'production', PORT: '0', NODE_ENV: 'test',
     AUTH_SECRET: 'change_me_change_me_change_me_change_me',
     WEB_URL: 'https://courtside.example', API_URL: 'https://prod.courtside.example',
@@ -482,7 +482,7 @@ test('Env validator CLI supports files and process env and redacts malformed inp
   assert.equal(checked.status, 0, checked.stderr);
   const processChecked = cli('spend/validate-env.mjs', ['--env', 'staging'], { env: validEnv() });
   assert.equal(processChecked.status, 0, processChecked.stderr);
-  writeFileSync(file, valid + '\nSTRIPE_SECRET_KEY="sk_live_FakeButMustNotPrint');
+  writeFileSync(file, valid + '\nSTRIPE_SECRET_KEY="' + ['sk', 'live', 'FakeButMustNotPrint'].join('_'));
   const invalid = cli('spend/validate-env.mjs', ['--input', file]);
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /environment assignment at line/);

@@ -6,6 +6,9 @@ refunds, memberships and the virtual bag.
 Migration 0003 adds competition (leagues, matches, standings, Gauntlet, partner matching, ratings,
 Honor Scores, blocks and reports), activity and social (session logs, feed, follows, challenges,
 court leaderboards) and AI Coach (consent, connected apps, clips, jobs, analyses, drills, workouts).
+Migration 0004 allows manual session health metrics, separates AI Coach health consent from
+activity health consent, adds AI Coach retry and spend accounting, supports abandoned
+idempotency reservation recovery, and adds coarse service location reads and enrollment retries.
 Run these commands from `packages/db` against a disposable sandbox database only.
 The connection applying the migration needs permission to create roles and schema objects
 and to install the trusted `btree_gist` extension if it is absent;
@@ -15,9 +18,11 @@ fixture loading needs a local administrative role that can bypass forced RLS.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.up.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0003_pilot_city_compete_social_ai_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.sql
@@ -25,10 +30,16 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.s
 
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.
 Set `DATABASE_URL` to test a **fresh, disposable local database** using `psql` instead.
-The test applies all three migrations, loads the northwest Chicago suburbs fixtures twice, asserts
-RLS, checks that rolling back 0003 restores the 0002 schema, rolls back the rest in reverse order
-and reapplies all three. The external database is left with unseeded `app` tables. Rolling back
-every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
+The test applies 0001–0003, loads the northwest Chicago suburbs fixtures twice, asserts
+RLS before and after applying 0004, checks that rolling back 0004 and 0003 restores their preceding
+schemas, rolls back the rest in reverse order and reapplies all four. The external database is
+left with unseeded `app` tables.
+Rolling back every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
+
+Before rolling back 0004, handle any `manual` metrics, `ai_coach_health_data` grants, and multiple
+enrollments for a player in one division: the restored constraints reject them rather than
+deleting or relabeling data. The down migration drops consumed grant keys, retry and admission
+fields, and the spend ledger.
 
 ## Backend handoff
 
@@ -101,7 +112,9 @@ payer, with non-failed and non-canceled payments capped at the booking total. Re
 a successful payment. Account deletion must anonymize identities referenced by retained financial records
 rather than deleting them. Persist only a sanitized retry outcome in `idempotency_keys`; never include payment-action
 secrets. Scope cancellation keys to the booking and keep completed outcomes for at least 24
-hours. Store only verified Stripe event identifiers/metadata in `payment_events`. Confirmation
+hours. To release an abandoned reservation on a retryable failure, the service must scope its
+delete to the user, operation, key, and request fingerprint, with `completed_at IS NULL`.
+Store only verified Stripe event identifiers/metadata in `payment_events`. Confirmation
 writes enqueue push and email rows separately; workers must deduplicate delivery per row.
 
 Auth.js sets `age_screened_at` and `is_minor` together at signup. A null marker is unscreened;
@@ -121,13 +134,22 @@ For Compete, Activity and AI Coach queries, use explicit columns here too. Signe
 open Gauntlet posts; matches, standings and brackets are limited to participants. The server
 pairs players, settles disputed or expired score confirmations, and writes standings, brackets,
 ratings, Honor Score averages (readable once a player has five ratings) and leaderboard entries
-(opted-in adults only). Partner locations are coarse and readable only by their owner and the
-service role. Minors' feed posts are always `only_me`, and minors and adults are never matched.
+(opted-in adults only). The service can read player profile city and state, not ZIP or radius.
+Enrollment payment retries can retain failed or cancelled rows, but only one pending or
+confirmed enrollment is allowed per player and division. Partner locations are coarse and
+readable only by their owner and the service role. Minors' feed posts are always `only_me`, and
+minors and adults are never matched.
 The server also maintains `app.club_memberships`, which gates `club` posts.
 
-Health metrics need an active `health_data` consent and are never readable by
-`courtside_service`. Clip uploads, analysis jobs and results need an active `video_analysis`
-consent. `app.ai_coach_jobs` is also the outbox (`published_at`). Policy helpers
-live in the `app_private` schema, which runtime roles cannot use directly.
+Writing health metrics (including `manual`) requires active `health_data` consent. The metrics
+are never readable by `courtside_service`. AI Coach health grants use `ai_coach_health_data`,
+which does not authorize activity health writes or health app connections. Record the consumed
+grant key on insertion; it cannot be reused for the same user and purpose even after revocation.
+Clip uploads, analysis jobs and results need active `video_analysis` consent. `app.ai_coach_jobs`
+is also the outbox (`published_at`). The service can schedule queued retries with `next_retry_at`
+and record the daily and monthly limits at admission. Append one ledger row per charged attempt;
+sum `cost_microusd` over half-open UTC day or month ranges on `recorded_at`. Request roles have
+no spend ledger access. Policy helpers live in the `app_private` schema, which runtime roles
+cannot use directly.
 
 Video feedback needs a current `video_analysis` grant from a screened adult: clips record the grant they were uploaded under, so a new grant does not restore older results. Owners call `app.delete_clip` or `app.delete_ai_coach_job` to hide rows and mark them for purge. After removing the stored object, `courtside_service` calls `app.purge_clip` (or `app.purge_ai_coach_job`), which removes the storage key and derived results but keeps the job's cost and quota accounting. Each match participant files one score report; the service settles the reports. A new schedule proposal replaces the pending one. A block in either direction hides shared pairings, matches, reports, proposals and partner requests. Feed posts default to `only_me`.

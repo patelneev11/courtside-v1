@@ -9,7 +9,9 @@
     "test": "node --test-reporter=tap src/signup.test.mjs",
     "test:web": "node --test-reporter=tap src/signup.test.mjs web",
     "test:mobile": "node --test-reporter=tap src/signup.test.mjs mobile",
-    "test:self": "node --test src/self.test.mjs"
+    "test:phase2": "node --test src/phase2-book-profile.test.mjs",
+    "test:self:phase2": "node --test src/phase2-self.test.mjs",
+    "test:self": "node --test src/self.test.mjs src/phase2-self.test.mjs"
   },
   "devDependencies": {
     "playwright": "1.66.1"

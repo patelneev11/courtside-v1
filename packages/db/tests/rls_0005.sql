@@ -32,6 +32,15 @@ BEGIN
     RAISE EXCEPTION 'Player profile default rating changed';
   END IF;
 
+  UPDATE app.player_profiles SET courtside_rating = -1 WHERE user_id = player;
+  UPDATE app.rating_history SET rating_before = -1, rating_after = -1 WHERE player_id = player;
+  IF (SELECT courtside_rating FROM app.player_profiles WHERE user_id = player) IS DISTINCT FROM -1
+    OR (SELECT courtside_rating FROM app.partner_preferences WHERE player_id = player) IS DISTINCT FROM -1
+    OR (SELECT rating_before FROM app.rating_history WHERE player_id = player) IS DISTINCT FROM -1
+    OR (SELECT rating_after FROM app.rating_history WHERE player_id = player) IS DISTINCT FROM -1 THEN
+    RAISE EXCEPTION 'Negative Elo was not persisted or propagated';
+  END IF;
+
   UPDATE app.player_profiles SET courtside_rating = 1516.123456789 WHERE user_id = player;
   UPDATE app.rating_history SET rating_before = 1500.876543219, rating_after = 1516.123456789
     WHERE player_id = player;
@@ -43,7 +52,7 @@ BEGIN
   PERFORM pg_temp.expect_error(format(
     'UPDATE app.rating_history SET rating_after = NULL WHERE player_id = %L', player), '23502');
 
-  FOREACH invalid_rating IN ARRAY ARRAY['NaN', 'Infinity', '-Infinity', '-1', '10001'] LOOP
+  FOREACH invalid_rating IN ARRAY ARRAY['NaN', 'Infinity', '-Infinity', '-10001', '10001'] LOOP
     PERFORM pg_temp.expect_error(format(
       'UPDATE app.player_profiles SET courtside_rating = %L WHERE user_id = %L', invalid_rating, player), '23514');
     PERFORM pg_temp.expect_error(format(
@@ -63,7 +72,7 @@ DO $$
 DECLARE
   invalid_rating text;
 BEGIN
-  FOREACH invalid_rating IN ARRAY ARRAY['NaN', 'Infinity', '-Infinity', '-1', '10001'] LOOP
+  FOREACH invalid_rating IN ARRAY ARRAY['NaN', 'Infinity', '-Infinity', '-10001', '10001'] LOOP
     PERFORM pg_temp.expect_error(format(
       'UPDATE app.partner_preferences SET courtside_rating = %L WHERE player_id = %L',
       invalid_rating, '00000000-0000-4000-8000-000000000001'), '23514');
@@ -170,5 +179,6 @@ $$;
 
 ROLLBACK;
 \echo 'PASS: 0005 preserves full-precision Elo, partner rating synchronization, defaults, NOT NULL and RLS'
+\echo 'PASS: 0005 persists and propagates negative Elo within the rollback-safe range'
 \echo 'PASS: 0005 rejects non-finite and out-of-range Elo on all four columns'
 \echo 'PASS: 0005 preserves cross-user isolation, rating insert restrictions and auth role denials'

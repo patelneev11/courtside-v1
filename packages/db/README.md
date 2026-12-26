@@ -41,7 +41,7 @@ rest in reverse order and reapplies all five. The external database is
 left with unseeded `app` tables.
 Rolling back every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
 
-Migration 0005 requires Elo ratings to be between 0 and 10000 inclusive, rejecting NaN
+Migration 0005 requires Elo ratings to be between -10000 and 10000 inclusive, rejecting NaN
 and infinity. Correct any existing ratings outside this range or set to NaN before applying 0005.
 Rolling back 0005 rounds Elo ratings to two decimal places; every allowed rating fits
 the original `numeric(7,2)` columns.

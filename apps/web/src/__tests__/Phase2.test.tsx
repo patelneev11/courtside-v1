@@ -517,7 +517,7 @@ it("locks ambiguous cancellation, including after the dialog is closed", async (
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
-it("allows the same cancellation attempt to be retried after a status read confirms the booking is active", async () => {
+it.each([false, true])("recovers a lost cancellation across remounts (check active status first: %s)", async (checkFirst) => {
   const cancelled = { ...booking, status: "cancelled" };
   const cancel = vi.fn().mockImplementationOnce(() => { throw new TypeError("Request lost"); }).mockReturnValueOnce(cancelled);
   const read = vi.fn().mockReturnValueOnce(booking).mockReturnValueOnce(fail("UNKNOWN", 500)).mockReturnValue(booking);
@@ -533,16 +533,23 @@ it("allows the same cancellation attempt to be retried after a status read confi
   render(<Bookings initialId={booking.id} />);
   await screen.findByRole("heading", { name: "Confirmed" });
   expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull();
-  await userEvent.click(await screen.findByRole("button", { name: "Check cancellation status" }));
-  await screen.findByText("This booking is still active. You can try cancelling it again.");
-  await userEvent.click(screen.getByRole("button", { name: "Cancel booking" }));
-  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
+  if (checkFirst) {
+    await userEvent.click(await screen.findByRole("button", { name: "Check cancellation status" }));
+    await screen.findByText("This booking is still active. You can try cancelling it again.");
+    expect(sessionStorage.getItem("courtside:cancellation:booking:attempt")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel booking" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
+  } else {
+    await userEvent.click(await screen.findByRole("button", { name: "Retry cancellation attempt" }));
+  }
   await screen.findByRole("heading", { name: "Cancelled" });
   const keys = fetch.mock.calls.filter(([, init]) => init?.method === "POST")
     .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBeTruthy();
-  expect(keys[1]).toBe(keys[0]);
+  if (checkFirst) expect(keys[1]).not.toBe(keys[0]);
+  else expect(keys[1]).toBe(keys[0]);
+  expect(sessionStorage.getItem("courtside:cancellation:booking:attempt")).toBeNull();
 });
 
 it.each(["create", "cancel"])("shows Retry-After for a rate-limited booking %s without leaving an ambiguity lock", async (operation) => {

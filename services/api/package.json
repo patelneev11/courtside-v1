@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node dist/server.js",
     "lint": "eslint .",
+    "pretypecheck": "npm run build -w @courtside/integrations",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",

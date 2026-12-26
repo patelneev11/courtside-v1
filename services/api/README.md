@@ -1,8 +1,8 @@
 # Courtside standalone API
 
-Run on Node.js 24. Install dependencies from the workspace root and run
-`npm run build -w @courtside/integrations` there before running the API checks.
-In `services/api`:
+Run on Node.js 24. Install dependencies from the workspace root. The API's
+typecheck builds `@courtside/integrations`; run it before testing or building
+the API on a clean checkout. In `services/api`:
 
 ```sh
 npm run generate:client

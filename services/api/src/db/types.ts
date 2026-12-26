@@ -31,7 +31,7 @@ export class EmailAlreadyExists extends Error {}
 
 export type CoachSearch = { city?: string; state?: string; limit: number; offset: number };
 export type CoachOpenings = { timezone: string; items: CoachAvailabilitySlot[] };
-export type OpeningSearch = { startsAt: string; endsAt: string; limit: number; offset: number };
+export type OpeningSearch = { startsAt: string; endsAt: string; limit: number; offset: number; includeReserved?: boolean };
 export type EntitlementRecord = { playerBilling?: MembershipBilling; coachBilling?: MembershipBilling; grantedEntitlements: string[] };
 export type SavedProfile<T> = { profile: T; created: boolean };
 

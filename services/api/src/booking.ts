@@ -155,7 +155,7 @@ export class BookingService {
       let offset = 0;
       for (;;) {
         const openings = await this.auth.listCoachAvailability(account.id, item.coachUserId, {
-          startsAt: item.startsAt, endsAt: item.endsAt, limit: 100, offset,
+          startsAt: item.startsAt, endsAt: item.endsAt, limit: 100, offset, includeReserved: true,
         });
         if (!openings) throw new ApiError("COACH_NOT_FOUND");
         const slot = openings.items.find((slot) => slot.bookable && Date.parse(slot.startsAt) === start

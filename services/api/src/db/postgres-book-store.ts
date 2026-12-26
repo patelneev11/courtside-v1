@@ -1,10 +1,10 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeepLinkClubAdapter, type ClubAdapter, type ClubSlot } from "@courtside/integrations";
 import type { Pool, PoolClient } from "pg";
 import type { Booking } from "../client/generated.js";
 import { createBookingClubFixture, delayedFixturePaymentAction } from "../integrations/booking-fixture.js";
 import { ApiError } from "../schemas/auth.js";
 import { eventKey, type BookingClass, type BookRecord, type BookStore, type ConfiguredClub, type Replay, type StripeEventIdentity } from "./book-store.js";
+import { serviceConnection, serviceTransaction } from "./service-transaction.js";
 
 type ClubRow = Pick<ConfiguredClub["club"], "id" | "name" | "city" | "state" | "timezone"> & {
   external_booking_url: string | null;
@@ -115,7 +115,6 @@ async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<
 }
 
 export class PostgresBookStore implements BookStore {
-  private readonly context = new AsyncLocalStorage<PoolClient>();
   private readonly bookingAdapters = new Map<string, ClubAdapter>();
   private readonly clubFixtures = new Map<string, { inventory: string; adapter: ClubAdapter }>();
 
@@ -129,10 +128,10 @@ export class PostgresBookStore implements BookStore {
   }
 
   atomic<T>(work: () => Promise<T>) {
-    return transaction(this.servicePool, (client) => this.context.run(client, work));
+    return transaction(this.servicePool, (client) => serviceTransaction.run({ pool: this.servicePool, client }, work));
   }
 
-  private get service() { return this.context.getStore() ?? this.servicePool; }
+  private get service() { return serviceConnection(this.servicePool); }
 
   private asUser<T>(userId: string, work: (client: PoolClient) => Promise<T>) {
     return transaction(this.appPool, async (client) => {

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { hashSessionToken } from "../auth/session.js";
 import type { AccountUpdate, CoachProfile, PlayerProfile, PublicCoachProfile } from "../client/generated.js";
 import { initialRating, type CoachProfileFields, type PlayerProfileFields } from "../schemas/profile.js";
+import { serviceConnection } from "./service-transaction.js";
 import {
   accountRecord, adapterUser, EmailAlreadyExists, entitlements,
   type AccountRecord, type AuthStore, type CoachSearch, type OpeningSearch, type Registration, type SessionUpdate,
@@ -260,7 +261,7 @@ export class PostgresAuthStore implements AuthStore {
 
   private async screenedCoaches(rows: PublicCoachProfile[]) {
     if (rows.length === 0) return rows;
-    const { rows: screened } = await this.servicePool.query<{ id: string }>(
+    const { rows: screened } = await serviceConnection(this.servicePool).query<{ id: string }>(
       "SELECT id FROM app.users WHERE id = ANY($1::uuid[]) AND age_screened_at IS NOT NULL AND NOT is_minor",
       [rows.map(({ userId }) => userId)],
     );
@@ -269,41 +270,37 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async listCoaches(userId: string, { city, state, limit, offset }: CoachSearch) {
-    return this.asUser(userId, async (client) => {
-      const items: PublicCoachProfile[] = [];
-      const batchSize = limit + 1;
-      let remainingOffset = offset;
-      let after: string | null = null;
-      while (items.length < batchSize) {
-        const { rows }: { rows: PublicCoachProfile[] } = await client.query<PublicCoachProfile>(
-          `SELECT ${publicCoachColumns} FROM app.coach_directory
+    const items: PublicCoachProfile[] = [];
+    const batchSize = limit + 1;
+    let remainingOffset = offset;
+    let after: string | null = null;
+    while (items.length < batchSize) {
+      const { rows }: { rows: PublicCoachProfile[] } = await this.asUser(userId, (client) => client.query<PublicCoachProfile>(
+        `SELECT ${publicCoachColumns} FROM app.coach_directory
            WHERE ($1::text IS NULL OR home_city = $1) AND ($2::text IS NULL OR home_state = $2)
              AND ($3::uuid IS NULL OR user_id > $3)
            ORDER BY user_id LIMIT $4`, [city, state, after, batchSize],
-        );
-        const eligible = await this.screenedCoaches(rows);
-        items.push(...eligible.slice(remainingOffset, remainingOffset + batchSize - items.length));
-        remainingOffset = Math.max(0, remainingOffset - eligible.length);
-        if (rows.length < batchSize) break;
-        after = rows[rows.length - 1].userId;
-      }
-      return items;
-    });
+      ));
+      const eligible = await this.screenedCoaches(rows);
+      items.push(...eligible.slice(remainingOffset, remainingOffset + batchSize - items.length));
+      remainingOffset = Math.max(0, remainingOffset - eligible.length);
+      if (rows.length < batchSize) break;
+      after = rows[rows.length - 1].userId;
+    }
+    return items;
   }
 
   async getCoach(userId: string, coachUserId: string) {
-    return this.asUser(userId, async (client) => {
-      const { rows } = await client.query<PublicCoachProfile>(
-        `SELECT ${publicCoachColumns} FROM app.coach_directory WHERE user_id = $1`, [coachUserId],
-      );
-      const [eligible] = await this.screenedCoaches(rows);
-      return eligible ?? null;
-    });
+    const { rows } = await this.asUser(userId, (client) => client.query<PublicCoachProfile>(
+      `SELECT ${publicCoachColumns} FROM app.coach_directory WHERE user_id = $1`, [coachUserId],
+    ));
+    const [eligible] = await this.screenedCoaches(rows);
+    return eligible ?? null;
   }
 
-  async listCoachAvailability(userId: string, coachUserId: string, { startsAt, endsAt, limit, offset }: OpeningSearch) {
+  async listCoachAvailability(userId: string, coachUserId: string, { startsAt, endsAt, limit, offset, includeReserved }: OpeningSearch) {
     if (!await this.getCoach(userId, coachUserId)) return null;
-    const { rows: reserved } = await this.servicePool.query<{ id: string }>(
+    const { rows: reserved } = includeReserved ? { rows: [] } : await serviceConnection(this.servicePool).query<{ id: string }>(
       `SELECT o.id FROM app.coach_openings o
        WHERE o.coach_id = $1 AND o.status = 'open' AND o.starts_at >= $2 AND o.starts_at < $3 AND o.starts_at > now()
        AND EXISTS (SELECT 1 FROM app.coach_lessons l WHERE l.coach_id = o.coach_id

@@ -25,7 +25,7 @@ const phase2 = await (async () => {
 it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe deduplication and confirmation outbox", async () => {
   const auth = createPool(TEST_AUTH_DATABASE_URL);
   const app = createPool(TEST_APP_DATABASE_URL);
-  const service = createPool(TEST_SERVICE_DATABASE_URL);
+  const service = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2000, max: 1 });
   const store = new PostgresAuthStore(auth, app, service);
   const club = randomUUID();
   const hiddenClub = randomUUID();
@@ -210,6 +210,9 @@ it.skipIf(!phase2)("persists Postgres bookings, sanitized replays, Stripe dedupl
       expect(pendingResponse.status).toBe(201);
       const pending = await pendingResponse.json() as Booking;
       expect(pending).toMatchObject({ status: "pending", paymentState: "requires_action" });
+      const duplicate = await request(base, "/bookings", player.authorization, "POST", paidItem, "duplicate-paid-lesson");
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toMatchObject({ error: { code: "BOOKING_CONFLICT" } });
       const lessonAvailability = () => request(base, `/coaches/${coach.id}/availability?startsAt=${paidStart}&endsAt=${paidEnd}`, stranger.authorization);
       expect(await (await lessonAvailability()).json()).toMatchObject({ items: [] });
       const decline = async (target: Booking, code: string) => {

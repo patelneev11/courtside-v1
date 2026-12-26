@@ -80,7 +80,8 @@ the service can finalize a pending cancellation after the slot starts.
 The service role manages provider and Stripe IDs, invite-code admissions, age eligibility and
 review moderation, but cannot read the player's virtual bag or edit settled amounts. Only the
 booking owner can pay for a non-split booking; split bookings allow one successful payment per
-payer. Account deletion must anonymize identities referenced by retained financial records
+payer, with non-failed and non-canceled payments capped at the booking total. Refunds require
+a successful payment. Account deletion must anonymize identities referenced by retained financial records
 rather than deleting them. Persist only a sanitized retry outcome in `idempotency_keys`; never include payment-action
 secrets. Scope cancellation keys to the booking and keep completed outcomes for at least 24
 hours. Store only verified Stripe event identifiers/metadata in `payment_events`. Confirmation
@@ -89,7 +90,10 @@ writes enqueue push and email rows separately; workers must deduplicate delivery
 Auth.js sets `age_screened_at` and `is_minor` together at signup. A null marker is unscreened;
 never backfill from a default `is_minor = false`. One-on-one lessons and non-draft coaching
 require screened adults, but a coach can cancel an existing class after losing eligibility.
-Classes may admit screened adults, screened juniors, or both.
+Classes may admit screened adults, screened juniors, or both, and enrollment requires the coach
+to remain eligible. Only the service can publish a class with a court, after verifying club and
+court authorization. Classes are limited to eight hours and cannot recur.
 Players can submit verified review drafts after completing a lesson or attending an enrolled class.
-The service checks attendance for invite-only classes, moderates comments and approves publication;
-players can edit drafts but cannot edit a published review until it is unpublished.
+The service checks attendance for invite-only classes, moderates comments and approves publication.
+Coaches cannot read unpublished reviews about them. Players can edit drafts but cannot edit a
+published review until it is unpublished.

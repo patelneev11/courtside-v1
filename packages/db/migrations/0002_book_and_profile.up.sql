@@ -155,7 +155,7 @@ CREATE TABLE app.coach_classes (
   class_code text NOT NULL UNIQUE DEFAULT gen_random_uuid()::text,
   starts_at timestamptz NOT NULL,
   ends_at timestamptz NOT NULL,
-  recurrence_rule text,
+  recurrence_rule text CHECK (recurrence_rule IS NULL),
   max_players integer NOT NULL CHECK (max_players > 0),
   age_eligibility text NOT NULL DEFAULT 'adult' CHECK (age_eligibility IN ('adult', 'junior', 'all_ages')),
   price_cents integer NOT NULL DEFAULT 0 CHECK (price_cents >= 0),
@@ -165,6 +165,7 @@ CREATE TABLE app.coach_classes (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (ends_at > starts_at),
+  CHECK (ends_at - starts_at <= interval '8 hours'),
   CHECK (court_id IS NULL OR club_id IS NOT NULL),
   FOREIGN KEY (club_id, court_id) REFERENCES app.courts(club_id, id),
   UNIQUE (id, coach_id)
@@ -322,7 +323,7 @@ CREATE TABLE app.player_bag_items (
 );
 
 CREATE TABLE app.reservation_guards (
-  resource_type text NOT NULL CHECK (resource_type IN ('court', 'coach', 'class', 'payment')),
+  resource_type text NOT NULL CHECK (resource_type IN ('court', 'coach', 'class', 'booking', 'payment')),
   resource_id uuid NOT NULL,
   PRIMARY KEY (resource_type, resource_id)
 );
@@ -549,15 +550,22 @@ CREATE FUNCTION app.enforce_refund_total() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
+DECLARE
+  refundable_amount integer;
 BEGIN
+  PERFORM app.lock_booking_resource('payment', NEW.payment_id);
+  SELECT amount_cents INTO refundable_amount FROM app.payments
+  WHERE id = NEW.payment_id AND status IN ('succeeded', 'refunded');
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Refunds require a successful payment' USING ERRCODE = 'check_violation';
+  END IF;
   IF NEW.status IN ('failed', 'canceled') THEN
     RETURN NEW;
   END IF;
-  PERFORM app.lock_booking_resource('payment', NEW.payment_id);
   IF NEW.amount_cents + (
     SELECT coalesce(sum(amount_cents), 0) FROM app.refunds
     WHERE payment_id = NEW.payment_id AND id <> NEW.id AND status NOT IN ('failed', 'canceled')
-  ) > (SELECT amount_cents FROM app.payments WHERE id = NEW.payment_id) THEN
+  ) > refundable_amount THEN
     RAISE EXCEPTION 'Refund total exceeds the payment amount' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
@@ -566,6 +574,40 @@ $$;
 
 CREATE TRIGGER refunds_enforce_total BEFORE INSERT OR UPDATE OF payment_id, amount_cents, status
   ON app.refunds FOR EACH ROW EXECUTE FUNCTION app.enforce_refund_total();
+
+CREATE FUNCTION app.enforce_split_payment_total() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  target_booking uuid;
+  booking_total integer;
+BEGIN
+  IF TG_TABLE_NAME = 'payments' THEN
+    target_booking := NEW.booking_id;
+    IF target_booking IS NULL OR NEW.status IN ('failed', 'canceled') THEN
+      RETURN NULL;
+    END IF;
+  ELSE
+    target_booking := NEW.id;
+  END IF;
+  PERFORM app.lock_booking_resource('booking', target_booking);
+  SELECT total_cents INTO booking_total FROM app.court_bookings
+  WHERE id = target_booking AND split_payment_enabled;
+  IF FOUND AND (
+    SELECT coalesce(sum(amount_cents), 0) FROM app.payments
+    WHERE booking_id = target_booking AND status NOT IN ('failed', 'canceled')
+  ) > booking_total THEN
+    RAISE EXCEPTION 'Split payments exceed the booking total' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER payments_enforce_split_total AFTER INSERT OR UPDATE OF booking_id, amount_cents, status
+  ON app.payments FOR EACH ROW EXECUTE FUNCTION app.enforce_split_payment_total();
+CREATE TRIGGER court_bookings_enforce_split_total AFTER UPDATE OF split_payment_enabled, total_cents
+  ON app.court_bookings FOR EACH ROW EXECUTE FUNCTION app.enforce_split_payment_total();
 
 CREATE FUNCTION app.enqueue_booking_confirmation() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
@@ -593,7 +635,7 @@ CREATE TRIGGER class_rosters_enqueue_confirmation AFTER INSERT OR UPDATE OF stat
   ON app.class_rosters FOR EACH ROW EXECUTE FUNCTION app.enqueue_booking_confirmation('enrolled');
 
 REVOKE ALL ON FUNCTION app.lock_booking_resource(text, uuid), app.enforce_booking_reservation(),
-  app.enforce_refund_total(), app.enqueue_booking_confirmation() FROM PUBLIC;
+  app.enforce_refund_total(), app.enforce_split_payment_total(), app.enqueue_booking_confirmation() FROM PUBLIC;
 
 GRANT SELECT (id, is_minor, age_screened_at), UPDATE (is_minor, age_screened_at)
   ON app.users TO courtside_service;
@@ -656,7 +698,7 @@ BEGIN
   END IF;
   PERFORM app.lock_booking_resource('class', NEW.class_id);
   SELECT * INTO target FROM app.coach_classes WHERE id = NEW.class_id;
-  IF NOT FOUND OR target.status <> 'published' OR (
+  IF NOT FOUND OR target.status <> 'published' OR NOT app.is_screened_adult(target.coach_id) OR (
     target.club_id IS NOT NULL AND NOT EXISTS (SELECT FROM app.clubs WHERE id = target.club_id AND is_active)
   ) OR (
     target.court_id IS NOT NULL AND NOT EXISTS (SELECT FROM app.courts WHERE id = target.court_id AND is_active)
@@ -979,6 +1021,7 @@ CREATE POLICY coach_classes_insert_own ON app.coach_classes FOR INSERT TO courts
     coach_id = app.current_user_id()
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
+    AND (status <> 'published' OR court_id IS NULL)
     AND (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
     AND (court_id IS NULL OR EXISTS (
@@ -991,6 +1034,7 @@ CREATE POLICY coach_classes_update_own ON app.coach_classes FOR UPDATE TO courts
     coach_id = app.current_user_id()
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
+    AND (status <> 'published' OR court_id IS NULL)
     AND (status = 'cancelled' OR (
       (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
       AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
@@ -1062,9 +1106,11 @@ CREATE POLICY payouts_read_own ON app.payouts FOR SELECT TO courtside_app
   USING (coach_id = app.current_user_id());
 
 CREATE POLICY coach_reviews_read_visible ON app.coach_reviews FOR SELECT TO courtside_app
-  USING (app.current_user_id() IN (player_id, coach_id) OR (
+  USING (app.current_user_id() = player_id OR (
     app.current_user_id() IS NOT NULL AND is_public
-    AND EXISTS (SELECT FROM app.coach_directory WHERE user_id = coach_id)
+    AND (app.current_user_id() = coach_id OR EXISTS (
+      SELECT FROM app.coach_directory WHERE user_id = coach_id
+    ))
   ));
 CREATE POLICY coach_reviews_insert_own ON app.coach_reviews FOR INSERT TO courtside_app
   WITH CHECK (

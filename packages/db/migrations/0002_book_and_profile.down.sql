@@ -32,6 +32,7 @@ DROP FUNCTION app.enforce_booking_age();
 DROP FUNCTION app.is_screened_adult(uuid);
 DROP FUNCTION app.enqueue_booking_confirmation();
 DROP FUNCTION app.enforce_refund_total();
+DROP FUNCTION app.enforce_split_payment_total();
 DROP FUNCTION app.enforce_booking_reservation();
 DROP FUNCTION app.lock_booking_resource(text, uuid);
 

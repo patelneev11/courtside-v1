@@ -232,12 +232,23 @@ CREATE POLICY coach_profiles_update_own ON app.coach_profiles FOR UPDATE TO cour
   );
 CREATE POLICY coach_profiles_read_directory ON app.coach_profiles FOR SELECT TO CURRENT_USER
   USING (is_public);
+CREATE POLICY users_read_directory_adults ON app.users FOR SELECT TO CURRENT_USER
+  USING (NOT is_minor);
+CREATE POLICY user_roles_read_directory_coaches ON app.user_roles FOR SELECT TO CURRENT_USER
+  USING (role = 'coach');
 
 CREATE VIEW app.coach_directory WITH (security_barrier = true) AS
-  SELECT user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
-    home_city, home_state, created_at, updated_at
-  FROM app.coach_profiles
-  WHERE is_public AND app.current_user_id() IS NOT NULL;
+  SELECT cp.user_id, cp.display_name, cp.bio, cp.certifications, cp.playing_background,
+    cp.hourly_rate_cents, cp.home_city, cp.home_state, cp.created_at, cp.updated_at
+  FROM app.coach_profiles cp
+  WHERE cp.is_public
+    AND app.current_user_id() IS NOT NULL
+    AND EXISTS (
+      SELECT FROM app.user_roles r WHERE r.user_id = cp.user_id AND r.role = 'coach'
+    )
+    AND EXISTS (
+      SELECT FROM app.users u WHERE u.id = cp.user_id AND NOT u.is_minor
+    );
 
 REVOKE ALL ON app.coach_directory FROM PUBLIC;
 GRANT SELECT ON app.coach_directory TO courtside_app;

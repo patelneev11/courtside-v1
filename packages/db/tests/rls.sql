@@ -218,6 +218,7 @@ DECLARE
   own constant uuid := '00000000-0000-4000-8000-000000000001';
 BEGIN
   PERFORM pg_temp.expect_rows('INSERT INTO app.coach_profiles (user_id) VALUES (app.current_user_id())', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET is_public = true WHERE user_id = app.current_user_id()', 1);
   PERFORM set_config('app.current_user_id', own::text, true);
   PERFORM pg_temp.expect_rows(format('INSERT INTO app.player_profiles (user_id) VALUES (%L)', own), 1);
 END;
@@ -245,6 +246,8 @@ DO $$
 DECLARE
   statement text;
 BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_directory
+    WHERE user_id = ''00000000-0000-4000-8000-000000000004''', 1);
   FOREACH statement IN ARRAY ARRAY[
     'UPDATE app.player_profiles SET self_reported_utr = 0.99',
     'UPDATE app.player_profiles SET self_reported_utr = 16.51',
@@ -290,14 +293,18 @@ $$;
 SET LOCAL ROLE courtside_app;
 DO $$
 BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_directory
+    WHERE user_id = ''00000000-0000-4000-8000-000000000004''', 0);
   PERFORM pg_temp.expect_denied('UPDATE app.player_profiles SET display_name = ''Blocked''
     WHERE user_id = app.current_user_id()');
   PERFORM set_config('app.current_user_id', '00000000-0000-4000-8000-000000000004', true);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_profiles WHERE user_id = app.current_user_id() AND is_public', 1);
   PERFORM pg_temp.expect_denied('UPDATE app.coach_profiles SET display_name = ''Blocked''
     WHERE user_id = app.current_user_id()');
 END;
 $$;
 \echo 'PASS: each profile update requires its matching role'
+\echo 'PASS: revoking a coach role removes the published profile from the directory'
 
 SET LOCAL ROLE courtside_auth;
 SET LOCAL app.current_user_id = '';
@@ -336,9 +343,20 @@ BEGIN
   PERFORM pg_temp.expect_denied('SELECT 1 FROM app.coach_profiles');
   PERFORM pg_temp.expect_rows('DELETE FROM app.users WHERE email = ''new-player@example.test''', 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.sessions WHERE session_token = ''new-session''', 0);
+  PERFORM pg_temp.expect_rows('UPDATE app.users SET is_minor = true WHERE email = ''jordan@example.test''', 1);
 END;
 $$;
 \echo 'PASS: Auth.js role can provision users, manage OAuth tokens, resolve and renew sessions, and consume verification tokens'
 \echo 'PASS: user email uniqueness ignores case'
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_directory
+    WHERE user_id = ''00000000-0000-4000-8000-000000000003''', 0);
+END;
+$$;
+\echo 'PASS: flagging a published coach as a minor removes the profile from the directory'
 
 ROLLBACK;

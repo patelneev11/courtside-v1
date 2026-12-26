@@ -48,7 +48,8 @@ session state; do not expose these connections directly to clients.
 
 Under `courtside_app`, player and coach profile tables are owner-only. Coaches can read
 their own ZIP and tier, but not their Stripe Connect ID. Signed-in users can browse
-published profiles through `app.coach_directory`, which excludes all three fields.
+published profiles through `app.coach_directory`, which excludes all three fields and
+only lists adults who currently hold the coach role.
 Minors can save draft coach profiles but cannot publish them. The request role can read
 non-secret metadata and unlink its own OAuth accounts or revoke its own sessions. Use
 explicit column lists for coach, user, OAuth account and session reads. Only the Auth.js

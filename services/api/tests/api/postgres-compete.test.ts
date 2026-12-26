@@ -200,8 +200,9 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     const target = { kind: "profile", id: coach };
     await request("/safety/blocks", a, 404, "POST", target);
     await setup.query("UPDATE app.coach_profiles SET is_public=true WHERE user_id=$1", [coach]);
-    const block = await request("/safety/blocks", a, 200, "POST", target);
     await request("/safety/reports", a, 201, "POST", { target, reason: "other" });
+    const block = await request("/safety/blocks", a, 200, "POST", target);
+    await request("/safety/reports", a, 404, "POST", { target, reason: "other" });
     await request(`/safety/blocks/${block.id}`, a, 204, "DELETE");
     await setup.query("INSERT INTO app.blocks (blocker_id,blocked_id) VALUES ($1,$2)", [coach, a]);
     await request("/safety/reports", a, 404, "POST", { target, reason: "other" });
@@ -248,7 +249,8 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(await request("/safety/blocks", a, 200)).toMatchObject({ items: [receipt] });
     expect(await request(`/matches/${match}`, b, 404)).toMatchObject({ error: { code: "MATCH_NOT_FOUND" } });
     await request("/safety/reports", a, 201, "POST", { target: { kind: "feed_comment", id: feedComment }, reason: "other" });
-    await request("/safety/reports", a, 201, "POST", { target: { kind: "profile", id: b }, reason: "other" });
+    await request("/safety/reports", a, 404, "POST", { target: { kind: "profile", id: b }, reason: "other" });
+    await request("/safety/reports", a, 201, "POST", { target: { kind: "match", id: match }, reason: "other" });
     await request("/safety/reports", b, 404, "POST", { target: { kind: "profile", id: a }, reason: "other" });
     await request("/safety/reports", b, 201, "POST", { target: { kind: "match", id: match }, reason: "other" });
     await request("/safety/reports", c, 404, "POST", { target: { kind: "match", id: match }, reason: "other" });

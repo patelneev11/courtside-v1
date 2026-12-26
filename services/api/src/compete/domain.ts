@@ -42,7 +42,7 @@ export type TargetResolution = { userId: string; type: "profile" | "feed_post" |
 export interface CompeteTransaction {
   player(id: string): Promise<Player | undefined>;
   blocked(a: string, b: string): Promise<boolean>;
-  canAccessProfile(actor: string, target: string, reporting: boolean): Promise<boolean>;
+  canAccessProfile(actor: string, target: string): Promise<boolean>;
   leagues(): Promise<League[]>;
   divisions(leagueId: string): Promise<Division[]>;
   enrollments(leagueId: string, playerId: string): Promise<Enrollment[]>;
@@ -192,7 +192,7 @@ async function cancelDisputedRuns(tx: CompeteTransaction, match: Match) {
 async function targetResolution(tx: CompeteTransaction, actor: string, target: SafetyTarget, reporting: boolean): Promise<TargetResolution> {
   const { kind, id } = target;
   if (kind === "profile") {
-    if (id === actor || !await tx.canAccessProfile(actor, id, reporting)) fail("SAFETY_TARGET_NOT_FOUND");
+    if (id === actor || !await tx.canAccessProfile(actor, id)) fail("SAFETY_TARGET_NOT_FOUND");
     return { type: "profile", id, userId: id };
   }
   if (kind === "feed_post" || kind === "feed_comment") {

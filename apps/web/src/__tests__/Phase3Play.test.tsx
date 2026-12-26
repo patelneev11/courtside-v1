@@ -343,6 +343,14 @@ it.each([
   expect(screen.queryByText("Score confirmed by both players.")).toBeNull();
 });
 
+it("shows the participant identified by the server as the forfeit winner", async () => {
+  await openMatch(waiting, { "/matches/match": () => ({ ...confirmed, status: "forfeited",
+    result: { ...confirmed.result, resolution: "forfeit", winnerUserId: fixture.playerB.userId, sets: [] },
+  }) });
+  await screen.findByText("Winner: Sam");
+  expect(screen.queryByText("Winner: Ace")).toBeNull();
+});
+
 it("refreshes a changed match instead of leaving a stale score confirmation available", async () => {
   const detail = vi.fn().mockReturnValueOnce(waiting).mockReturnValue({ ...waiting, status: "disputed" });
   await openMatch(waiting, { "/matches/match": detail,

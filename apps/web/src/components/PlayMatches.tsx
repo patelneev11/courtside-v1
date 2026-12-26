@@ -55,6 +55,8 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
   const canRespond = match.status === "awaiting_confirmation" && !!otherReport && !ownReport;
   const endedAt = match.scheduledEndsAt ? Date.parse(match.scheduledEndsAt) : undefined;
   const canReport = match.status === "scheduled" && !ownReport && endedAt !== undefined && endedAt <= now;
+  const forfeitWinner = match.result?.resolution === "forfeit" ?
+    [match.playerA, match.playerB].find(({ userId }) => userId === match.result?.winnerUserId) : undefined;
   const disabled = write.busy || needsRefresh;
   useEffect(() => {
     if (match.status !== "scheduled" || endedAt === undefined || endedAt <= now) return;
@@ -158,6 +160,7 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
         {match.result?.resolution === "authorized_review" && <Text>Verified after review</Text>}
         {match.result?.resolution === "dual_confirmation" && <Text>Score confirmed by both players.</Text>}
         {match.result?.resolution === "forfeit" && <Text>Resolved by forfeit.</Text>}
+        {forfeitWinner && <div><Text>Winner: {forfeitWinner.displayName}</Text></div>}
       </div>
       {otherReport && canRespond && <Text>Submitted score: {scoreText(otherReport.sets)}</Text>}
       {ownReport && match.status === "awaiting_confirmation" && <Text>Your submitted score: {scoreText(ownReport.sets)}</Text>}

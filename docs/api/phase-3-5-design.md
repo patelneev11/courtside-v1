@@ -51,7 +51,9 @@ line-calling features do not change the architecture's v1 boundaries.
   standings, leaderboards and matches before counting, ranking or pagination.
   Recheck blocks before interaction and match assignment, including Gauntlet.
   Unresolved blocked matches go to authorized review rather than auto-forfeit.
-  Moderation reports are confidential and do not alter Elo. Honor Score is
+  Moderation reports are confidential and do not alter Elo. Reporting otherwise
+  visible posts and comments by a blocked author never restores read access.
+  Honor Score is
   deferred; contributor identity must remain private if it is introduced.
 
 ## AI Coach and Coach Classes

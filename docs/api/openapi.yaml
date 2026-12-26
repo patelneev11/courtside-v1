@@ -2058,7 +2058,7 @@ paths:
       tags: [Safety]
       summary: Report a user or interaction
       description: >-
-        Accepts a visible profile or feed post, a participant match, or the caller’s owned Gauntlet run with an assigned opponent. Route reports to authorized moderation without disclosing the reporter to the subject. Existing participants can report a match or its Gauntlet assignment after a block; this does not grant access to the other participant’s data.
+        Accepts a visible profile, feed post or feed comment, a participant match, or the caller’s owned Gauntlet run with an assigned opponent. Route reports to authorized moderation without disclosing the reporter to the subject. Existing participants can report a match or its Gauntlet assignment after a block. A caller can still report a feed post or comment by an author they blocked if it would otherwise be visible; enforce all other post and thread privacy checks. The exception applies only to creating a report and does not return the content or author data.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -3525,9 +3525,19 @@ components:
       additionalProperties: false
       required: [target, reason]
       properties:
-        target: { $ref: '#/components/schemas/SafetyTarget' }
+        target:
+          oneOf:
+            - $ref: '#/components/schemas/SafetyTarget'
+            - $ref: '#/components/schemas/SafetyFeedCommentTarget'
         reason: { type: string, enum: [harassment, unsafe_conduct, inappropriate_content, other] }
         details: { type: string, minLength: 1, maxLength: 2000 }
+    SafetyFeedCommentTarget:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { type: string, const: feed_comment }
+        id: { type: string, format: uuid }
     SafetyReportReceipt:
       type: object
       required: [id]

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, type Booking, type BookingInput } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { bookingRefusal, finishAttempt, isAmbiguous, isOngoing, isWriteLocked, reconcileAttempt, setWriteLock, startAttempt, useAttempts } from "@/lib/bookingAttempts";
+import { bookingRefusal, finishAttempt, isAmbiguous, isOngoing, isWriteLocked, reconcileAttempts, setWriteLock, startAttempt, useAttempts } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Locked, money, Panel, planName, readTier, StepTitle, time, useResource } from "./Phase2";
 import { StripeCheckout } from "./StripeCheckout";
@@ -51,8 +51,8 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
     (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.subtotalCents));
 
   useEffect(() => {
+    reconcileAttempts(accountId, [booking]);
     if (isOngoing(booking)) return;
-    reconcileAttempt(accountId, booking);
     if (isWriteLocked(paymentKey)) {
       try { setWriteLock(paymentKey, false); } catch {}
     }

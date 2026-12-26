@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
-import type { Booking } from "./api";
+import type { Booking, BookingInput } from "./api";
 import { AuthError } from "./auth";
 
-type Attempt = { target: string; key: string; bookingId?: string };
+type Attempt = { target: string; key: string; bookingId?: string; startedAt?: number };
 const eventName = "courtside:booking-attempt";
 const storageKey = (accountId: string) => `courtside:attempts:${accountId}`;
 
@@ -37,7 +37,7 @@ export function startAttempt(accountId: string, target: string) {
   const key = storageKey(accountId);
   const current = attempts(key);
   if (current.some((item) => !item.bookingId || item.target === target)) return null;
-  const attempt = { target, key: crypto.randomUUID() };
+  const attempt = { target, key: crypto.randomUUID(), startedAt: Date.now() };
   save(key, [...current, attempt]);
   return attempt.key;
 }
@@ -53,12 +53,36 @@ export function isOngoing(booking: Booking) {
   return booking.status === "pending" || booking.status === "cancellation_pending";
 }
 
-export function reconcileAttempt(accountId: string, booking: Booking) {
+function sameTarget(target: string, booking: Booking) {
+  if (target.startsWith("invitation:")) return false;
+  const input = JSON.parse(target) as BookingInput;
+  const item = booking.item;
+  if (item.kind === "court") return input.kind === item.kind && input.clubId === item.clubId && input.slotRef === item.slotRef;
+  if (item.kind === "class") return input.kind === item.kind && input.classId === item.classId;
+  return input.kind === item.kind && input.coachUserId === item.coachUserId &&
+    Date.parse(input.startsAt) === Date.parse(item.startsAt) && Date.parse(input.endsAt) === Date.parse(item.endsAt);
+}
+
+const createdAfterAttempt = (attempt: Attempt, booking: Booking) =>
+  attempt.startedAt === undefined || Date.parse(booking.createdAt) >= attempt.startedAt;
+
+export function canConfirmInvitation(attempt: Attempt, booking: Booking) {
+  return !attempt.bookingId && attempt.target.startsWith("invitation:") && booking.item.kind === "class" &&
+    !isOngoing(booking) && createdAfterAttempt(attempt, booking);
+}
+
+export function reconcileAttempts(accountId: string, bookings: Booking[], confirmedInvitationId?: string) {
   try {
     const key = storageKey(accountId);
     const current = attempts(key);
-    const next = current.filter((item) => item.bookingId !== booking.id || isOngoing(booking));
-    if (next.length !== current.length) save(key, next);
+    const next = current.flatMap((attempt) => {
+      const match = bookings.find((booking) => attempt.bookingId ? booking.id === attempt.bookingId :
+        (createdAfterAttempt(attempt, booking) && sameTarget(attempt.target, booking)) ||
+        (booking.id === confirmedInvitationId && canConfirmInvitation(attempt, booking)));
+      if (!match) return [attempt];
+      return isOngoing(match) ? [{ ...attempt, bookingId: match.id }] : [];
+    });
+    if (JSON.stringify(next) !== JSON.stringify(current)) save(key, next);
   } catch {}
 }
 

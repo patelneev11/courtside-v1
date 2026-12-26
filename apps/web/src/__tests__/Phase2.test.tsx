@@ -345,6 +345,53 @@ it("keeps a class-code attempt locked on a 5xx response, including after remount
   expect(join).toHaveBeenCalledTimes(1);
 });
 
+it.each(["list", "detail"])("reconciles a lost reservation response from My bookings %s", async (source) => {
+  const create = vi.fn(() => { throw new TypeError("Response lost"); });
+  const matching: Booking = { ...booking, item: { slotRef: slot.slotRef, clubId: club.id, kind: "court" } };
+  backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": create,
+    "/bookings": () => page(matching), "/bookings/booking": () => matching });
+  const view = render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  await screen.findByText(/Don’t book again/);
+  view.unmount();
+  const history = render(<Bookings initialId={source === "detail" ? matching.id : undefined} />);
+  await waitFor(() => expect(sessionStorage.getItem("courtside:attempts:")).toBe("[]"));
+  history.unmount();
+  render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue to payment" }).disabled).toBe(false);
+});
+
+it("ignores older and unrelated bookings, then associates a matching pending booking until it settles", async () => {
+  const target = JSON.stringify(booking.item);
+  const startedAt = Date.parse(booking.createdAt);
+  const key = "courtside:attempts:";
+  sessionStorage.setItem(key, JSON.stringify([{ target, key: "attempt", startedAt }]));
+  const old = { ...booking, id: "old", createdAt: new Date(startedAt - 1000).toISOString() };
+  const unrelated = { ...booking, id: "unrelated", item: { ...booking.item, slotRef: "another-slot" } };
+  const pending = { ...booking, status: "pending" };
+  const read = vi.fn().mockReturnValueOnce(pending).mockReturnValueOnce(booking);
+  backend({ "/bookings": () => page(old, unrelated, pending), "/bookings/booking": read, "/clubs": () => page(club) });
+  render(<Bookings />);
+  await waitFor(() => expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual([{ target, key: "attempt", startedAt, bookingId: booking.id }]));
+  const pendingCard = screen.getByText(/· Pending/).closest(".cs-stack")!;
+  await userEvent.click(within(pendingCard as HTMLElement).getByRole("button", { name: "View booking" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Check status" }));
+  await waitFor(() => expect(sessionStorage.getItem(key)).toBe("[]"));
+});
+
+it("requires explicit confirmation to reconcile a settled class with a lost invitation response", async () => {
+  const key = "courtside:attempts:";
+  sessionStorage.setItem(key, JSON.stringify([{ target: "invitation:opaque", key: "attempt" }]));
+  backend({ "/bookings/booking": () => ({ ...booking, item: { kind: "class", classId: "class" } }) });
+  render(<Bookings initialId={booking.id} />);
+  const confirm = await screen.findByRole("button", { name: "This is the class I tried to join" });
+  expect(JSON.parse(sessionStorage.getItem(key)!)).toHaveLength(1);
+  await userEvent.click(confirm);
+  expect(sessionStorage.getItem(key)).toBe("[]");
+});
+
 it.each([
   ["AGE_INELIGIBLE", 403, "This account doesn’t meet the age requirements for this booking."],
   ["ROLE_INELIGIBLE", 403, "This account’s role can’t make this booking."],

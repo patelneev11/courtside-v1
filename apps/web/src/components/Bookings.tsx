@@ -2,16 +2,19 @@
 
 import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Booking } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { bookingRefusal, isAmbiguous, isWriteLocked, setWriteLock, useWriteLock } from "@/lib/bookingAttempts";
+import { bookingRefusal, canConfirmInvitation, isAmbiguous, isWriteLocked, reconcileAttempts, setWriteLock, useAttempts, useWriteLock } from "@/lib/bookingAttempts";
+import { useAccount } from "./AppShell";
 import { BookingStatus, bookingNames, bookingStatuses } from "./BookingJourney";
 import { collect, Confirm, day, Feedback, Panel, ResourceNotice, time, useResource } from "./Phase2";
 
 const active = (booking: Booking) => new Date(booking.endsAt).getTime() > Date.now() && !["cancelled", "failed"].includes(booking.status);
 
 function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
+  const accountId = useAccount()?.id ?? "";
+  const attempts = useAttempts(accountId);
   const detail = useResource(() => api.booking(id), id);
   const [updated, setUpdated] = useState<Booking>();
   const [open, setOpen] = useState(false);
@@ -75,6 +78,10 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
     {booking && <>
       <Text variant="heading">{bookingNames[booking.item.kind]}</Text>
       <BookingStatus booking={booking} onChange={setUpdated} />
+      {attempts?.some((attempt) => canConfirmInvitation(attempt, booking)) && <Panel>
+        <Text>If this is the class you tried to join by code, confirm it here to clear that attempt.</Text>
+        <div className="cs-cta"><Button variant="secondary" onPress={() => reconcileAttempts(accountId, [booking], booking.id)}>This is the class I tried to join</Button></div>
+      </Panel>}
       {capability.data && active(booking) && ["confirmed", "pending"].includes(booking.status) && (!locked || open) && <div className="cs-cta"><Button variant="secondary" disabled={locked} onPress={() => { setError(""); setOpen(true); }}>Cancel booking</Button></div>}
       {!open && locked && ["confirmed", "pending", "cancellation_pending"].includes(booking.status) && <>
         <Feedback status="Cancellation is being confirmed." error={error} />
@@ -94,9 +101,13 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
 }
 
 export function Bookings({ initialId }: { initialId?: string }) {
+  const accountId = useAccount()?.id ?? "";
   const [past, setPast] = useState(false);
   const [selected, setSelected] = useState(initialId);
   const result = useResource(() => collect((cursor) => api.bookings({ cursor })), selected ? null : "bookings");
+  useEffect(() => {
+    if (result.data) reconcileAttempts(accountId, result.data);
+  }, [accountId, result.data]);
   const bookings = result.data?.filter((item) => active(item) !== past).sort((a, b) => (
     (past ? -1 : 1) * a.startsAt.localeCompare(b.startsAt)
   ));

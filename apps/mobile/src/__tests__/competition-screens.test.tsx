@@ -353,6 +353,7 @@ it("hides a blocked participant immediately while retaining the authorized repor
   await waitPress("Confirm block");
   expect(await screen.findByText("Player blocked.")).toBeTruthy();
   expect(screen.queryByText("Player two")).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(button("Report")));
   press("Report");
   await waitPress("Send report");
   expect(await screen.findByText("Choose a reason.")).toBeTruthy();

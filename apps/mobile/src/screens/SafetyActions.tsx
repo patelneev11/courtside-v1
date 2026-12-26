@@ -1,10 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 import { Button, Modal, Text, useTheme } from "@courtside/ui/native";
 import { fonts, minTouchTarget, radii, spacing, typeScale } from "@courtside/ui/tokens";
 import { blockPlayer, reportPlayer, type ReportReason, type SafetyTarget } from "../api/safety";
 import { code, usePlayWrite } from "./play-data";
-import { PlayChoice, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
+import { focusPlayTarget, PlayChoice, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
 
 const reasons: Record<ReportReason, string> = {
   harassment: "Harassment", unsafe_conduct: "Unsafe conduct", inappropriate_content: "Inappropriate content", other: "Other",
@@ -30,6 +30,11 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
   const write = usePlayWrite();
   const reportTarget = target ?? blockedTarget;
   const dialogTitle = dialog === "block" ? "Block player" : "Report";
+  useEffect(() => {
+    if (Platform.OS !== "web" || dialog || !returnFocus.current) return;
+    const frame = requestAnimationFrame(() => focusPlayTarget(returnFocus.current));
+    return () => cancelAnimationFrame(frame);
+  }, [dialog]);
   const openerStyle = {
     minHeight: minTouchTarget, minWidth: minTouchTarget, padding: spacing.sm, justifyContent: "center",
     alignItems: "center", borderWidth: 1, borderRadius: radii.control, borderColor: theme.border,
@@ -80,7 +85,7 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
       style={openerStyle} accessibilityRole="button"><Text variant="label">Report</Text></Pressable>}
     <PlayStatus>{notice}</PlayStatus>
     {error && <PlayError focus>{error}</PlayError>}
-    <Modal open={!!dialog} title={dialogTitle} returnFocusRef={returnFocus}
+    {(Platform.OS !== "web" || dialog) && <Modal open={!!dialog} title={dialogTitle} returnFocusRef={returnFocus}
       onClose={() => { if (!write.busy) setDialog(undefined); }}>
       <View ref={(node) => {
         if (Platform.OS === "web" && dialog && node) {
@@ -115,6 +120,6 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
         </PlayColumn>
       </ScrollView>
       </View>
-    </Modal>
+    </Modal>}
   </PlayColumn>;
 }

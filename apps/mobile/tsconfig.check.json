@@ -1,4 +1,10 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "skipLibCheck": true }
+  "compilerOptions": {
+    "skipLibCheck": true,
+    "paths": {
+      "@courtside/ui/tokens": ["../../packages/ui/src/tokens/index.ts"],
+      "@courtside/ui/native": ["../../packages/ui/src/native/index.tsx"]
+    }
+  }
 }

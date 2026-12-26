@@ -14,8 +14,10 @@ export interface JobStore {
   /**
    * Atomically records the idempotency key, quota and spend reservation, job and outbox entry.
    * A repeated (userId, idempotencyKey) returns the existing job without charging again.
+   * `userId` comes from the authenticated session, never the request. Consent, age, upload ownership
+   * and clip metadata are read from server records, and consent is checked on replays too.
    */
-  admit(input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome>;
+  admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome>;
   pendingOutbox(): Promise<string[]>;
   markPublished(jobId: string): Promise<void>;
   /** Leases a non-terminal job whose lease is free or expired and whose retry backoff has passed. */

@@ -1,5 +1,6 @@
 import { MAX_ATTEMPTS } from './limits.js';
-import { clipAnalysisRequestSchema, type ClipAnalysisRequest } from './schema.js';
+import { subjectRecordSchema, uploadRecordSchema } from './records.js';
+import { clipAnalysisRequestSchema, type Clip, type ClipAnalysisRequest } from './schema.js';
 
 export interface AdmissionTerms {
   limits: {
@@ -24,6 +25,11 @@ export interface Usage {
 
 export type RejectionReason =
   | 'invalid_request'
+  | 'age_unverified'
+  | 'parental_consent_required'
+  | 'consent_required'
+  | 'upload_not_found'
+  | 'invalid_upload'
   | 'upload_incomplete'
   | 'clip_too_large'
   | 'clip_too_long'
@@ -40,18 +46,47 @@ export function reservationMicroUsd(terms: AdmissionTerms): number {
 export function validateRequest(
   input: unknown,
   { limits }: AdmissionTerms,
-  now: number,
 ): { ok: true; request: ClipAnalysisRequest } | { ok: false; reason: RejectionReason } {
   const parsed = clipAnalysisRequestSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: 'invalid_request' };
-  const { clip } = parsed.data;
-  if (clip.uploadCompletedAt > now) return { ok: false, reason: 'upload_incomplete' };
-  if (clip.sizeBytes > limits.maxClipBytes) return { ok: false, reason: 'clip_too_large' };
-  if (clip.durationMs > limits.maxClipDurationMs) return { ok: false, reason: 'clip_too_long' };
   // A token is at least one UTF-8 byte, so the byte length bounds the tokens the text can add.
   const textBytes = parsed.data.statedInjuries.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
   if (textBytes > limits.maxInputTokens) return { ok: false, reason: 'input_too_long' };
   return { ok: true, request: parsed.data };
+}
+
+/** Health data and video may be processed only with recorded consent. */
+export function checkConsent(
+  record: unknown,
+): { ok: true; consentVersion: string } | { ok: false; reason: RejectionReason } {
+  const parsed = subjectRecordSchema.safeParse(record);
+  if (!parsed.success) {
+    const ageKnown = subjectRecordSchema.shape.ageYears.safeParse((record as { ageYears?: unknown })?.ageYears).success;
+    return { ok: false, reason: ageKnown ? 'consent_required' : 'age_unverified' };
+  }
+  const { ageYears, consent, verifiedParentalConsent } = parsed.data;
+  if (ageYears < 13 && !verifiedParentalConsent) return { ok: false, reason: 'parental_consent_required' };
+  if (!consent.healthData || !consent.video) return { ok: false, reason: 'consent_required' };
+  return { ok: true, consentVersion: consent.version };
+}
+
+/** A missing upload and another user's upload are indistinguishable to the caller. */
+export function checkUpload(
+  record: unknown,
+  userId: string,
+  uploadId: string,
+  { limits }: AdmissionTerms,
+  now: number,
+): { ok: true; clip: Clip } | { ok: false; reason: RejectionReason } {
+  const owner = record as { ownerUserId?: unknown; uploadId?: unknown } | undefined;
+  if (owner?.ownerUserId !== userId || owner.uploadId !== uploadId) return { ok: false, reason: 'upload_not_found' };
+  const parsed = uploadRecordSchema.safeParse(record);
+  if (!parsed.success) return { ok: false, reason: 'invalid_upload' };
+  const { ownerUserId: _, ...clip } = parsed.data;
+  if (clip.uploadCompletedAt > now) return { ok: false, reason: 'upload_incomplete' };
+  if (clip.sizeBytes > limits.maxClipBytes) return { ok: false, reason: 'clip_too_large' };
+  if (clip.durationMs > limits.maxClipDurationMs) return { ok: false, reason: 'clip_too_long' };
+  return { ok: true, clip };
 }
 
 /** Must be evaluated in the same transaction that records the reservation, job and outbox entry. */

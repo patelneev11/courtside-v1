@@ -6,6 +6,12 @@ import type { EvalConfig } from './harness.js';
 export const config: EvalConfig = {
   baselineAccuracy: 1,
   maxCostPerAnalysisMicroUsd: 200_000,
+  subject: {
+    ageYears: 30,
+    consent: { version: 'sandbox', healthData: true, video: true },
+    verifiedParentalConsent: false,
+  },
+  uploadOwnerUserId: 'eval-user',
   terms: {
     limits: {
       maxClipBytes: 50_000_000,

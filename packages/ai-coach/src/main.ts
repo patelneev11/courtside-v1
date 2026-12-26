@@ -5,17 +5,27 @@ import { InMemoryQueue } from './sandbox/queue.js';
 import { InMemoryJobStore } from './sandbox/store.js';
 import { runWorker } from './worker.js';
 
-const store = new InMemoryJobStore();
+// Made-up server records; a real store reads these from the database.
+const store = new InMemoryJobStore({
+  subject: async () => ({
+    ageYears: 30,
+    consent: { version: 'sandbox', healthData: true, video: true },
+    verifiedParentalConsent: false,
+  }),
+  upload: async () => ({
+    uploadId: 'sample',
+    ownerUserId: 'sandbox-user',
+    sizeBytes: 1_000,
+    durationMs: 2_000,
+    uploadCompletedAt: 0,
+  }),
+});
 const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
 const stop = new AbortController();
 
 await store.admit(
-  {
-    userId: 'sandbox-user',
-    idempotencyKey: 'sandbox-run',
-    clip: { uploadId: 'sample', sizeBytes: 1_000, durationMs: 2_000, uploadCompletedAt: Date.now() },
-    statedInjuries: [],
-  },
+  'sandbox-user',
+  { idempotencyKey: 'sandbox-run', uploadId: 'sample', statedInjuries: [] },
   {
     limits: {
       maxClipBytes: 1_000,

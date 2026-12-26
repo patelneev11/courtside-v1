@@ -11,9 +11,8 @@ export const clipSchema = z.strictObject({
 });
 
 export const clipAnalysisRequestSchema = z.strictObject({
-  userId: id,
   idempotencyKey: id,
-  clip: clipSchema,
+  uploadId: id,
   /** Untrusted user text. */
   statedInjuries: z.array(z.string().min(1).max(500)).max(10),
 });
@@ -69,6 +68,8 @@ export interface ClipAnalysisJob {
   id: string;
   userId: string;
   idempotencyKey: string;
+  /** The consent the user had given at admission. */
+  consentVersion: string;
   clip: Clip;
   statedInjuries: string[];
   status: JobStatus;

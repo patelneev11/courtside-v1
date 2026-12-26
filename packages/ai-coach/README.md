@@ -13,6 +13,8 @@ npm run worker:sandbox   # one mock job end to end
 
 `JobStore.admit` (atomic: idempotency key, quota and spend reservation, job, outbox) → `publishOutbox` → `JobQueue` (message is `{ jobId }` only) → `runWorker` → `ClipProvider` → one terminal result → client polls `getForUser`.
 
+- The request carries only an idempotency key, upload ID and stated injuries. The user ID comes from the authenticated session; owner and clip metadata come from the server upload record (`src/records.ts`).
+- Admission requires recorded health data and video consent and a known age, plus verifiable parental consent under 13 (COPPA). The job records the consent version.
 - Fixed by the ADR (`src/limits.ts`): 120 s from admission including queue time, 90 s per attempt, one retry.
 - Everything else (clip size and duration, tokens, worst-case cost, tier and global caps, retry backoff) is a required input with no default. Cap values need founder approval.
 - Money is integer micro-USD. Failed or timed-out calls, and calls with invalid usage, are charged at worst case.
@@ -22,4 +24,4 @@ npm run worker:sandbox   # one mock job end to end
 
 ## Not built yet
 
-SQS and Postgres adapters (with dead-letter redrive configuration), the LangChain/Anthropic and pose-estimation providers, API routes, text/chat jobs, and SMS/MMS (deferred to v2).
+SQS and Postgres adapters (with dead-letter redrive configuration), upload processing that measures clips, age and consent collection, re-checking consent withdrawn after admission, the LangChain/Anthropic and pose-estimation providers, API routes, text/chat jobs, and SMS/MMS (deferred to v2).

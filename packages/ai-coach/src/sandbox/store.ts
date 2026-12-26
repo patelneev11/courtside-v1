@@ -1,6 +1,15 @@
-import { checkCapacity, reservationMicroUsd, validateRequest, type AdmissionTerms, type Usage } from '../admission.js';
+import {
+  checkCapacity,
+  checkConsent,
+  checkUpload,
+  reservationMicroUsd,
+  validateRequest,
+  type AdmissionTerms,
+  type Usage,
+} from '../admission.js';
 import { CLIP_DEADLINE_MS, MAX_ATTEMPTS } from '../limits.js';
 import type { AdmissionOutcome, JobOutcome, JobStore } from '../ports.js';
+import type { AdmissionRecords } from '../records.js';
 import type { ClipAnalysisJob } from '../schema.js';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'expired']);
@@ -16,21 +25,34 @@ export class InMemoryJobStore implements JobStore {
   private readonly calls = new Map<string, { recordedAt: number; costMicroUsd: number }>();
   private sequence = 0;
 
-  async admit(input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
-    const validated = validateRequest(input, terms, now);
+  constructor(private readonly records: AdmissionRecords) {}
+
+  async admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
+    const validated = validateRequest(input, terms);
     if (!validated.ok) return validated;
-    const { request } = validated;
+    const { uploadId, ...request } = validated.request;
+    // Read before the check-and-insert below, which must not yield.
+    const [subject, upload] = await Promise.all([this.records.subject(userId), this.records.upload(uploadId)]);
+
+    const consent = checkConsent(subject);
+    if (!consent.ok) return consent;
 
     const existing = [...this.jobs.values()].find(
-      (job) => job.userId === request.userId && job.idempotencyKey === request.idempotencyKey,
+      (job) => job.userId === userId && job.idempotencyKey === request.idempotencyKey,
     );
     if (existing) return { ok: true, job: structuredClone(existing), duplicate: true };
 
-    const reason = checkCapacity(this.usage(request.userId, now), terms);
+    const checked = checkUpload(upload, userId, uploadId, terms, now);
+    if (!checked.ok) return checked;
+
+    const reason = checkCapacity(this.usage(userId, now), terms);
     if (reason) return { ok: false, reason };
 
     const job: ClipAnalysisJob = {
       ...request,
+      userId,
+      clip: checked.clip,
+      consentVersion: consent.consentVersion,
       id: `job-${++this.sequence}`,
       status: 'queued',
       admittedAt: now,

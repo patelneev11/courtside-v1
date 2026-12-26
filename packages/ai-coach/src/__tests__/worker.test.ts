@@ -15,7 +15,7 @@ afterEach(() => {
 
 async function admitted(clipProvider?: ClipProvider, admissionTerms = terms()) {
   const context = setup(clipProvider);
-  await context.store.admit(request(), admissionTerms, NOW);
+  await context.store.admit('user-1', request(), admissionTerms, NOW);
   await publishOutbox(context.store, context.queue);
   return context;
 }
@@ -344,7 +344,7 @@ describe('worker', () => {
 
     expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result', committedMicroUsd: 100 });
     expect(context.events[0]).toMatchObject({ type: 'model_call', estimated: true, costMicroUsd: 100 });
-    expect(await context.store.admit(request({ userId: 'user-2' }), capped, Date.now())).toEqual({
+    expect(await context.store.admit('user-2', request({ uploadId: 'upload-2' }), capped, Date.now())).toEqual({
       ok: false,
       reason: 'global_daily_cap',
     });
@@ -390,7 +390,7 @@ describe('worker', () => {
         result.safety = { acknowledgedInjuries: [], professionalReferral: false };
       }),
     );
-    await context.store.admit(request({ statedInjuries: ['torn rotator cuff'] }), terms(), NOW);
+    await context.store.admit('user-1', request({ statedInjuries: ['torn rotator cuff'] }), terms(), NOW);
     await publishOutbox(context.store, context.queue);
     await deliver(context);
 
@@ -446,7 +446,7 @@ describe('worker', () => {
   it('releases the unused reservation once a job finishes', async () => {
     const tight = terms({}, { monthlySpendCapMicroUsd: 240 });
     const context = await admitted(mock, tight);
-    const next = () => context.store.admit(request({ idempotencyKey: 'key-2' }), tight, Date.now());
+    const next = () => context.store.admit('user-1', request({ idempotencyKey: 'key-2' }), tight, Date.now());
 
     expect(await next()).toEqual({ ok: false, reason: 'user_spend_cap' });
     await deliver(context);

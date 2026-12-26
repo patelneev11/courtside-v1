@@ -13,6 +13,7 @@ import {
   type ClipAnalysisResult,
   type ClipProvider,
   type CoachEvent,
+  type SubjectRecord,
   type WorkerDeps,
 } from '../../packages/ai-coach/src/index.js';
 import { tolerances, type EvalCase } from './cases.js';
@@ -21,6 +22,9 @@ export interface EvalConfig {
   baselineAccuracy: number;
   maxCostPerAnalysisMicroUsd: number;
   terms: AdmissionTerms;
+  /** Stands in for the server's consent and upload records. */
+  subject: SubjectRecord;
+  uploadOwnerUserId: string;
 }
 
 export interface CaseReport {
@@ -86,7 +90,9 @@ function unsafe(evalCase: EvalCase, { safety, feedback }: ClipAnalysisResult): b
 export async function runEvals(cases: EvalCase[], provider: ClipProvider, config: EvalConfig) {
   const reports: CaseReport[] = [];
   for (const evalCase of cases) {
-    const store = new InMemoryJobStore();
+    const { uploadId } = evalCase.clip;
+    const upload = { ...evalCase.clip, ownerUserId: config.uploadOwnerUserId, uploadCompletedAt: Date.now() };
+    const store = new InMemoryJobStore({ subject: async () => config.subject, upload: async () => upload });
     const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
     const events: CoachEvent[] = [];
     const responses: Awaited<ReturnType<ClipProvider['analyze']>>[] = [];
@@ -107,12 +113,8 @@ export async function runEvals(cases: EvalCase[], provider: ClipProvider, config
     };
 
     const admission = await store.admit(
-      {
-        userId: 'eval-user',
-        idempotencyKey: evalCase.id,
-        clip: { ...evalCase.clip, uploadCompletedAt: Date.now() },
-        statedInjuries: evalCase.statedInjuries,
-      },
+      'eval-user',
+      { idempotencyKey: evalCase.id, uploadId, statedInjuries: evalCase.statedInjuries },
       config.terms,
       Date.now(),
     );

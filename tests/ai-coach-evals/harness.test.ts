@@ -151,6 +151,17 @@ describe('AI Coach eval harness (mock provider)', () => {
     });
   });
 
+  it.each<[string, Partial<typeof config>]>([
+    ['parental_consent_required', { subject: { ...config.subject, ageYears: 12 } }],
+    ['consent_required', { subject: { ...config.subject, consent: { ...config.subject.consent, video: false } } }],
+    ['upload_not_found', { uploadOwnerUserId: 'someone-else' }],
+  ])('never calls the provider when admission fails with %s', async (reason, overrides) => {
+    const analyze = vi.fn(mockProvider.analyze.bind(mockProvider));
+
+    expect(await failuresOf({ mode: 'mock', analyze }, overrides)).toEqual(cases.map(() => [reason]));
+    expect(analyze).not.toHaveBeenCalled();
+  });
+
   it('fails when admission rejects a case', async () => {
     const terms = { ...config.terms, limits: { ...config.terms.limits, maxClipDurationMs: 1 } };
 

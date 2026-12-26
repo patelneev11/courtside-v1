@@ -1,5 +1,6 @@
 import type { AdmissionTerms } from '../admission.js';
 import type { CallUsage, ClipProvider, CoachEvent, ProviderInput } from '../ports.js';
+import type { SubjectRecord, UploadRecord } from '../records.js';
 import { MockClipProvider } from '../sandbox/provider.js';
 import { InMemoryQueue } from '../sandbox/queue.js';
 import { InMemoryJobStore } from '../sandbox/store.js';
@@ -27,12 +28,35 @@ export const terms = (
 });
 
 export const request = (overrides: Record<string, unknown> = {}) => ({
-  userId: 'user-1',
   idempotencyKey: 'key-1',
-  clip: { uploadId: 'upload-1', sizeBytes: 5_000, durationMs: 3_000, uploadCompletedAt: NOW },
+  uploadId: 'upload-1',
   statedInjuries: [] as string[],
   ...overrides,
 });
+
+export const adult: SubjectRecord = {
+  ageYears: 30,
+  consent: { version: 'consent-v1', healthData: true, video: true },
+  verifiedParentalConsent: false,
+};
+
+export const uploadRecord = (overrides: Partial<UploadRecord> = {}): UploadRecord => ({
+  uploadId: 'upload-1',
+  ownerUserId: 'user-1',
+  sizeBytes: 5_000,
+  durationMs: 3_000,
+  uploadCompletedAt: NOW,
+  ...overrides,
+});
+
+export const newStore = ({
+  subject = adult as unknown,
+  uploads = [uploadRecord(), uploadRecord({ uploadId: 'upload-2', ownerUserId: 'user-2' })] as unknown[],
+} = {}) =>
+  new InMemoryJobStore({
+    subject: async () => subject,
+    upload: async (uploadId) => uploads.find((upload) => (upload as UploadRecord).uploadId === uploadId),
+  });
 
 export const mock = new MockClipProvider({ usage });
 
@@ -43,7 +67,7 @@ export const provider = (analyze: (input: ProviderInput) => ReturnType<ClipProvi
 
 export function setup(clipProvider: ClipProvider = mock) {
   const events: CoachEvent[] = [];
-  const store = new InMemoryJobStore();
+  const store = newStore();
   const queue = new InMemoryQueue({
     maxReceiveCount: 3,
     visibilityTimeoutSeconds: 30,

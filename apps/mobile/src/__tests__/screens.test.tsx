@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
+import type { CoachProfile, Entitlements, PlayerProfile } from "../api/profiles";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
 import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
@@ -15,6 +16,7 @@ vi.mock("@expo-google-fonts/inter", () => ({
   useFonts: () => [true, null],
 }));
 vi.mock("expo-status-bar", () => ({ StatusBar: () => null }));
+vi.mock("expo-secure-store", () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn() }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: ({ children }: PropsWithChildren) => children,
   SafeAreaView: ({ children }: PropsWithChildren) => <div style={{ flex: 1 }}>{children}</div>,
@@ -23,21 +25,65 @@ vi.mock("react-native-safe-area-context", () => ({
 const fetchMock = vi.fn<typeof fetch>();
 const password = "tennis-password";
 const button = (name: string) => screen.getByRole("button", { name });
-const field = (label: string) => screen.getByLabelText<HTMLInputElement>(`${label}, required`);
+const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label === "Name" ? "Name (optional)" : `${label}, required`);
 const fill = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
 const pressEnter = (label: string) => fireEvent.keyDown(field(label), { key: "Enter", code: "Enter" });
 const role = (name: RegExp) => screen.getByRole("radio", { name });
+const tab = (name: string) => screen.getByRole("tab", { name });
+const profileField = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+const fillProfile = (name: string, value: string) => fireEvent.change(profileField(name), { target: { value } });
+const playerProfile: PlayerProfile = {
+  userId: account.id, displayName: "Court Player", selfReportedUtr: 5.25, selfReportedNtrp: 3.5, dominantHand: "right",
+  backhandStyle: "two_handed", preferredSurface: "hard", homeCity: "Cambridge", homeState: "MA",
+  homeZip: "02139", homeRadiusMiles: 15, courtsideRating: 1500.2, ratingConfidence: "provisional", subscriptionTier: "masters",
+  createdAt: account.createdAt, updatedAt: account.updatedAt,
+};
+const coachProfile: CoachProfile = {
+  userId: account.id, displayName: "Court Coach", homeCity: "Cambridge", homeState: "MA", isPublic: false,
+  bio: "Club coach", hourlyRateCents: 6000, certifications: ["PTR", "USPTA"], playingBackground: "College tennis",
+  subscriptionTier: "starter_coach", createdAt: account.createdAt, updatedAt: account.updatedAt,
+};
+const entitlements: Entitlements = {
+  playerMembership: { tier: "masters", billing: { provider: null, trialEndsAt: null } },
+  coachMembership: null,
+  grantedEntitlements: [],
+};
 
-async function openForm(action: "Create account" | "Sign in") {
+function restoreAccount(overrides = { roles: ["player"] } as Partial<typeof account>) {
+  vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
+  fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, ...overrides } }));
+}
+
+function fillBirthDate(value: string) {
+  const [year, month, day] = value.split("-");
+  fill("Month", String(Number(month)));
+  fill("Day", String(Number(day)));
+  fill("Year", year);
+}
+
+function chooseRole(selected: "player" | "coach") {
+  fireEvent.click(role(new RegExp(`I'm a ${selected}`)));
+  fireEvent.click(button("Continue"));
+}
+
+async function openRoleSelection() {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create account" }));
+}
+
+async function openForm(action: "Create account" | "Sign in", selected: "player" | "coach" = "player") {
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: action }));
+  if (action === "Create account") chooseRole(selected);
 }
 
 beforeEach(() => {
   vi.mocked(readAccessToken).mockResolvedValue(null);
   vi.mocked(clearAccessToken).mockResolvedValue(undefined);
   vi.mocked(storeAccessToken).mockResolvedValue(undefined);
-  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).includes("/api/v1/clubs") ? Promise.resolve(Response.json({ items: [], nextCursor: null })) : fetchMock(input, init));
+  localStorage.clear();
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     matches: query.includes("light"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
     addListener: vi.fn(), removeListener: vi.fn(),
@@ -63,6 +109,7 @@ describe("mobile authentication", () => {
   it("restores a saved bearer session", async () => {
     vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
     fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, roles: ["player"] } }));
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     render(<App />);
     expect(await screen.findByText(account.email)).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Player Setup" }));
@@ -83,18 +130,20 @@ describe("mobile authentication", () => {
     vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
     fetchMock.mockResolvedValueOnce(Response.json(session));
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     render(<App />);
     expect((await screen.findByRole("alert")).textContent).toBe("We couldn't check your session. Try again.");
     expect(button("Create account")).toBeTruthy();
     expect(clearAccessToken).not.toHaveBeenCalled();
     fireEvent.click(button("Try again"));
     expect(await screen.findByText(account.email)).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("returns to Welcome if the logout session is already invalid", async () => {
     vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
     fetchMock.mockResolvedValueOnce(Response.json(session));
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     fetchMock.mockResolvedValueOnce(apiError("UNAUTHENTICATED", 401));
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
@@ -102,22 +151,20 @@ describe("mobile authentication", () => {
     expect(clearAccessToken).toHaveBeenCalledOnce();
   });
 
-  it("validates an empty sign-up, focuses the name and revalidates subsequent edits", async () => {
+  it("validates an empty sign-up, focuses the email and revalidates subsequent edits", async () => {
     await openForm("Create account");
     fireEvent.click(button("Create account"));
-    expect(screen.getByText("Enter your name.")).toBeTruthy();
     expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
     expect(screen.getByText("Enter your password.")).toBeTruthy();
     expect(screen.getByText("Enter your date of birth.")).toBeTruthy();
-    expect(screen.getByText("Choose player or coach.")).toBeTruthy();
     expect(screen.queryByLabelText(/confirm password/i)).toBeNull();
-    expect(document.activeElement).toBe(field("Name"));
-    fill("Name", account.name ?? "");
-    expect(screen.queryByText("Enter your name.")).toBeNull();
+    expect(document.activeElement).toBe(field("Email"));
+    fill("Email", account.email);
+    expect(screen.queryByText("Enter an email address, like name@example.com.")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("wires autofill and Next/Done on sign-up and supports roving keyboard role selection", async () => {
+  it("wires autofill and Next/Done on sign-up", async () => {
     await openForm("Create account");
     expect(field("Name").getAttribute("autocomplete")).toBe("name");
     expect(field("Email").getAttribute("autocomplete")).toBe("email");
@@ -125,21 +172,31 @@ describe("mobile authentication", () => {
     expect(field("Name").getAttribute("enterkeyhint")).toBe("next");
     expect(field("Email").getAttribute("enterkeyhint")).toBe("next");
     expect(field("Password").getAttribute("enterkeyhint")).toBe("next");
-    expect(field("Date of birth").getAttribute("enterkeyhint")).toBe("done");
+    expect(field("Month").getAttribute("autocomplete")).toBe("bday-month");
+    expect(field("Day").getAttribute("autocomplete")).toBe("bday-day");
+    expect(field("Year").getAttribute("autocomplete")).toBe("bday-year");
+    expect(field("Year").getAttribute("enterkeyhint")).toBe("done");
     pressEnter("Name");
     expect(document.activeElement).toBe(field("Email"));
     pressEnter("Email");
     expect(document.activeElement).toBe(field("Password"));
     pressEnter("Password");
-    expect(document.activeElement).toBe(field("Date of birth"));
+    expect(document.activeElement).toBe(field("Month"));
+    pressEnter("Month");
+    expect(document.activeElement).toBe(field("Day"));
+    pressEnter("Day");
+    expect(document.activeElement).toBe(field("Year"));
+    pressEnter("Year");
+    expect(document.activeElement).toBe(field("Email"));
+  });
 
-    fill("Name", account.name ?? "");
-    fill("Email", account.email);
-    fill("Password", password);
-    fill("Date of birth", dateOfBirth);
-    pressEnter("Date of birth");
+  it("supports roving keyboard role selection and returns to Welcome", async () => {
+    await openRoleSelection();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Choose role" }));
+    expect(button("Continue").getAttribute("aria-disabled")).toBe("true");
     const player = role(/I'm a player/);
     const coach = role(/I'm a coach/);
+    player.focus();
     expect(document.activeElement).toBe(player);
     expect(player.tabIndex).toBe(0);
     expect(coach.tabIndex).toBe(-1);
@@ -154,10 +211,12 @@ describe("mobile authentication", () => {
     fireEvent.keyDown(coach, { key: "ArrowRight" });
     expect(document.activeElement).toBe(player);
     expect(player.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(button("Back to Welcome"));
+    expect(button("Create account")).toBeTruthy();
   });
 
   it.each([" ", "Spacebar"])("selects the focused role with the %j key", async (key) => {
-    await openForm("Create account");
+    await openRoleSelection();
     const player = role(/I'm a player/);
     const coach = role(/I'm a coach/);
     player.focus();
@@ -172,12 +231,11 @@ describe("mobile authentication", () => {
   it("submits the selected role, maps account errors and opens setup after signup", async () => {
     const response = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(response.promise);
-    await openForm("Create account");
+    await openForm("Create account", "coach");
     fill("Name", ` ${account.name} `);
     fill("Email", account.email);
     fill("Password", password);
-    fill("Date of birth", dateOfBirth);
-    fireEvent.click(role(/I'm a coach/));
+    fillBirthDate(dateOfBirth);
     fireEvent.click(button("Create account"));
     expect(button("Creating account").getAttribute("aria-disabled")).toBe("true");
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
@@ -214,6 +272,8 @@ describe("mobile authentication", () => {
     fireEvent.click(button("Already have an account? Sign in"));
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign in" }));
     fireEvent.click(button("New to Courtside? Create account"));
+    expect(screen.getByRole("heading", { name: "Choose role" })).toBeTruthy();
+    chooseRole("player");
     expect(screen.getByText("Create your account")).toBeTruthy();
   });
 
@@ -221,8 +281,7 @@ describe("mobile authentication", () => {
     await openForm("Create account");
     fill("Name", account.name ?? "");
     fill("Email", account.email);
-    fill("Date of birth", "2001-02-29");
-    fireEvent.click(role(/I'm a player/));
+    fillBirthDate("2001-02-29");
     for (const length of [11, 129]) {
       fill("Password", "a".repeat(length));
       fireEvent.click(button("Create account"));
@@ -230,18 +289,18 @@ describe("mobile authentication", () => {
     }
     fill("Password", "a".repeat(12));
     fireEvent.click(button("Create account"));
-    expect(document.activeElement).toBe(field("Date of birth"));
-    expect(screen.getByText("Enter a valid date in YYYY-MM-DD format.")).toBeTruthy();
+    expect(document.activeElement).toBe(field("Month"));
+    expect(screen.getByText("Enter a valid month, day and four-digit year.")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    fill("Date of birth", "9999-01-01");
+    fillBirthDate("9999-01-01");
     fireEvent.click(button("Create account"));
     expect(screen.getByText("Date of birth can't be in the future.")).toBeTruthy();
-    expect(document.activeElement).toBe(field("Date of birth"));
+    expect(document.activeElement).toBe(field("Month"));
     expect(fetchMock).not.toHaveBeenCalled();
 
     fill("Password", "a".repeat(128));
-    fill("Date of birth", dateOfBirth);
+    fillBirthDate(dateOfBirth);
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
     fireEvent.click(button("Create account"));
     expect(await screen.findByRole("heading", { name: "Player Setup" })).toBeTruthy();
@@ -255,13 +314,12 @@ describe("mobile authentication", () => {
     fill("Name", account.name ?? "");
     fill("Email", account.email);
     fill("Password", password);
-    fill("Date of birth", dateOfBirth);
-    fireEvent.click(role(/I'm a player/));
+    fillBirthDate(dateOfBirth);
     fetchMock.mockResolvedValueOnce(apiError("AGE_INELIGIBLE", 403));
     fireEvent.click(button("Create account"));
     expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 13 to create a Courtside account.");
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign-up unavailable" }));
-    expect(screen.queryByLabelText("Date of birth, required")).toBeNull();
+    expect(screen.queryByLabelText("Month, required")).toBeNull();
     expect(screen.queryByLabelText("Password, required")).toBeNull();
     expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
     fireEvent.click(button("Go to Sign in"));
@@ -272,21 +330,21 @@ describe("mobile authentication", () => {
   });
 
   it("offers a player signup with the same birth date when the coach role is ineligible", async () => {
-    await openForm("Create account");
+    await openForm("Create account", "coach");
     fill("Name", account.name ?? "");
     fill("Email", account.email);
     fill("Password", password);
-    fill("Date of birth", dateOfBirth);
-    fireEvent.click(role(/I'm a coach/));
+    fillBirthDate(dateOfBirth);
     fetchMock.mockResolvedValueOnce(apiError("ROLE_INELIGIBLE", 403));
     fireEvent.click(button("Create account"));
     expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 18 to create a coach account.");
     fireEvent.click(button("Sign up as a player"));
     expect(screen.queryByRole("alert")).toBeNull();
-    const player = role(/I'm a player/);
-    expect(player.getAttribute("aria-checked")).toBe("true");
-    expect(document.activeElement).toBe(player);
-    expect(field("Date of birth").value).toBe(dateOfBirth);
+    expect(screen.getByText("Signing up as a player.")).toBeTruthy();
+    const [year, month, day] = dateOfBirth.split("-");
+    expect(field("Month").value).toBe(String(Number(month)));
+    expect(field("Day").value).toBe(String(Number(day)));
+    expect(field("Year").value).toBe(year);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
     fireEvent.click(button("Create account"));
@@ -323,11 +381,12 @@ describe("mobile authentication", () => {
 
     fill("Password", password);
     fetchMock.mockResolvedValueOnce(Response.json(login));
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     fireEvent.click(button("Sign in"));
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
       body: JSON.stringify({ email: account.email, password, transport: "bearer" }),
     }));
-    expect(await screen.findByText(account.name ?? "")).toBeTruthy();
+    expect((await screen.findByLabelText<HTMLInputElement>("Display name, required")).value).toBe(account.name);
     expect(screen.getByText(account.email)).toBeTruthy();
     expect(screen.getByText("Coach")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
@@ -357,6 +416,32 @@ describe("mobile authentication", () => {
     expect(field("Password").value).toBe(password);
   });
 
+  it.each(["Create account", "Sign in"] as const)("toggles password visibility on %s", async (action) => {
+    await openForm(action);
+    fill("Password", password);
+    expect(field("Password").type).toBe("password");
+    expect(getComputedStyle(button("Show password")).minHeight).toBe("44px");
+    fireEvent.click(button("Show password"));
+    expect(field("Password").type).toBe("text");
+    expect(field("Password").value).toBe(password);
+    fireEvent.click(button("Hide password"));
+    expect(field("Password").type).toBe("password");
+  });
+
+  it("omits the optional name and preserves the signup fields when changing role", async () => {
+    await openForm("Create account");
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(dateOfBirth);
+    fireEvent.click(button("Switch to coach"));
+    fetchMock.mockResolvedValueOnce(Response.json({ ...account, name: null }, { status: 201 }));
+    pressEnter("Year");
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
+      body: JSON.stringify({ email: account.email, password, role: "coach", dateOfBirth }),
+    }));
+    expect(await screen.findByRole("heading", { name: "Coach Setup" })).toBeTruthy();
+  });
+
   it("switches between Day and Night Session colors", async () => {
     await openForm("Create account");
     const input = field("Email");
@@ -365,5 +450,226 @@ describe("mobile authentication", () => {
     expect(getComputedStyle(input).backgroundColor).toBe("rgb(17, 19, 21)");
     fireEvent.click(button("Day Session"));
     expect(getComputedStyle(input).backgroundColor).toBe("rgb(249, 249, 247)");
+  });
+});
+
+describe("authenticated mobile shell and profile", () => {
+  it("starts on Book for a completed profile and navigates all five accessible tabs", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
+      .toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
+    expect(tab("Book").getAttribute("aria-selected")).toBe("true");
+    expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
+    expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
+    expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
+
+    for (const name of ["Play", "Feed", "AI Coach"]) {
+      fireEvent.click(tab(name));
+      expect(screen.getByRole("heading", { name })).toBeTruthy();
+      expect(tab(name).getAttribute("aria-selected")).toBe("true");
+    }
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.keyDown(tab("AI Coach"), { key: "End" });
+    expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("heading", { name: "Profile" })).toBeTruthy();
+    await screen.findByText("Masters");
+    fireEvent.keyDown(tab("Profile"), { key: "Home" });
+    expect(tab("Book").getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(button("Night Session"));
+    expect(button("Day Session")).toBeTruthy();
+  });
+
+  it("validates and saves the minor player's setup and seeds the selected band without exposing the profile", async () => {
+    restoreAccount({ roles: ["player"], isMinor: true, name: null });
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    render(<App />);
+    const save = await screen.findByRole("button", { name: "Continue to app" });
+    expect(screen.getByText(/private by default and hidden from public directories/)).toBeTruthy();
+    fireEvent.click(save);
+    expect(screen.getByText("Enter a display name.")).toBeTruthy();
+    fillProfile("Display name, required", playerProfile.displayName!);
+    fillProfile("Home ZIP", "1");
+    fillProfile("Self-reported UTR", "17");
+    fillProfile("Self-reported NTRP", "1");
+    fireEvent.click(save);
+    expect(screen.getByText("Enter a 5-digit ZIP code.")).toBeTruthy();
+    expect(screen.getByText("Enter a UTR from 1.0 to 16.5.")).toBeTruthy();
+    expect(screen.getByText("Enter an NTRP from 2.0 to 7.0.")).toBeTruthy();
+    fillProfile("Home ZIP", "02139");
+    fillProfile("Home city", "Cambridge");
+    fillProfile("Self-reported UTR", "5.25");
+    fillProfile("Self-reported NTRP", "3.5");
+    fireEvent.click(role(/^Right$/));
+    fireEvent.click(role(/^3\.5$/));
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
+    fireEvent.click(save);
+    expect(await screen.findByText("We couldn't save. Try again.")).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile, { status: 201 }));
+    fireEvent.click(save);
+    expect(await screen.findByRole("tab", { name: "Book" })).toBeTruthy();
+    const last = fetchMock.mock.calls.at(-1);
+    expect(last?.[0]).toMatch(/\/profiles\/player\/me$/);
+    expect(last?.[1]?.method).toBe("PUT");
+    const payload = JSON.parse(String(last?.[1]?.body));
+    expect(payload).toMatchObject({ homeZip: "02139", homeCity: "Cambridge", homeRadiusMiles: 15, selfReportedUtr: 5.25,
+      selfReportedNtrp: 3.5, dominantHand: "right", provisionalSkillBand: "3.5" });
+    expect(payload).not.toHaveProperty("isPublic");
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(tab("Profile"));
+    expect(screen.getByText(/private by default and hidden from public directories/)).toBeTruthy();
+    await screen.findByText("Masters");
+  });
+
+  it("creates a private coach profile using the server's editable fields", async () => {
+    restoreAccount({ roles: ["coach"], isMinor: false });
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    render(<App />);
+    const save = await screen.findByRole("button", { name: "Continue to app" });
+    fillProfile("Display name, required", "Court Coach");
+    fillProfile("Home city", "Cambridge");
+    fillProfile("Bio", "Club coach");
+    fillProfile("Hourly rate (USD)", "60");
+    fillProfile("Certifications (comma separated)", " PTR, USPTA ");
+    fillProfile("Playing background", "College tennis");
+    fetchMock.mockResolvedValueOnce(Response.json(coachProfile, { status: 201 }));
+    fireEvent.click(save);
+    await screen.findByRole("tab", { name: "Book" });
+    const last = fetchMock.mock.calls.at(-1);
+    expect(last?.[0]).toMatch(/\/profiles\/coach\/me$/);
+    expect(JSON.parse(String(last?.[1]?.body))).toMatchObject({ displayName: "Court Coach", homeCity: "Cambridge",
+      bio: "Club coach", hourlyRateCents: 6000, certifications: ["PTR", "USPTA"], playingBackground: "College tennis", isPublic: false });
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(tab("Profile"));
+    expect(screen.getByRole("heading", { name: "Coach card" })).toBeTruthy();
+    expect(screen.getByText("$60.00/hr")).toBeTruthy();
+    await screen.findByText("No saved cards.");
+  });
+
+  it("can skip setup, and shows an empty player card rather than creating a profile", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
+    expect(tab("Book")).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(Response.json({ playerMembership: null, coachMembership: null, grantedEntitlements: [] }));
+    fireEvent.click(tab("Profile"));
+    expect(screen.getByRole("heading", { name: "Player card" })).toBeTruthy();
+    expect(screen.getAllByText("Not set").length).toBeGreaterThan(1);
+    expect(await screen.findByText("No saved cards.")).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PUT")).toBe(false);
+  });
+
+  it("retries a failed profile lookup and can continue without blocking other sections", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
+    render(<App />);
+    const retry = await screen.findByRole("button", { name: "Retry profile setup" });
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
+    fireEvent.click(retry);
+    fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(tab("Profile"));
+    expect(await screen.findByRole("button", { name: "Retry profile card" })).toBeTruthy();
+    expect(screen.getByText("Masters")).toBeTruthy();
+    expect(screen.getByText(account.email)).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    fireEvent.click(button("Retry profile card"));
+    expect(await screen.findByText("Court Player")).toBeTruthy();
+  });
+
+  it("shows profile details, edits with a dirty discard confirmation, retries membership, displays plans and signs out", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    for (const name of ["Player card", "Virtual tennis bag", "Membership and billing", "Account"]) {
+      expect(screen.getByRole("heading", { name })).toBeTruthy();
+    }
+    expect(screen.getByText("Court Player")).toBeTruthy();
+    expect(screen.getByText("Provisional")).toBeTruthy();
+    expect(screen.getByText("1500")).toBeTruthy();
+    expect(screen.getByText("02139")).toBeTruthy();
+    expect(await screen.findByText("We couldn't load this section. Try again.")).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(button("Retry membership"));
+    expect(await screen.findByText("No saved cards.")).toBeTruthy();
+    fireEvent.click(button("See plans"));
+    for (const name of ["Qualis", "Masters", "Grand Slam"]) expect(screen.getByRole("heading", { name })).toBeTruthy();
+    expect(screen.getByText("Current plan")).toBeTruthy();
+
+    fireEvent.click(button("Edit player card"));
+    expect(screen.queryByText("Your skill band")).toBeNull();
+    fillProfile("Display name, required", "Updated Player");
+    fireEvent.click(button("Cancel"));
+    expect(screen.getByText("Discard changes?")).toBeTruthy();
+    fireEvent.click(button("Keep editing"));
+    expect(profileField("Display name, required").value).toBe("Updated Player");
+    fireEvent.click(button("Cancel"));
+    fireEvent.click(button("Discard changes"));
+    expect(screen.getByText("Court Player")).toBeTruthy();
+    fireEvent.click(button("Edit player card"));
+    fillProfile("Display name, required", "Updated Player");
+    fetchMock.mockResolvedValueOnce(Response.json({ ...playerProfile, displayName: "Updated Player" }));
+    fireEvent.click(button("Save"));
+    expect(await screen.findByText("Profile saved.")).toBeTruthy();
+    expect(screen.getByText("Updated Player")).toBeTruthy();
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    fireEvent.click(button("Sign out"));
+    expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
+    expect(clearAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it("adds, edits and removes account-local rackets", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    expect(await screen.findByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
+    fireEvent.click(button("Add racket"));
+    fireEvent.click(button("Save racket"));
+    expect(screen.getByText("Enter a racket name.")).toBeTruthy();
+    fillProfile("Racket, required", "Blade");
+    fillProfile("String", "Poly");
+    fillProfile("Tension", "23");
+    fireEvent.click(role(/^kg$/));
+    fireEvent.click(button("Save racket"));
+    expect(await screen.findByText("Racket saved.")).toBeTruthy();
+    expect(screen.getByText("Tension: 23 kg")).toBeTruthy();
+    fireEvent.click(button("Edit Blade"));
+    fillProfile("Racket, required", "Blade 98");
+    fireEvent.click(button("Save racket"));
+    expect(await screen.findByRole("button", { name: "Remove Blade 98" })).toBeTruthy();
+    fireEvent.click(button("Remove Blade 98"));
+    expect(screen.getByText("Remove Blade 98?")).toBeTruthy();
+    fireEvent.click(button("Keep racket"));
+    expect(screen.queryByText("Remove Blade 98?")).toBeNull();
+    fireEvent.click(button("Remove Blade 98"));
+    fireEvent.click(button("Confirm removal"));
+    expect(await screen.findByText("Racket removed.")).toBeTruthy();
+    expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
+  });
+
+  it("reports a device bag save failure without changing the bag", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    fetchMock.mockResolvedValueOnce(Response.json(entitlements));
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    await screen.findByText("No rackets yet. Add one to track your strings.");
+    fireEvent.click(button("Add racket"));
+    fillProfile("Racket, required", "Blade");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Storage unavailable"); });
+    fireEvent.click(button("Save racket"));
+    expect(await screen.findByText("We couldn't save. Try again.")).toBeTruthy();
+    fireEvent.click(button("Cancel racket edit"));
+    expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
+    vi.restoreAllMocks();
   });
 });

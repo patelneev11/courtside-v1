@@ -1,15 +1,16 @@
 "use client";
 
-import { Badge, Button, Modal, Text } from "@courtside/ui/web";
+import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type MatchSetScore, type SinglesMatch } from "@/lib/api";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Panel, StepTitle, time, useResource } from "./Phase2";
+import { SafetyActions, type SafetyHandoff } from "./PlaySafety";
 import { competitionRefused, errorCode, PlayNotice, usePlayWrite } from "./PlayShared";
 
 const matchStatuses: Record<SinglesMatch["status"], string> = {
-  unscheduled: "Time not set", scheduled: "Scheduled", awaiting_confirmation: "Waiting for confirmation",
+  unscheduled: "Time not set", scheduled: "Scheduled", awaiting_confirmation: "Awaiting score report",
   disputed: "Disputed", confirmed: "Confirmed", forfeited: "Forfeited",
 };
 export const matchStatus = (match: SinglesMatch) => match.result?.resolution === "authorized_review" ?
@@ -18,31 +19,35 @@ export const matchEvent = (match: SinglesMatch) => match.source === "league" ? "
 export const opponentName = (match: SinglesMatch, viewerId: string) =>
   match.playerA.userId === viewerId ? match.playerB.displayName : match.playerA.displayName;
 export const matchDateTime = (iso: string) => `${day(iso)} · ${time(iso)}`;
-export const matchAction = (match: SinglesMatch) => match.status === "awaiting_confirmation" ? "Review score" :
+const hasReported = (match: SinglesMatch, viewerId: string) =>
+  match.scoreReports.some((report) => report.reportedByUserId === viewerId);
+export const matchAction = (match: SinglesMatch, viewerId: string) =>
+  match.status === "awaiting_confirmation" && !hasReported(match, viewerId) ? "Enter score" :
   match.status === "unscheduled" && !match.scheduleProposal ? "Propose a time" : "View match";
 const scoreText = (sets: MatchSetScore[]) => sets.map(({ playerAGames, playerBGames }, index) =>
   `Set ${index + 1}: ${playerAGames}–${playerBGames}`).join(", ");
 const matchUnavailable = (code: string) => code === "MATCH_NOT_FOUND" || code === "FORBIDDEN" || competitionRefused(code);
 
-export function PlayMatchDetail({ id, onBack, onUpdated }: { id: string; onBack: () => void; onUpdated: () => void }) {
+type DetailProps = { onUpdated: () => void; onHidden: (handoff: SafetyHandoff) => void };
+
+export function PlayMatchDetail({ id, onBack, onUpdated, onHidden }: DetailProps & { id: string; onBack: () => void }) {
   const account = useAccount();
   const resource = useResource(() => api.match(id), account && !account.isMinor ? id : null);
   const code = errorCode(resource.error);
   return <div className="cs-stack">
     <StepTitle>Match details</StepTitle>
     <div className="cs-cta"><Button variant="secondary" onPress={onBack}>Back to Play</Button></div>
-    {account?.isMinor ? <Text>This match isn’t available.</Text> : <PlayNotice resource={resource} loading="Loading match…"
-      error={matchUnavailable(code) ? "This match isn’t available." : "We couldn’t load this match."} />}
-    {resource.data && account && <MatchDetails initial={resource.data} viewerId={account.id} onUpdated={onUpdated} />}
+    {account?.isMinor ? <Text>This match is unavailable.</Text> : <PlayNotice resource={resource} loading="Loading match…"
+      error={matchUnavailable(code) ? "This match is unavailable." : "We couldn’t load this match."} />}
+    {resource.data && account && <MatchDetails initial={resource.data} viewerId={account.id} onUpdated={onUpdated} onHidden={onHidden} />}
   </div>;
 }
 
-function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch; viewerId: string; onUpdated: () => void }) {
+function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & { initial: SinglesMatch; viewerId: string }) {
   const [match, setMatch] = useState(initial);
   const [now, setNow] = useState(() => Date.now());
   const [formOpen, setFormOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [disputing, setDisputing] = useState(false);
+  const [pending, setPending] = useState("");
   const [feedback, setFeedback] = useState<{ error?: string; status?: string }>({});
   const [unavailable, setUnavailable] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
@@ -50,11 +55,10 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
   const proposal = match.scheduleProposal;
   const otherProposal = proposal && proposal.proposedByUserId !== viewerId;
   const canSchedule = ["unscheduled", "scheduled"].includes(match.status);
-  const otherReport = match.scoreReports.find((report) => report.reportedByUserId !== viewerId);
   const ownReport = match.scoreReports.find((report) => report.reportedByUserId === viewerId);
-  const canRespond = match.status === "awaiting_confirmation" && !!otherReport && !ownReport;
   const endedAt = match.scheduledEndsAt ? Date.parse(match.scheduledEndsAt) : undefined;
-  const canReport = match.status === "scheduled" && !ownReport && endedAt !== undefined && endedAt <= now;
+  const canReport = !ownReport && (match.status === "awaiting_confirmation" ||
+    (match.status === "scheduled" && endedAt !== undefined && endedAt <= now));
   const forfeitWinner = match.result?.resolution === "forfeit" ?
     [match.playerA, match.playerB].find(({ userId }) => userId === match.result?.winnerUserId) : undefined;
   const disabled = write.busy || needsRefresh;
@@ -64,6 +68,12 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
     return () => window.clearTimeout(timer);
   }, [endedAt, match.status, now]);
 
+  function hide(code: string) {
+    setUnavailable(true);
+    onUpdated();
+    if (code === "MATCH_NOT_FOUND") onHidden({ target: { kind: "match", id: match.id }, blocked: false });
+  }
+
   async function refresh() {
     try {
       setMatch(await api.match(match.id));
@@ -71,35 +81,33 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
       setNeedsRefresh(false);
       onUpdated();
     } catch (failure) {
-      if (matchUnavailable(errorCode(failure))) setUnavailable(true);
+      const code = errorCode(failure);
+      if (matchUnavailable(code)) hide(code);
       else setFeedback({ error: "We couldn’t refresh this match. Try again." });
     }
   }
 
-  async function save(target: string, request: (key: () => string) => Promise<SinglesMatch>, error: string, status?: string) {
+  async function save(target: string, loading: string, request: (key: () => string) => Promise<SinglesMatch>,
+    error: string, status?: string) {
     if (needsRefresh) return;
     setFeedback({});
+    setPending(loading);
     try {
       const next = await write.run(target, request);
       if (!next) return;
       setMatch(next);
       setNow(Date.now());
       setFormOpen(false);
-      setConfirming(false);
-      setDisputing(false);
       setFeedback({ status });
       onUpdated();
     } catch (failure) {
       const code = errorCode(failure);
       if (code === "MATCH_STATE_CONFLICT") {
-        setConfirming(false);
         setFeedback({ error: "This match changed. Review the latest details before trying again." });
         setNeedsRefresh(true);
         await refresh();
-      } else if (matchUnavailable(code)) {
-        setUnavailable(true);
-        onUpdated();
-      } else setFeedback({ error });
+      } else if (matchUnavailable(code)) hide(code);
+      else setFeedback({ error });
     }
   }
 
@@ -113,18 +121,18 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
       return;
     }
     const input = { startsAt: start.toISOString(), endsAt: end.toISOString() };
-    void save(`proposal:${JSON.stringify(input)}`, (key) => api.proposeMatchSchedule(match.id, input, key),
+    void save(`proposal:${JSON.stringify(input)}`, "Sending proposal", (key) => api.proposeMatchSchedule(match.id, input, key),
       "We couldn’t save this time. Try again.", "Proposal sent. Waiting for your opponent.");
   }
 
   function report(sets: MatchSetScore[]) {
-    void save(`score:${JSON.stringify(sets)}`, (key) => api.reportMatchScore(match.id, { sets }, key),
+    void save(`score:${JSON.stringify(sets)}`, "Submitting score", (key) => api.reportMatchScore(match.id, { sets }, key),
       "We couldn’t save this result. Try again.");
   }
 
-  if (unavailable) return <Feedback error="This match isn’t available." />;
+  if (unavailable) return <Feedback error="This match is unavailable." />;
   return <>
-    <Panel>
+    <div tabIndex={-1}><Panel>
       <Text variant="heading">Schedule match</Text>
       <Text>{matchEvent(match)} · {opponentName(match, viewerId)}</Text>
       <div><Badge>{matchStatus(match)}</Badge></div>
@@ -134,7 +142,7 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
           <Text>Proposed time: {matchDateTime(proposal.startsAt)} – {matchDateTime(proposal.endsAt)}</Text>
           <Text>{otherProposal ? "Your opponent proposed this time. It’s your turn to respond." : "Waiting for your opponent to respond."}</Text>
           {otherProposal && <div className="cs-row cs-cta">
-            <Button disabled={disabled} onPress={() => void save(`accept:${proposal.id}`,
+            <Button disabled={disabled} onPress={() => void save(`accept:${proposal.id}`, "Accepting time",
               (key) => api.acceptMatchSchedule(match.id, { proposalId: proposal.id }, key),
               "We couldn’t save this time. Try again.", "Match scheduled.")}>Accept time</Button>
             {!formOpen && <Button variant="secondary" disabled={disabled} onPress={() => setFormOpen(true)}>Propose another time</Button>}
@@ -151,58 +159,40 @@ function MatchDetails({ initial, viewerId, onUpdated }: { initial: SinglesMatch;
             <Link href="/book" className="cs-link cs-action">Book a court</Link></div>
         </form>}
       </>}
-    </Panel>
-    <Panel>
+    </Panel></div>
+    <div tabIndex={-1}><Panel>
       <Text variant="heading">Match result</Text>
       <div role="status">
-        {match.status === "awaiting_confirmation" && <Text>Waiting for confirmation</Text>}
-        {match.status === "disputed" && <Text>Score disputed. This result doesn’t count while it’s in review.</Text>}
-        {match.result?.resolution === "authorized_review" && <Text>Verified after review</Text>}
-        {match.result?.resolution === "dual_confirmation" && <Text>Score confirmed by both players.</Text>}
-        {match.result?.resolution === "forfeit" && <Text>Resolved by forfeit.</Text>}
+        {match.status === "awaiting_confirmation" && <Text>Waiting for the other score report.</Text>}
+        {match.status === "disputed" && <Text>The score reports differ. This result does not count while in review.</Text>}
+        {match.status === "forfeited" && <Text>Match forfeited.</Text>}
+        {match.status === "confirmed" && match.result?.resolution === "authorized_review" && <Text>Verified after review</Text>}
+        {match.status === "confirmed" && match.result?.resolution === "dual_confirmation" && <Text>Both score reports match</Text>}
         {forfeitWinner && <div><Text>Winner: {forfeitWinner.displayName}</Text></div>}
       </div>
-      {otherReport && canRespond && <Text>Submitted score: {scoreText(otherReport.sets)}</Text>}
       {ownReport && match.status === "awaiting_confirmation" && <Text>Your submitted score: {scoreText(ownReport.sets)}</Text>}
-      {!!match.result?.sets.length && <Text>Verified score: {scoreText(match.result.sets)}</Text>}
-      {!match.scoreReports.length && !match.result && <Text>No score submitted.</Text>}
-      {canRespond && otherReport && <>
-        <div className="cs-row cs-cta"><Button disabled={disabled} onPress={() => setConfirming(true)}>Confirm score</Button>
-          {!disputing && <Button variant="secondary" disabled={disabled} onPress={() => setDisputing(true)}>Dispute score</Button>}</div>
-        <Modal open={confirming} onClose={() => { if (!write.busy) setConfirming(false); }} title="Confirm this score?">
-          <div className="cs-stack">
-            <Text>{match.playerA.displayName} – {match.playerB.displayName}: {scoreText(otherReport.sets)}</Text>
-            <Feedback loading={write.busy ? "Confirming score…" : undefined} error={feedback.error} />
-            <div className="cs-cta"><Button disabled={disabled} onPress={() => report(otherReport.sets)}>Confirm score</Button></div>
-          </div>
-        </Modal>
-      </>}
-      {(canReport || (canRespond && disputing)) && <ScoreEditor match={match} dispute={disputing ? otherReport?.sets : undefined}
-        disabled={disabled} onReport={report} />}
-    </Panel>
-    {!confirming && <Feedback loading={write.busy ? "Saving match…" : undefined} {...feedback} />}
+      {match.status === "confirmed" && !!match.result?.sets.length && <Text>Verified score: {scoreText(match.result.sets)}</Text>}
+      {(match.status === "unscheduled" || match.status === "scheduled") && !ownReport && <Text>No score submitted.</Text>}
+      {canReport && <ScoreEditor match={match} disabled={disabled} onReport={report} />}
+    </Panel></div>
+    <Feedback loading={write.busy ? pending : undefined} {...feedback} />
     {needsRefresh && <div className="cs-cta"><Button variant="secondary" onPress={() => void refresh()}>Refresh match</Button></div>}
+    <SafetyActions target={{ kind: "match", id: match.id }} onBlocked={onHidden} />
   </>;
 }
 
-function ScoreEditor({ match, disabled, dispute, onReport }: {
-  match: SinglesMatch; disabled: boolean; dispute?: MatchSetScore[]; onReport: (sets: MatchSetScore[]) => void;
+function ScoreEditor({ match, disabled, onReport }: {
+  match: SinglesMatch; disabled: boolean; onReport: (sets: MatchSetScore[]) => void;
 }) {
   const [values, setValues] = useState([["", ""]]);
-  const [error, setError] = useState("");
   const complete = values.every((set) => set.every((value) => value !== ""));
   const sets = values.map(([a, b]) => ({ playerAGames: Number(a), playerBGames: Number(b) }));
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled || !complete) return;
-    if (dispute && scoreText(dispute) === scoreText(sets)) {
-      setError("Enter a different score to dispute the result.");
-      return;
-    }
-    setError("");
     onReport(sets);
   }
-  return <form className="cs-stack" aria-label={dispute ? "Enter disputed score" : "Enter match score"} onSubmit={submit}>
+  return <form className="cs-stack" aria-label="Enter match score" onSubmit={submit}>
     {values.map((set, index) => <fieldset key={index} className="cs-fieldset cs-grid" disabled={disabled}>
       <legend>Set {index + 1}</legend>
       {[match.playerA, match.playerB].map((player, side) => <label className="cs-field" key={side}>
@@ -213,11 +203,10 @@ function ScoreEditor({ match, disabled, dispute, onReport }: {
       </label>)}
     </fieldset>)}
     {complete && <Text>Score summary: {scoreText(sets)}</Text>}
-    <Feedback error={error} />
     <div className="cs-row cs-cta">
       {values.length < 5 && <Button variant="secondary" disabled={disabled} onPress={() => setValues([...values, ["", ""]])}>Add set</Button>}
       {values.length > 1 && <Button variant="ghost" disabled={disabled} onPress={() => setValues(values.slice(0, -1))}>Remove last set</Button>}
-      <Button type="submit" disabled={disabled || !complete}>{dispute ? "Submit different score" : "Submit score"}</Button>
+      <Button type="submit" disabled={disabled || !complete}>Submit score</Button>
     </div>
   </form>;
 }

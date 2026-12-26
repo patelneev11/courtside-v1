@@ -9,7 +9,8 @@ import { PlayGauntlet } from "./PlayGauntlet";
 import { PlayLeaderboards } from "./PlayLeaderboards";
 import { PlayLeagues } from "./PlayLeagues";
 import { matchAction, matchDateTime, matchEvent, matchStatus, opponentName, PlayMatchDetail } from "./PlayMatches";
-import { PlayNotice, PlayTabs } from "./PlayShared";
+import { ReportHandoff, type SafetyHandoff } from "./PlaySafety";
+import { competitionRefused, errorCode, PlayNotice, PlayTabs, useKeepFocus } from "./PlayShared";
 
 export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const account = useAccount();
@@ -18,11 +19,15 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const opener = useRef<HTMLElement | null>(null);
   const refreshOnReturn = useRef(false);
   const viewerId = account?.id ?? "";
+  const [handoff, setHandoff] = useState<SafetyHandoff>();
+  const [safetyRevision, setSafetyRevision] = useState(0);
+  const root = useKeepFocus<HTMLDivElement>();
+  const overview = useResource(api.play, viewerId);
   const matches = useResource(async () => {
-    await api.play();
-    const items = account?.isMinor ? [] : await collect((cursor) => api.matches({ cursor }));
+    const items = await collect((cursor) => api.matches({ cursor }));
     return { items, checkedAt: Date.now() };
-  }, viewerId);
+  }, account && !account.isMinor ? viewerId : null);
+  const restricted = !!account?.isMinor || competitionRefused(errorCode(matches.error));
   useEffect(() => {
     if (!matchId && opener.current) {
       if (opener.current.isConnected) opener.current.focus();
@@ -42,6 +47,14 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
       refreshOnReturn.current = false;
     }
   }
+  function hideFixture(next: SafetyHandoff) {
+    setHandoff(next);
+    setMatchId(undefined);
+    opener.current = null;
+    refreshOnReturn.current = false;
+    matches.retry();
+    setSafetyRevision((revision) => revision + 1);
+  }
 
   const items = matches.data?.items;
   const checkedAt = matches.data?.checkedAt ?? 0;
@@ -52,10 +65,14 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
     items?.find((match) => match.status === "scheduled" || match.status === "unscheduled");
   const otherMatches = items?.filter((match) => match.id !== next?.id) ?? [];
 
-  return <>
+  return <div ref={root} className="cs-stack" tabIndex={-1}>
     <Text variant="display">Play</Text>
-    {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={back} onUpdated={() => { refreshOnReturn.current = true; }} />}
+    <PlayNotice resource={overview} loading="Loading Play…" error="We couldn’t load Play." />
+    {handoff && <ReportHandoff key={handoff.target.id} handoff={handoff} onDone={() => setHandoff(undefined)} />}
+    {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={back} onHidden={hideFixture}
+      onUpdated={() => { refreshOnReturn.current = true; }} />}
     <div className={matchId ? undefined : "cs-stack cs-play-hub"} hidden={!!matchId}>
+      {restricted ? <Text>Competition isn’t available for this account. You can still browse leagues and rankings.</Text> :
       <aside aria-label="Your next action">
         <Panel>
           <Text variant="heading">Your next match</Text>
@@ -72,10 +89,10 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
             <Text>{matchEvent(next)} · {opponentName(next, viewerId)}</Text>
             <div><Badge>{matchStatus(next)}</Badge></div>
             <Text>{next.scheduledStartsAt ? matchDateTime(next.scheduledStartsAt) : "Time not set"}</Text>
-            <div className="cs-cta"><Button onPress={() => openMatch(next.id)}>{matchAction(next)}</Button></div>
+            <div className="cs-cta"><Button onPress={() => openMatch(next.id)}>{matchAction(next, viewerId)}</Button></div>
           </>}
         </Panel>
-      </aside>
+      </aside>}
       <section className="cs-stack" aria-label="Play activities">
         {otherMatches.length > 0 && <section className="cs-stack" aria-label="Other assigned matches">
           <Text variant="heading">Other assigned matches</Text>
@@ -83,15 +100,15 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
             <Text variant="subheading">{matchEvent(match)} · {opponentName(match, viewerId)}</Text>
             <div><Badge>{matchStatus(match)}</Badge></div>
             <Text>{match.scheduledStartsAt ? matchDateTime(match.scheduledStartsAt) : "Time not set"}</Text>
-            <div className="cs-cta"><Button onPress={() => openMatch(match.id)}>{matchAction(match)}</Button></div>
+            <div className="cs-cta"><Button onPress={() => openMatch(match.id)}>{matchAction(match, viewerId)}</Button></div>
           </Panel>)}
         </section>}
-        <PlayTabs label="Play activities" idPrefix="play" value={tab} onChange={setTab} tabs={[
-          { id: "leagues", label: "Leagues", content: <PlayLeagues initialLeagueId={initialLeagueId} /> },
-          { id: "gauntlet", label: "Gauntlet", content: <PlayGauntlet onOpenMatch={openMatch} /> },
-          { id: "leaderboards", label: "Leaderboards", content: <PlayLeaderboards /> },
+        <PlayTabs key={safetyRevision} label="Play activities" idPrefix="play" value={tab} onChange={setTab} tabs={[
+          { id: "leagues", label: "Leagues", content: <PlayLeagues initialLeagueId={initialLeagueId} restricted={restricted} /> },
+          { id: "gauntlet", label: "Gauntlet", content: <PlayGauntlet onOpenMatch={openMatch} onHidden={hideFixture} /> },
+          { id: "leaderboards", label: "Leaderboards", content: <PlayLeaderboards restricted={restricted} checking={matches.loading} /> },
         ]} />
       </section>
     </div>
-  </>;
+  </div>;
 }

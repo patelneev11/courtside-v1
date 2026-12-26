@@ -5,16 +5,19 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, type League, type LeagueEnrollment } from "@/lib/api";
 import { isAmbiguous, isWriteLocked, setWriteLock, useWriteLock } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
-import { collect, day, Feedback, Locked, money, Panel, StepTitle, useResource } from "./Phase2";
+import { collect, day, Feedback, money, Panel, StepTitle, useResource } from "./Phase2";
 import { competitionRefused, errorCode, PlayNotice, PlayTable, usePlayWrite } from "./PlayShared";
 import { StripeCheckout } from "./StripeCheckout";
 
+const unavailableLeague = "This league is unavailable.";
+const notFound = (code: string) =>
+  code === "LEAGUE_NOT_FOUND" || code === "DIVISION_NOT_FOUND" || code === "LEAGUE_ENROLLMENT_NOT_FOUND";
 const emptyLocation = { city: "", state: "" };
 const season = (league: League) => `${day(league.startsAt)} – ${day(league.endsAt)}`;
 const retryablePayment = (entry?: LeagueEnrollment) =>
   entry?.status === "pending" && entry.paymentState === "requires_action" && entry.retryable;
 
-export function PlayLeagues({ initialLeagueId }: { initialLeagueId?: string }) {
+export function PlayLeagues({ initialLeagueId, restricted }: { initialLeagueId?: string; restricted: boolean }) {
   const [location, setLocation] = useState(emptyLocation);
   const [filters, setFilters] = useState(emptyLocation);
   const [selected, setSelected] = useState<League>();
@@ -30,7 +33,7 @@ export function PlayLeagues({ initialLeagueId }: { initialLeagueId?: string }) {
     setRestore(undefined);
   }
 
-  if (detail) return <LeagueDetail key={detail.id} league={detail} onBack={() => {
+  if (detail) return <LeagueDetail key={detail.id} league={detail} restricted={restricted} onBack={() => {
     setSelected(undefined);
     setRestore(undefined);
   }} />;
@@ -70,7 +73,7 @@ function savedEnrollment(key: string) {
   catch { return undefined; }
 }
 
-function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }) {
+function LeagueDetail({ league, restricted, onBack }: { league: League; restricted: boolean; onBack: () => void }) {
   const account = useAccount();
   const enrollmentKey = `courtside:league:${account?.id ?? ""}:${league.id}`;
   const attemptKey = `${enrollmentKey}:attempt`;
@@ -84,23 +87,29 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
   const lookup = useResource(() => api.leagueEnrollment(league.id, storedId!), storedId ?? null);
   const divisions = useResource(() => collect((cursor) => api.leagueDivisions(league.id, { cursor })), league.id);
   const entry = lookup.data ?? created;
+  const lookupCode = errorCode(lookup.error);
+  const ineligible = restricted || refused || competitionRefused(lookupCode);
   const canJoin = entry ? entry.status === "failed" && entry.retryable : !storedId;
   const divisionId = selectedDivisionId ?? (entry?.status === "confirmed" ? entry.divisionId : null);
 
   async function join() {
-    if (!canJoin || locked || refused || account?.isMinor || write.busy) return;
+    if (!canJoin || locked || ineligible || write.busy) return;
     setError("");
     let submitted = false;
+    let replay = false;
     try {
       const next = await write.run("enroll", (makeKey) => api.createLeagueEnrollment(league.id, () => {
-        const key = sessionStorage.getItem(attemptKey) ?? makeKey();
+        const saved = sessionStorage.getItem(attemptKey);
+        replay = !!saved;
+        const key = saved ?? makeKey();
         sessionStorage.setItem(attemptKey, key);
         submitted = true;
         return key;
       }));
       if (!next) return;
-      setCreated(next);
-      setStoredId(undefined);
+      // A replayed response can be stale, so checkout waits for the owner read.
+      setCreated(replay ? undefined : next);
+      setStoredId(replay ? next.id : undefined);
       try {
         sessionStorage.setItem(enrollmentKey, next.id);
         sessionStorage.removeItem(attemptKey);
@@ -111,11 +120,11 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
         try { sessionStorage.removeItem(attemptKey); } catch {}
       }
       if (code === "ENTITLEMENT_REQUIRED") setLocked(true);
-      else if (competitionRefused(code)) {
-        setRefused(true);
-        setError("This account isn’t eligible to join this league.");
-      } else setError(code === "LEAGUE_ENROLLMENT_UNAVAILABLE" ? "This league is full." :
-        code === "LEAGUE_ENROLLMENT_CONFLICT" ? "You already have an entry in this league." : "We couldn’t confirm your entry. Try again.");
+      else if (competitionRefused(code)) setRefused(true);
+      else setError(code === "LEAGUE_ENROLLMENT_UNAVAILABLE" ? "League entry is unavailable." :
+        code === "LEAGUE_ENROLLMENT_CONFLICT" ? "You already have an entry in this league." :
+        code === "BOOKING_PROVIDER_UNAVAILABLE" ? "Payment is unavailable. Try again to recover your entry." :
+        notFound(code) ? unavailableLeague : "We couldn’t confirm your entry. Try again.");
     }
   }
 
@@ -127,28 +136,30 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
       <Text>Season: {season(league)}</Text>
       <Text>Entry fee: {league.feeCents ? money(league.feeCents, league.currency) : "Free"}</Text>
       <Text>Your Courtside rating helps place you in a division.</Text>
-      {account?.isMinor && <Text>This account isn’t eligible to join this league.</Text>}
-      {!account?.isMinor && canJoin && !locked && !refused && <div className="cs-cta">
+      {ineligible && <Text>This account isn’t eligible to join this league.</Text>}
+      {!ineligible && canJoin && !locked && <div className="cs-cta">
         <Button loading={write.busy} onPress={join}>{write.busy ? "Joining" : "Join league"}</Button>
       </div>}
-      {locked && <Locked name={league.name} plan={null} message="Your current plan doesn’t include entry to this league." />}
+      {locked && <Text>Your current plan doesn’t include entry to this league.</Text>}
       <Feedback error={error} />
     </Panel>
-    <PlayNotice resource={lookup} loading="Checking entry status…" error="We couldn’t check your entry status." />
+    {!competitionRefused(lookupCode) && <PlayNotice resource={lookup} loading="Checking entry status…"
+      error={notFound(lookupCode) ? unavailableLeague : "We couldn’t check your entry status."} />}
     {entry && <EnrollmentStatus key={entry.id} entry={entry} checkedEntry={lookup.data} league={league} checking={lookup.loading}
       onCheck={() => { if (storedId === entry.id) lookup.retry(); else setStoredId(entry.id); }} />}
     <Panel>
       <Text variant="heading">Divisions</Text>
-      <PlayNotice resource={divisions} loading="Loading divisions…" error="We couldn’t load divisions." />
+      <PlayNotice resource={divisions} loading="Loading divisions…"
+        error={notFound(errorCode(divisions.error)) ? unavailableLeague : "We couldn’t load divisions."} />
       {divisions.data?.length === 0 && <Text>No divisions are listed yet.</Text>}
       {!!divisions.data?.length && <ul>{divisions.data.map((division) => <li key={division.id}>
         {division.name} {entry?.status === "confirmed" && entry.divisionId === division.id && <Badge>Your division</Badge>}
-        {!account?.isMinor && <div className="cs-cta"><Button variant="secondary" onPress={() => setSelectedDivisionId(division.id)}>
+        {!ineligible && <div className="cs-cta"><Button variant="secondary" onPress={() => setSelectedDivisionId(division.id)}>
           View standings for {division.name}
         </Button></div>}
       </li>)}</ul>}
     </Panel>
-    {!account?.isMinor && divisionId && <Standings leagueId={league.id} divisionId={divisionId}
+    {!ineligible && divisionId && <Standings leagueId={league.id} divisionId={divisionId}
       confirmedEnrollmentId={entry?.status === "confirmed" && entry.divisionId === divisionId ? entry.id : undefined} />}
   </div>;
 }
@@ -214,7 +225,8 @@ function Standings({ leagueId, divisionId, confirmedEnrollmentId }: {
   return <Panel>
     <Text variant="heading">Standings</Text>
     {restricted ? <Feedback error="Standings are only available to eligible division members." /> :
-      <PlayNotice resource={standings} loading="Loading standings…" error="We couldn’t load standings." />}
+      <PlayNotice resource={standings} loading="Loading standings…"
+        error={notFound(code) ? unavailableLeague : "We couldn’t load standings."} />}
     {standings.data?.length === 0 && <Text>No results yet.</Text>}
     {!!standings.data?.length && <PlayTable label="Division standings" headers={["Rank", "Player", "Wins", "Losses"]}
       rows={standings.data.map(({ rank, displayName, wins, losses }, index) => ({ key: String(index), cells: [rank, displayName, wins, losses] }))} />}

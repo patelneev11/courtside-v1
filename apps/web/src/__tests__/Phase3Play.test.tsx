@@ -82,7 +82,7 @@ async function selectLeague() {
 async function openMatch(match: SinglesMatch, routes: Routes = {}) {
   const fetch = backend({ "/matches": () => page(match), "/matches/match": () => match, ...routes });
   openPlay();
-  await userEvent.click(await screen.findByRole("button", { name: /Propose a time|Review score|View match/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /Propose a time|Enter score|View match/ }));
   await screen.findByRole("heading", { name: "Schedule match" });
   return fetch;
 }
@@ -101,20 +101,33 @@ it("links Play alongside Feed and AI Coach and opens the real Play page", async 
   expect(screen.getByRole("tab", { name: "Gauntlet" }).getAttribute("aria-selected")).toBe("true");
 });
 
-it("keeps tabs visible during loading and can recover a failed Play request", async () => {
+it("keeps tabs visible during loading and can recover a failed matches read", async () => {
   let finish!: (response: Response) => void;
-  const overview = vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
-    .mockReturnValue({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
-  backend({ "/play": overview });
+  const matches = vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
+    .mockReturnValue(page());
+  backend({ "/matches": matches });
   openPlay();
   await screen.findByText("Loading your matches…");
-  await waitFor(() => expect(overview).toHaveBeenCalledOnce());
+  await waitFor(() => expect(matches).toHaveBeenCalledOnce());
   expect(document.querySelector(".cs-play-skeleton")?.getAttribute("aria-hidden")).toBe("true");
   expect(screen.getByRole("tab", { name: "Leaderboards" })).toBeTruthy();
   await act(async () => finish(fail("UNKNOWN", 503)));
   await screen.findByText("We couldn’t load your matches.");
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   await screen.findByText("No matches yet.");
+});
+
+it("retries only the Play overview when it alone fails", async () => {
+  const overview = vi.fn().mockReturnValueOnce(fail("UNKNOWN", 503))
+    .mockReturnValue({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+  const matches = vi.fn(() => page());
+  backend({ "/play": overview, "/matches": matches });
+  openPlay();
+  await screen.findByText("We couldn’t load Play.");
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText("We couldn’t load Play.")).toBeNull());
+  expect(overview).toHaveBeenCalledTimes(2);
+  expect(matches).toHaveBeenCalledOnce();
 });
 
 it("opens other assigned fixtures even when the next match is awaiting confirmation", async () => {
@@ -124,7 +137,7 @@ it("opens other assigned fixtures even when the next match is awaiting confirmat
   backend({ "/matches": () => page(waiting, other, past), "/matches/second": read });
   openPlay();
   const next = within(await screen.findByRole("complementary", { name: "Your next action" }));
-  expect(await next.findByRole("button", { name: "Review score" })).toBeTruthy();
+  expect(await next.findByRole("button", { name: "Enter score" })).toBeTruthy();
   const assigned = within(screen.getByRole("region", { name: "Other assigned matches" }));
   expect(assigned.getByRole("button", { name: "View match" })).toBeTruthy();
   await userEvent.click(assigned.getByRole("button", { name: "Propose a time" }));
@@ -262,7 +275,7 @@ it.each([true, false])("only starts a fresh enrollment after a failed entry when
 });
 
 it.each([
-  ["LEAGUE_ENROLLMENT_UNAVAILABLE", 409, "This league is full."],
+  ["LEAGUE_ENROLLMENT_UNAVAILABLE", 409, "League entry is unavailable."],
   ["ENTITLEMENT_REQUIRED", 403, "Your current plan doesn’t include entry to this league."],
   ["AGE_INELIGIBLE", 403, "This account isn’t eligible to join this league."],
 ])("presents the league refusal %s without starting payment", async (code, status, message) => {
@@ -272,7 +285,7 @@ it.each([
   await userEvent.click(screen.getByRole("button", { name: "Join league" }));
   await screen.findByText(message);
   expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
-  expect(!!screen.queryByRole("link", { name: "View current plan" })).toBe(code === "ENTITLEMENT_REQUIRED");
+  expect(screen.queryByRole("link", { name: "View current plan" })).toBeNull();
 });
 
 it("sends a scheduling proposal without booking a court or marking the match scheduled", async () => {
@@ -310,7 +323,7 @@ async function enterScore(a: string, b: string) {
   await userEvent.type(playerB, b);
 }
 
-it("submits player-ordered sets and waits without allowing the same player to confirm", async () => {
+it("submits player-ordered sets and waits for the other report without a confirm step", async () => {
   const submit = vi.fn<Routes[string]>(() => ({
     ...waiting, scoreReports: [{ reportedByUserId: account.id, reportedAt: endsAt, sets }],
   }));
@@ -319,46 +332,33 @@ it("submits player-ordered sets and waits without allowing the same player to co
   expect(screen.getByText("Score summary: Set 1: 6–2")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Submit score" }));
   await screen.findByText("Your submitted score: Set 1: 6–2");
-  expect(screen.queryByRole("button", { name: "Confirm score" })).toBeNull();
+  expect(screen.getByText("Waiting for the other score report.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Submit score" })).toBeNull();
   expect(JSON.parse(String(submit.mock.lastCall?.[1]?.body))).toEqual({ sets });
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
 });
 
-it("confirms the other player’s exact score from a dialog and renders dual confirmation", async () => {
-  const submit = vi.fn<Routes[string]>(() => confirmed);
-  await openMatch(waiting, { "POST /matches/match/score-reports": submit });
-  await userEvent.click(screen.getByRole("button", { name: "Confirm score" }));
-  const dialog = within(screen.getByRole("dialog", { name: "Confirm this score?" }));
-  expect(dialog.getByText("Ace – Sam: Set 1: 6–2")).toBeTruthy();
-  await userEvent.click(dialog.getByRole("button", { name: "Confirm score" }));
-  await screen.findByText("Score confirmed by both players.");
-  expect(JSON.parse(String(submit.mock.lastCall?.[1]?.body))).toEqual({ sets });
-});
-
-it("rejects an equal dispute and sends different sets through the score-report endpoint", async () => {
+it("collects the second report without showing or prefilling the first", async () => {
   const submit = vi.fn<Routes[string]>(() => ({ ...waiting, status: "disputed" }));
   await openMatch(waiting, { "POST /matches/match/score-reports": submit });
-  await userEvent.click(screen.getByRole("button", { name: "Dispute score" }));
-  await enterScore("6", "2");
-  await userEvent.click(screen.getByRole("button", { name: "Submit different score" }));
-  await screen.findByText("Enter a different score to dispute the result.");
-  expect(submit).not.toHaveBeenCalled();
+  expect(screen.queryByText(/6–2/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Confirm score|Dispute score/ })).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Ace · Set 1" }).value).toBe("");
   await enterScore("3", "6");
-  await userEvent.click(screen.getByRole("button", { name: "Submit different score" }));
-  await screen.findByText("Score disputed. This result doesn’t count while it’s in review.");
+  await userEvent.click(screen.getByRole("button", { name: "Submit score" }));
+  await screen.findByText("The score reports differ. This result does not count while in review.");
   expect(JSON.parse(String(submit.mock.lastCall?.[1]?.body))).toEqual({ sets: [{ playerAGames: 3, playerBGames: 6 }] });
-  expect(screen.queryByRole("button", { name: "Confirm score" })).toBeNull();
 });
 
 it.each([
-  ["authorized_review", "Verified after review"], ["forfeit", "Resolved by forfeit."],
+  ["dual_confirmation", "Both score reports match"], ["authorized_review", "Verified after review"], ["forfeit", "Match forfeited."],
 ] as const)("renders a terminal %s result without score actions", async (resolution, message) => {
   await openMatch(waiting, { "/matches/match": () => ({ ...confirmed,
     status: resolution === "forfeit" ? "forfeited" : "confirmed",
     result: { ...confirmed.result, resolution, sets: resolution === "forfeit" ? [] : sets },
   }) });
   expect(screen.getAllByText(message).length).toBeGreaterThan(0);
-  expect(screen.queryByRole("button", { name: "Confirm score" })).toBeNull();
-  expect(screen.queryByText("Score confirmed by both players.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Submit score" })).toBeNull();
 });
 
 it("shows the participant identified by the server as the forfeit winner", async () => {
@@ -369,16 +369,128 @@ it("shows the participant identified by the server as the forfeit winner", async
   expect(screen.queryByText("Winner: Ace")).toBeNull();
 });
 
-it("refreshes a changed match instead of leaving a stale score confirmation available", async () => {
+it("refreshes a changed match instead of leaving a stale score form available", async () => {
   const detail = vi.fn().mockReturnValueOnce(waiting).mockReturnValue({ ...waiting, status: "disputed" });
   await openMatch(waiting, { "/matches/match": detail,
     "POST /matches/match/score-reports": () => fail("MATCH_STATE_CONFLICT", 409) });
-  await userEvent.click(screen.getByRole("button", { name: "Confirm score" }));
-  const dialog = within(screen.getByRole("dialog", { name: "Confirm this score?" }));
-  await userEvent.click(dialog.getByRole("button", { name: "Confirm score" }));
-  await screen.findByText("Score disputed. This result doesn’t count while it’s in review.");
+  await enterScore("6", "2");
+  await userEvent.click(screen.getByRole("button", { name: "Submit score" }));
+  await screen.findByText("The score reports differ. This result does not count while in review.");
   expect(detail).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("button", { name: "Confirm score" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Submit score" })).toBeNull();
+});
+
+it("blocks from a match, hides the fixture and reports without refetching it", async () => {
+  const block = vi.fn<Routes[string]>(() => ({ id: "block" }));
+  const report = vi.fn<Routes[string]>(() => ({ id: "report" }));
+  const detail = vi.fn(() => fixture);
+  const fetch = await openMatch(fixture, { "/matches/match": detail, "POST /safety/blocks": block, "POST /safety/reports": report,
+    "/matches": () => block.mock.calls.length ? page() : page(fixture) });
+  await userEvent.click(screen.getByRole("button", { name: "Block player" }));
+  await userEvent.click(within(screen.getByRole("dialog", { name: "Block this player?" })).getByRole("button", { name: "Block player" }));
+  await screen.findByRole("heading", { name: "Player blocked" });
+  await screen.findByText("No matches yet.");
+  expect(JSON.parse(String(block.mock.lastCall?.[1]?.body))).toEqual({ kind: "match", id: "match" });
+  expect(screen.queryByText(/Sam/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Block player" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Report" }));
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Reason" }).value).toBe("");
+  await userEvent.click(screen.getByRole("button", { name: "Send report" }));
+  await screen.findByText("Choose a reason.");
+  expect(report).not.toHaveBeenCalled();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Reason" }), "unsafe_conduct");
+  await userEvent.click(screen.getByRole("button", { name: "Send report" }));
+  await screen.findByText("Report sent.");
+  expect(JSON.parse(String(report.mock.lastCall?.[1]?.body))).toEqual({ target: { kind: "match", id: "match" }, reason: "unsafe_conduct" });
+  expect(new Headers(report.mock.lastCall?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
+  expect(detail).toHaveBeenCalledOnce();
+  expect(fetch.mock.calls.some(([path]) => path.includes("/safety/blocks?"))).toBe(false);
+});
+
+it("keeps report details and the idempotency key when a report fails ambiguously", async () => {
+  const report = vi.fn<Routes[string]>().mockReturnValueOnce(fail("UNKNOWN", 503)).mockReturnValue({ id: "report" });
+  await openMatch(fixture, { "POST /safety/reports": report });
+  await userEvent.click(screen.getByRole("button", { name: "Report" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Reason" }), "other");
+  await userEvent.type(screen.getByRole("textbox", { name: "Details (optional)" }), "No show");
+  await userEvent.click(screen.getByRole("button", { name: "Send report" }));
+  await screen.findByText("We couldn’t send your report. Try again.");
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Details (optional)" }).value).toBe("No show");
+  await userEvent.click(screen.getByRole("button", { name: "Send report" }));
+  await screen.findByText("Report sent.");
+  const keys = report.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys[0]).toBe(keys[1]);
+});
+
+it("offers block and report only on a Gauntlet run with an assigned opponent", async () => {
+  const block = vi.fn<Routes[string]>(() => ({ id: "block" }));
+  backend({ "/gauntlet/runs": () => page({ ...run, status: "in_progress", currentMatchId: "match" }), "POST /safety/blocks": block });
+  openPlay();
+  await userEvent.click(await screen.findByRole("tab", { name: "Gauntlet" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Block player" }));
+  await userEvent.click(within(screen.getByRole("dialog", { name: "Block this player?" })).getByRole("button", { name: "Block player" }));
+  await screen.findByRole("heading", { name: "Player blocked" });
+  expect(JSON.parse(String(block.mock.lastCall?.[1]?.body))).toEqual({ kind: "gauntlet_run", id: "run" });
+});
+
+it("hands off to report-only when an assigned run is no longer available", async () => {
+  const assigned = { ...run, status: "in_progress", currentMatchId: "match" };
+  let gone = false;
+  backend({ "/gauntlet/runs": () => gone ? page() : page(assigned),
+    "/gauntlet/runs/run": () => { gone = true; return fail("GAUNTLET_RUN_NOT_FOUND", 404); } });
+  openPlay();
+  await userEvent.click(await screen.findByRole("tab", { name: "Gauntlet" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Check status" }));
+  await screen.findByRole("heading", { name: "This run is unavailable." });
+  expect(screen.queryByRole("button", { name: "Block player" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Report" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Reason" })));
+});
+
+it("reads the owner enrollment after a replayed join before showing checkout", async () => {
+  sessionStorage.setItem("courtside:league:self:league:attempt", "original-key");
+  const stale = { ...confirmedEntry, divisionId: null, status: "pending", paymentState: "requires_action", retryable: true,
+    paymentAction: { type: "stripe_payment_element", clientSecret: "secret" } };
+  const create = vi.fn<Routes[string]>(() => stale);
+  const read = vi.fn<Routes[string]>().mockReturnValueOnce(fail("UNKNOWN", 503)).mockReturnValue(confirmedEntry);
+  backend({ "POST /leagues/league/enrollments": create, "/leagues/league/enrollments/entry": read });
+  openPlay();
+  await selectLeague();
+  await userEvent.click(screen.getByRole("button", { name: "Join league" }));
+  await screen.findByText("We couldn’t check your entry status.");
+  expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Join league" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("You’re in Summer League.");
+  expect(new Headers(create.mock.lastCall?.[1]?.headers).get("Idempotency-Key")).toBe("original-key");
+  expect(create).toHaveBeenCalledOnce();
+});
+
+it.each(["AGE_INELIGIBLE", "MINOR_COMPETITION_RESTRICTED"])(
+  "treats %s as a private restriction, without match card, join or opt-in", async (code) => {
+    backend({ "/matches": () => fail(code, 403) });
+    openPlay();
+    await screen.findByText(/Competition isn’t available for this account/);
+    expect(screen.queryByText("Your next match")).toBeNull();
+    expect(screen.queryByText("We couldn’t load your matches.")).toBeNull();
+    await selectLeague();
+    expect(screen.queryByRole("button", { name: "Join league" })).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Leaderboards" }));
+    await screen.findByText("Your activity is private.");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+it("reads a Court leaderboard with clubId and courtName and explains an unknown scope", async () => {
+  const rankings = vi.fn<Routes[string]>(() => fail("LEADERBOARD_SCOPE_NOT_FOUND", 404));
+  backend({ "/leaderboards": rankings, "/clubs": () => page({ id: "club", name: "Courtside Club" }) });
+  openPlay();
+  await userEvent.click(await screen.findByRole("tab", { name: "Leaderboards" }));
+  await userEvent.click(screen.getByRole("tab", { name: "Court" }));
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Club" }), "club");
+  await userEvent.type(screen.getByRole("textbox", { name: /Court name/ }), "Court 2");
+  await userEvent.click(screen.getByRole("button", { name: "View court rankings" }));
+  await screen.findByText("This ranking is unavailable.");
+  expect(rankings.mock.lastCall?.[0].search).toBe("?clubId=club&courtName=Court+2");
 });
 
 it("starts and cancels an unmatched Gauntlet run, keeping it in past runs", async () => {
@@ -386,12 +498,12 @@ it("starts and cancels an unmatched Gauntlet run, keeping it in past runs", asyn
   backend({ "POST /gauntlet/runs": () => run, "POST /gauntlet/runs/run/cancel": cancel });
   openPlay();
   await userEvent.click(await screen.findByRole("tab", { name: "Gauntlet" }));
-  await screen.findByText("No challenges available.");
+  await screen.findByText("No Gauntlet runs yet.");
   await userEvent.click(screen.getByRole("button", { name: "Start a run" }));
   await screen.findByRole("heading", { name: "Active runs" });
-  await userEvent.click(screen.getByRole("button", { name: "Cancel run" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel search" }));
   await screen.findByRole("heading", { name: "Past runs" });
-  expect(screen.getByText("Cancelled")).toBeTruthy();
+  expect(screen.getByText("Run canceled")).toBeTruthy();
   expect(cancel).toHaveBeenCalledOnce();
 });
 
@@ -403,7 +515,7 @@ it("refreshes Gauntlet progression from the run and opens the assigned match wit
   await userEvent.click(await screen.findByRole("tab", { name: "Gauntlet" }));
   await userEvent.click(await screen.findByRole("button", { name: "Check status" }));
   await screen.findByText("Completed matches: 2");
-  expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel search" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "View match" }));
   await screen.findByText("Gauntlet match · Sam");
   await userEvent.click(screen.getByRole("button", { name: "Back to Play" }));
@@ -443,9 +555,9 @@ it("uses authorized leaderboard rows for City and Club without guessing a viewer
     "/clubs": () => page({ id: "club", name: "Courtside Club" }) });
   openPlay();
   await userEvent.click(await screen.findByRole("tab", { name: "Leaderboards" }));
-  const toggle = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Show me on eligible leaderboards" });
+  const toggle = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Show me on leaderboards" });
   await userEvent.click(toggle);
-  await screen.findByText("You’re visible on eligible leaderboards.");
+  await screen.findByText("You’re visible on leaderboards.");
   expect(toggle.checked).toBe(true);
   await userEvent.type(screen.getByRole("textbox", { name: "City" }), "Austin");
   await userEvent.type(screen.getByRole("textbox", { name: "State" }), "TX");
@@ -472,7 +584,7 @@ it("handles a server age refusal for a non-minor account without offering an upg
   backend({ "PUT /leaderboards/me/visibility": () => fail("AGE_INELIGIBLE", 403) });
   openPlay();
   await userEvent.click(await screen.findByRole("tab", { name: "Leaderboards" }));
-  await userEvent.click(await screen.findByRole("checkbox", { name: "Show me on eligible leaderboards" }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "Show me on leaderboards" }));
   await screen.findByText("This account isn’t eligible to appear on leaderboards.");
   expect(screen.getByText("Your activity is private.")).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();

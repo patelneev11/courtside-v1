@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Tabs } from "@courtside/ui/web";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AuthError } from "@/lib/auth";
 import { isAmbiguous } from "@/lib/bookingAttempts";
 import { Feedback } from "./Phase2";
@@ -39,6 +39,52 @@ export function PlayTable({ label, headers, rows }: { label: string; headers: st
     <tbody role="rowgroup">{rows.map(({ key, cells }) => <tr key={key} role="row">{cells.map((cell, index) =>
       <td key={headers[index]} role="cell"><span className="cs-play-cell-label" aria-hidden="true">{headers[index]}</span>{cell}</td>)}</tr>)}</tbody>
   </table>;
+}
+
+// Moves focus to the closest surviving region when an action unmounts or disables the focused control.
+export function useKeepFocus<T extends HTMLElement>() {
+  const root = useRef<T>(null);
+  useEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    let last: HTMLElement | null = null;
+    let fallback: HTMLElement | null = null;
+    let regions: HTMLElement[] = [];
+    const usable = (element: HTMLElement) => element.isConnected && !element.matches(":disabled") && !element.closest("[hidden]");
+    function track(event: Event) {
+      const target = event.target as HTMLElement;
+      if (target === fallback) return;
+      fallback = null;
+      last = node!.contains(target) ? target : null;
+      regions = [];
+      for (let parent = last?.parentElement; parent && node!.contains(parent); parent = parent.parentElement) {
+        if (parent.hasAttribute("tabindex")) regions.push(parent);
+      }
+    }
+    function release(event: Event) {
+      if (!node!.contains(event.target as Node)) last = fallback = null;
+    }
+    const observer = new MutationObserver(() => {
+      const active = document.activeElement;
+      if (!last || (active && active !== document.body && active !== last && active !== fallback)) return;
+      if (usable(last)) {
+        if (active !== last) last.focus();
+        fallback = null;
+      } else if (!fallback || active !== fallback) {
+        fallback = regions.find(usable) ?? node;
+        fallback.focus();
+      }
+    });
+    document.addEventListener("focusin", track);
+    document.addEventListener("pointerdown", release);
+    observer.observe(node, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "hidden"] });
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("focusin", track);
+      document.removeEventListener("pointerdown", release);
+    };
+  }, []);
+  return root;
 }
 
 export const errorCode = (error: unknown) => error instanceof AuthError ? error.code : "";

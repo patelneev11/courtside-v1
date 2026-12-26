@@ -122,6 +122,10 @@ export type ClipFeedback = {
 };
 type Pagination = { cursor?: string; limit?: number };
 type Location = { city?: string; state?: string };
+export type SafetyTarget = { kind: "profile" | "feed_post" | "gauntlet_run" | "match"; id: string };
+export type CreateSafetyReportInput = {
+  target: SafetyTarget; reason: "harassment" | "unsafe_conduct" | "inappropriate_content" | "other"; details?: string;
+};
 export type LeaderboardQuery = Pagination & (
   | { city: string; state: string; clubId?: never; courtName?: never }
   | { clubId: string; courtName?: string; city?: never; state?: never }
@@ -270,5 +274,8 @@ export const api = {
   leaderboardVisibility: () => get<LeaderboardVisibility>("/leaderboards/me/visibility"),
   setLeaderboardVisibility: (input: LeaderboardVisibilityInput, key: WriteKey) =>
     writeJson<LeaderboardVisibility>("/leaderboards/me/visibility", "PUT", input, key),
+  createSafetyBlock: (target: SafetyTarget, key: WriteKey) => writeJson<{ id: string }>("/safety/blocks", "POST", target, key),
+  createSafetyReport: (input: CreateSafetyReportInput, key: WriteKey) =>
+    writeJson<{ id: string }>("/safety/reports", "POST", input, key),
   logout: async () => { await write("/auth/logout", "POST"); },
 };

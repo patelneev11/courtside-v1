@@ -107,8 +107,11 @@ export function Locked({ name }: { name: string }) {
   </div>;
 }
 
-export const money = (cents: number, currency = "USD") =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
+export function money(amountMinor: number, currency = "USD") {
+  const formatter = new Intl.NumberFormat("en-US", { style: "currency", currency });
+  const { maximumFractionDigits = 2 } = formatter.resolvedOptions();
+  return formatter.format(amountMinor / 10 ** maximumFractionDigits);
+}
 export const day = (iso: string, timeZone?: string) =>
   new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone }).format(new Date(iso));
 export const time = (iso: string, timeZone?: string) =>

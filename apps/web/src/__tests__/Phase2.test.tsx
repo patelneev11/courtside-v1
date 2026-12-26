@@ -8,6 +8,7 @@ import { Classes } from "@/components/Classes";
 import { CoachDashboard } from "@/components/CoachDashboard";
 import { CoachDirectory } from "@/components/Coaches";
 import { Courts } from "@/components/Courts";
+import { money } from "@/components/Phase2";
 import { CoachCard, PlayerCard } from "@/components/ProfileCards";
 import { TennisBag } from "@/components/TennisBag";
 import type { Account, Booking, Club, CoachProfile, CourtSlot, PlayerProfile } from "@/lib/api";
@@ -72,6 +73,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
   route.router.replace.mockClear();
   localStorage.clear();
+});
+
+it.each([
+  [2750, "USD", "$27.50"],
+  [2750, "JPY", "¥2,750"],
+  [2750, "KWD", "KWD\u00a02.750"],
+])("formats %d minor units in %s", (amount, currency, formatted) => {
+  expect(money(amount, currency)).toBe(formatted);
 });
 
 it("waits for session, exposes one active navigation item and moves between Book tabs with arrow keys", async () => {

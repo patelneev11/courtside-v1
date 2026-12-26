@@ -138,6 +138,7 @@ BEGIN
   PERFORM pg_temp.expect_denied('UPDATE app.court_holds SET status = ''released''');
   PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.coach_classes WHERE id = %L', public_class), 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes', 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.coach_classes WHERE id = %L', private_class), 0);
   PERFORM pg_temp.expect_denied('SELECT class_code FROM app.coach_classes');
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_bookings', 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_lessons', 1);
@@ -234,7 +235,9 @@ BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.coach_reviews SET rating = 1 WHERE is_public', 0);
   PERFORM pg_temp.expect_denied('UPDATE app.coach_reviews SET is_public = true');
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.player_bag_items', 1);
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes', 2);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000003'' AND NOT is_public', 1);
   PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.class_waitlists (class_id, player_id) VALUES (%L, %L)', public_class, other_player));
   PERFORM pg_temp.expect_rows(format(
@@ -367,6 +370,8 @@ BEGIN
     ends_at = ''2024-06-15 14:00-05'' WHERE class_code = ''pilot-rally''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.coach_lessons SET status = ''completed'',
     starts_at = ''2024-06-16 11:00-05'', ends_at = ''2024-06-16 12:00-05'' WHERE status = ''requested''', 1);
+  PERFORM pg_temp.expect_rows('INSERT INTO app.class_waitlists (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000003'', ''00000000-0000-4000-8000-000000000001'')', 1);
   BEGIN
     INSERT INTO app.refunds (payment_id, payer_id, amount_cents)
     VALUES ('27000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', 100);
@@ -386,6 +391,8 @@ DECLARE
   player constant uuid := '00000000-0000-4000-8000-000000000001';
   coach constant uuid := '00000000-0000-4000-8000-000000000003';
 BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000003'' AND NOT is_public', 1);
   PERFORM pg_temp.expect_rows(format(
     'INSERT INTO app.coach_reviews (player_id, coach_id, lesson_id, rating, comment)
      SELECT %L, coach_id, id, 5, ''Serve review'' FROM app.coach_lessons WHERE notes = ''Serve practice''',
@@ -405,6 +412,7 @@ BEGIN
 END;
 $$;
 \echo 'PASS: verified reviews require a completed lesson or attended class and hide authorship'
+\echo 'PASS: roster and waitlist members can see their invite-only classes'
 
 RESET ROLE;
 

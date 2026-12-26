@@ -433,8 +433,30 @@ CREATE POLICY coach_lessons_cancel_participants ON app.coach_lessons FOR UPDATE 
   USING (app.current_user_id() IN (player_id, coach_id) AND status IN ('requested', 'confirmed'))
   WITH CHECK (app.current_user_id() IN (player_id, coach_id) AND status = 'cancelled');
 
+CREATE POLICY class_rosters_read_for_membership_check ON app.class_rosters FOR SELECT TO CURRENT_USER
+  USING (player_id = app.current_user_id());
+CREATE POLICY class_waitlists_read_for_membership_check ON app.class_waitlists FOR SELECT TO CURRENT_USER
+  USING (player_id = app.current_user_id());
+
+CREATE FUNCTION app.has_class_membership(target_class_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+  SELECT EXISTS (
+    SELECT FROM app.class_rosters WHERE class_id = target_class_id AND player_id = app.current_user_id()
+  ) OR EXISTS (
+    SELECT FROM app.class_waitlists WHERE class_id = target_class_id AND player_id = app.current_user_id()
+  );
+$$;
+
+REVOKE ALL ON FUNCTION app.has_class_membership(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.has_class_membership(uuid) TO courtside_app;
+
 CREATE POLICY coach_classes_read_visible ON app.coach_classes FOR SELECT TO courtside_app
-  USING (coach_id = app.current_user_id() OR (
+  USING (
+    coach_id = app.current_user_id()
+    OR app.has_class_membership(id)
+    OR (
     app.current_user_id() IS NOT NULL AND status = 'published' AND is_public
     AND EXISTS (SELECT FROM app.coach_directory WHERE user_id = coach_id)
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))

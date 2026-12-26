@@ -30,10 +30,10 @@ export async function signUp(input: SignUpInput) {
 }
 
 export async function signIn(email: string, password: string) {
-  await post("/auth/login", { email, password, transport: "cookie" }, await csrfHeaders());
+  await post("/auth/login", { email, password, transport: "cookie" }, await loginCsrfHeaders());
 }
 
-export async function csrfHeaders(): Promise<Record<string, string>> {
+async function loginCsrfHeaders(): Promise<Record<string, string>> {
   const { csrfToken } = await (await request("/auth/csrf")).json();
   return { "X-CSRF-Token": csrfToken };
 }

@@ -1,4 +1,4 @@
-import { csrfHeaders, request, type Role } from "./auth";
+import { AuthError, request, type Role } from "./auth";
 
 type Timestamps = { createdAt: string; updatedAt: string };
 export type Account = Timestamps & {
@@ -70,10 +70,12 @@ async function get<T>(path: string, query?: Record<string, string | number | und
 }
 
 async function write(path: string, method: "POST" | "PATCH" | "PUT", body?: object, idempotencyKey?: string) {
+  const { csrfToken } = await get<{ csrfToken: string | null }>("/auth/session");
+  if (typeof csrfToken !== "string" || !csrfToken) throw new AuthError("CSRF_INVALID");
   return request(path, {
     method,
     headers: {
-      ...await csrfHeaders(),
+      "X-CSRF-Token": csrfToken,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(idempotencyKey === undefined ? {} : { "Idempotency-Key": idempotencyKey }),
     },

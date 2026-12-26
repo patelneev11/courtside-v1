@@ -18,11 +18,11 @@ it.each([
   ["/bookings", () => api.createBooking({ kind: "court", clubId: "club", slotRef: "abc" }, "attempt"), { kind: "court", clubId: "club", slotRef: "abc" }],
   ["/classes/join-by-code", () => api.joinClassByCode("ACE", "attempt"), { code: "ACE" }],
   ["/bookings/id/cancel", () => api.cancelBooking("id", "attempt"), undefined],
-])("sends CSRF and the caller's idempotency key to %s", async (path, run, body) => {
+])("sends session CSRF and the caller's idempotency key to %s", async (path, run, body) => {
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" })).mockResolvedValueOnce(Response.json({ status: "pending" }));
   vi.stubGlobal("fetch", fetch);
   await expect(run()).resolves.toEqual({ status: "pending" });
-  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/csrf", undefined);
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store" });
   expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1" + path, {
     method: "POST",
     headers: { "X-CSRF-Token": "token", "Idempotency-Key": "attempt", ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -41,5 +41,13 @@ it("handles a bodyless logout response", async () => {
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" })).mockResolvedValueOnce(new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", fetch);
   await expect(api.logout()).resolves.toBeUndefined();
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store" });
   expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/auth/logout", { method: "POST", headers: { "X-CSRF-Token": "token" }, body: undefined });
+});
+
+it("does not write without a cookie session CSRF token", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: null }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.savePlayer({ displayName: "Ace" })).rejects.toMatchObject({ code: "CSRF_INVALID" });
+  expect(fetch).toHaveBeenCalledOnce();
 });

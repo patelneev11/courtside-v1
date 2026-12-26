@@ -52,7 +52,7 @@ function backend(routes: Routes) {
     const path = input.replace("/api/v1", "").split("?")[0];
     const method = init?.method ?? "GET";
     const route = routes[`${method} ${path}`] ?? routes[path];
-    const payload = route ? route(init) : path === "/auth/csrf" ? { csrfToken: "csrf" } : fail("NOT_MOCKED", 500);
+    const payload = route ? route(init) : path === "/auth/session" ? { csrfToken: "session-csrf" } : fail("NOT_MOCKED", 500);
     return payload instanceof Response ? payload : Response.json(payload);
   });
   vi.stubGlobal("fetch", mock);

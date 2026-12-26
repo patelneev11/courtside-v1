@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema } from "@courtside/ai-coach";
 import { z } from "zod";
-import type { CoachOptions } from "./ai-coach-routes.js";
+import { admissionErrors, secondsToNextUtcMonth, type CoachOptions } from "./ai-coach-routes.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import type { AccountRecord } from "./db/types.js";
 import { created, noContent, ok, parse, requireAdult, route, type Mutate } from "./phase-http.js";
@@ -35,15 +35,15 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
     if (!configured) throw new ApiError("ENTITLEMENT_REQUIRED");
     const parsed = admissionTermsSchema.safeParse(configured);
     if (!parsed.success) throw new ApiError("AI_COACH_CAPACITY_UNAVAILABLE");
-    return parsed.data.limits;
+    return parsed.data;
   }
 
   return [
     route("PUT", "/ai-coach/consent", async (ctx) => {
       const input = parse(consentInput, await ctx.readJson());
-      return mutate(ctx, input, async () => {
+      return mutate(ctx, input, async (scope) => {
         await store.lock(ctx.actor.id);
-        await store.grant(ctx.actor.id);
+        await store.grant(ctx.actor.id, scope);
         return noContent;
       }, { limited: true, authorize: () => {
         requireAdult(ctx.actor, "MINOR_AI_COACH_RESTRICTED");
@@ -57,7 +57,7 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
     }, { limited: true, rateLimit: limitWithdrawal })),
     route("POST", "/ai-coach/clips/uploads", async (ctx) => {
       const input = parse(clipUploadRequestSchema, await ctx.readJson());
-      const limits = terms(ctx.actor);
+      const { limits } = terms(ctx.actor);
       return mutate(ctx, input, async () => {
         if (input.sizeBytes > limits.maxClipBytes) throw new ApiError("VALIDATION_ERROR");
         const clip = await store.upload(ctx.actor.id, await store.requireConsent(ctx.actor.id), input);
@@ -70,17 +70,27 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
     }),
     route("POST", "/ai-coach/jobs", async (ctx) => {
       const uploadId = parse(createClipJobInputSchema, await ctx.readJson()).uploadId.toLowerCase();
-      const limits = terms(ctx.actor);
+      const admission = terms(ctx.actor);
+      const { limits } = admission;
       return mutate(ctx, { uploadId }, async () => {
         const grant = await store.requireConsent(ctx.actor.id);
         const clip = await store.ownedClip(ctx.actor.id, uploadId, grant);
         const duplicate = await store.duplicate(uploadId, ctx.actor.id);
-        if (duplicate) return { status: 202, body: { jobId: duplicate }, location: `/api/v1/ai-coach/jobs/${duplicate}` };
+        const accepted = (jobId: string) => ({ status: 202, body: { jobId }, location: `/api/v1/ai-coach/jobs/${jobId}` });
+        if (duplicate) return accepted(duplicate);
         if (clip.expires_at && +clip.expires_at <= Date.now()) throw new ApiError("CLIP_UPLOAD_EXPIRED");
         if (clip.status !== "ready") throw new ApiError("CLIP_UPLOAD_INCOMPLETE");
         if (!clip.duration_ms || clip.duration_ms < 3 || clip.duration_ms > limits.maxClipDurationMs ||
           Number(clip.size_bytes) > limits.maxClipBytes) throw new ApiError("CLIP_INVALID");
-        throw new ApiError("AI_COACH_CAPACITY_UNAVAILABLE");
+        const now = Date.now();
+        const result = await store.admit(ctx.actor.id, uploadId, admission, now);
+        if ("reason" in result) {
+          if (result.reason === "quota_exhausted" || result.reason === "user_spend_cap") {
+            ctx.response.setHeader("Retry-After", secondsToNextUtcMonth(now));
+          }
+          throw new ApiError(admissionErrors[result.reason]);
+        }
+        return accepted(result.jobId);
       }, { limited: true, authorize: async (replay) => {
         await store.lock(ctx.actor.id);
         const grant = await store.requireConsent(ctx.actor.id);
@@ -99,8 +109,13 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
       });
     })),
     route("GET", "/ai-coach/jobs/:id", async ({ actor }, rawId) => {
-      const job = await store.job(actor.id, parse(uuid, rawId).toLowerCase());
+      const id = parse(uuid, rawId).toLowerCase();
+      let job = await store.job(actor.id, id);
       requireAdult(actor, "MINOR_AI_COACH_RESTRICTED");
+      if ((job.status === "queued" || job.status === "running") && +job.deadline_at <= Date.now()) {
+        await store.expireOverdue(id, Date.now());
+        job = await store.job(actor.id, id);
+      }
       const failureCode = job.failure_code === "CONSENT_REVOKED" ? job.failure_code
         : job.status === "failed" ? "ANALYSIS_FAILED" : job.status === "expired" ? "DEADLINE_EXCEEDED" : null;
       return ok({

@@ -23,9 +23,11 @@ export class PostgresPhaseReceipts implements PhaseReceipts {
 
   async receipt(key: string) {
     const { client, ownerId, operation } = this.transaction.getStore()!;
-    if (operation !== "phase:PUT:/api/v1/ai-coach/consent") await client.query(
+    // atomic() holds this key's lock, so an uncompleted row here was abandoned by its writer.
+    await client.query(
       `DELETE FROM app.idempotency_keys WHERE user_id = $1 AND operation = $2 AND key = $3
-        AND completed_at <= statement_timestamp() - interval '24 hours'`, [ownerId, operation, key],
+        AND (completed_at IS NULL OR ($4 AND completed_at <= statement_timestamp() - interval '24 hours'))`,
+      [ownerId, operation, key, operation !== "phase:PUT:/api/v1/ai-coach/consent"],
     );
     const { rows: [row] } = await client.query<{ request_fingerprint: string; response_body: Reply | null }>(
       `SELECT request_fingerprint, response_body FROM app.idempotency_keys

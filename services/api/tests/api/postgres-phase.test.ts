@@ -126,10 +126,9 @@ it.skipIf(!configured)("restarts with durable private sessions, social interacti
       await phaseAsUser(app, owner.id, (db) => db.query(
         "INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES ($1, 'health_data', 'test')", [owner.id],
       ));
-      const { rows: [provider] } = await service.query<{ manual: boolean }>(`SELECT pg_get_constraintdef(oid) LIKE '%manual%' AS manual
-        FROM pg_constraint WHERE conrelid = 'app.session_health_metrics'::regclass AND conname = 'session_health_metrics_provider_check'`);
-      const metric = await status(request(base, "/sessions", owner, "POST", { ...session, distanceMeters: 100 }), provider.manual ? 201 : 503);
-      if (provider.manual) expect(await metric.json()).toMatchObject({ distanceMeters: 100 });
+      const metric = await status(request(base, "/sessions", owner, "POST", { ...session, distanceMeters: 100 }), 201);
+      const { id: metricId } = await metric.json();
+      expect(await (await status(request(base, `/sessions/${metricId}`, owner), 200)).json()).toMatchObject({ distanceMeters: 100 });
     });
     await serve(async (base) => {
       await status(request(base, `/ai-coach/clips/${ids.clipId}`, owner, "DELETE", undefined, "clip-delete"), 204);

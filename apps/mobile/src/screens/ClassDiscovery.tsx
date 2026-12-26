@@ -42,7 +42,7 @@ export function ClassDiscovery({ token, canBook, onSelect, onCoach, onBooking, b
       </> : <>
         {canBook ? <Card>
           <View style={{ gap: spacing.sm }}>
-            <AuthInput label="Class code" value={code} autoCapitalize="characters" autoCorrect={false}
+            <AuthInput label="Class code" value={code} autoCapitalize="none" autoCorrect={false}
               onChangeText={setCode} />
             <Button disabled={!code.trim()} onPress={() => {
               onSelect({ item: { kind: "class-code", code: code.trim() }, title: "Class by invitation" });

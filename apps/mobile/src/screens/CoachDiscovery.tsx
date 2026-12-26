@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { View } from "react-native";
-import { Alert, Button, Card, Input, Text } from "@courtside/ui/native";
-import { spacing } from "@courtside/ui/tokens";
+import { Platform, Pressable, View } from "react-native";
+import { Alert, Badge, Button, Card, Input, Text } from "@courtside/ui/native";
+import { minTouchTarget, spacing } from "@courtside/ui/tokens";
 import { getCoach, listCoaches, getCoachAvailability, type LessonSlot, type PublicCoach } from "../api/bookings";
 import { ApiError } from "../api/client";
 import { useBookingPage } from "./booking-discovery";
@@ -122,9 +122,23 @@ export function CoachDiscovery({ homeCity, homeState, onCoach, coachId, ...props
         ) : <>
           <View accessibilityLiveRegion="polite"><Text>{list.page.items.length} coaches found</Text></View>
           {list.page.items.map((coach) => {
-            const label = [name(coach), location(coach), rate(coach), ...coach.certifications].filter(Boolean).join(", ");
-            return <Button key={coach.userId} variant="secondary"
-              onPress={() => onCoach(coach.userId)}>View coach profile for {label}</Button>;
+            const label = [name(coach), location(coach), rate(coach), ...coach.certifications].filter(Boolean).join(" ");
+            return <Pressable key={coach.userId} accessible accessibilityRole="link" onPress={() => onCoach(coach.userId)}
+              {...(Platform.OS === "web" ? { onKeyDown: (event: KeyboardEvent) => {
+                if (event.key === "Enter") { event.preventDefault(); onCoach(coach.userId); }
+              } } : { accessibilityLabel: label })}
+              style={{ minHeight: minTouchTarget, minWidth: minTouchTarget }}>
+              <Card>
+                <View style={{ gap: spacing.sm }}>
+                  <Text variant="subheading">{name(coach)}</Text>
+                  {!!location(coach) && <Text>{location(coach)}</Text>}
+                  {!!rate(coach) && <Text>{rate(coach)}</Text>}
+                  {!!coach.certifications.length && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs }}>
+                    {coach.certifications.map((certification, index) => <Badge key={index}>{certification}</Badge>)}
+                  </View>}
+                </View>
+              </Card>
+            </Pressable>;
           })}
           {list.page.nextCursor && <Button loading={list.busy} onPress={() => { void list.more(); }}>More coaches</Button>}
         </>}

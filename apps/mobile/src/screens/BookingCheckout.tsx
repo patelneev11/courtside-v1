@@ -98,7 +98,7 @@ export function BookingCheckout({ token, canBook, tier, choice, booking, isMinor
           ) : choice && (
             <>
               <Text>Continue to reserve this time and see the final price. If no payment is required, the booking may confirm immediately.</Text>
-              <Button size="lg" loading={busy} disabled={!!pending && !sameAttempt || !!retryAt || error?.code === "IDEMPOTENCY_CONFLICT"}
+              <Button size="lg" loading={busy} disabled={!!pending && !sameAttempt || !!retryAt}
                 onPress={() => onReserve(choice)}>
                 {busy ? "Loading price…" : sameAttempt ? "Check status" : kind === "class-code" ? "Join class" : "Reserve and check price"}
               </Button>

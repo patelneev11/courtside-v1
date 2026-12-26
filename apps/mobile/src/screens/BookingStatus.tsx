@@ -37,9 +37,9 @@ export function BookingDetails({ booking, choice }: { booking: Booking; choice?:
   );
 }
 
-export function BookingStatus({ token, initial, choice, onDone, onBookings, onResume }: {
+export function BookingStatus({ token, initial, choice, onDone, onBookings, onResume, onUpdate }: {
   token: string; initial: Booking; choice?: BookingChoice; onDone: () => void; onBookings: () => void;
-  onResume: (booking: Booking) => void;
+  onResume: (booking: Booking) => void; onUpdate: (booking: Booking) => void;
 }) {
   const [booking, setBooking] = useState(initial);
   const [loading, setLoading] = useState(false);
@@ -50,18 +50,20 @@ export function BookingStatus({ token, initial, choice, onDone, onBookings, onRe
     let active = true;
     const timer = setTimeout(() => {
       getBooking(token, booking.id).then(
-        (result) => { if (active) { setBooking(result); setError(false); } },
+        (result) => { if (active) { setBooking(result); onUpdate(result); setError(false); } },
         () => { if (active) setError(true); },
       );
     }, 5000);
     return () => { active = false; clearTimeout(timer); };
-  }, [booking, loading, token, unsettled]);
+  }, [booking, loading, onUpdate, token, unsettled]);
 
   async function checkStatus() {
     setLoading(true);
     setError(false);
     try {
-      setBooking(await getBooking(token, booking.id));
+      const result = await getBooking(token, booking.id);
+      setBooking(result);
+      onUpdate(result);
     } catch {
       setError(true);
     } finally {

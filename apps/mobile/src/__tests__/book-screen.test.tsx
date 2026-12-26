@@ -194,6 +194,39 @@ describe("Book", () => {
     expect(button("Choose another time")).toBeTruthy();
   });
 
+  it("keeps the same reservation identity when returning to a payable pending booking", async () => {
+    await enterCheckout();
+    fetchMock.mockResolvedValueOnce(Response.json(pending)).mockResolvedValueOnce(page([pending]));
+    click("Reserve and check price");
+    await screen.findByRole("button", { name: /^Pay / });
+    click("Check booking status");
+    click("View my bookings");
+    await screen.findByRole("button", { name: /View details for booking/ });
+    click("Back to Book");
+    fireEvent.click(await screen.findByRole("button", { name: /Court 1, Riverside/ }));
+    click("Continue to payment");
+    fetchMock.mockResolvedValueOnce(Response.json(pending));
+    click("Reserve and check price");
+    await screen.findByRole("button", { name: /^Pay / });
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(new Headers(writes[0][1]?.headers).get("Idempotency-Key")).toBeTruthy();
+    expect(fetchMock.mock.lastCall?.[0]).toMatch(/\/bookings\/booking-1$/);
+  });
+
+  it("recovers an idempotency conflict with the original request and key", async () => {
+    await enterCheckout();
+    fetchMock.mockResolvedValueOnce(apiError("IDEMPOTENCY_CONFLICT", 409)).mockResolvedValueOnce(Response.json(booking));
+    click("Reserve and check price");
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    expect(await screen.findByText("You're booked.")).toBeTruthy();
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(2);
+    expect(writes[1][1]?.body).toBe(writes[0][1]?.body);
+    expect(new Headers(writes[1][1]?.headers).get("Idempotency-Key"))
+      .toBe(new Headers(writes[0][1]?.headers).get("Idempotency-Key"));
+  });
+
   it("lists My bookings, keeps a booking, retries cancellation, and moves the refunded booking to Past", async () => {
     fetchMock.mockResolvedValueOnce(page([booking])).mockResolvedValueOnce(Response.json(booking))
       .mockResolvedValueOnce(apiError("CANCELLATION_NOT_ALLOWED", 409))
@@ -230,8 +263,10 @@ describe("Book", () => {
     expect(await screen.findByText("Cancellation is being confirmed.")).toBeTruthy();
     expect(screen.getByText("Confirmed")).toBeTruthy();
     expect(announce).toHaveBeenCalledWith("Cancellation is being confirmed.");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull());
     click("Check status");
     await waitFor(() => expect(screen.queryByText("Cancellation is being confirmed.")).toBeNull());
+    expect(button("Cancel booking")).toBeTruthy();
   });
 
   it("opens a public coach profile, chooses a lesson time and submits the lesson to shared checkout", async () => {
@@ -246,7 +281,10 @@ describe("Book", () => {
       .mockResolvedValueOnce(Response.json({ ...booking, item }));
     render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     fireEvent.click(screen.getByRole("tab", { name: "Coaches" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^View coach profile for Court Coach/ }));
+    const card = await screen.findByRole("link", { name: /^Court Coach.*Cambridge, MA.*From \$35\.00\/hr.*PTR$/ });
+    expect(within(card).getByText("Court Coach")).toBeTruthy();
+    expect(within(card).getByText("PTR")).toBeTruthy();
+    fireEvent.click(card);
     fireEvent.click(await screen.findByRole("button", { name: /^4:00 PM · \$20.00, Court Coach,/ }));
     expect(screen.getByText("Local coach")).toBeTruthy();
     click("Book lesson");
@@ -269,7 +307,7 @@ describe("Book", () => {
     const coach = { userId: "coach-1", displayName: "Court Coach", certifications: [], hourlyRateCents: null };
     fetchMock.mockResolvedValueOnce(page([coach])).mockResolvedValueOnce(Response.json(coach));
     click("Find coaches");
-    fireEvent.click(await screen.findByRole("button", { name: /^View coach profile for Court Coach/ }));
+    fireEvent.click(await screen.findByRole("link", { name: "Court Coach" }));
     expect(await screen.findByText(/under 18 can't book one-on-one lessons/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Book lesson" })).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(4);
@@ -299,14 +337,16 @@ describe("Book", () => {
     click("Back to classes");
     expect(await screen.findByText(/You haven't joined a class/)).toBeTruthy();
     expect((button("Find class") as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Class code"), { target: { value: "  TESTCODE  " } });
+    const code = screen.getByLabelText("Class code");
+    expect(code.getAttribute("autocapitalize")).toBe("none");
+    fireEvent.change(code, { target: { value: "  TestCode  " } });
     click("Find class");
     click("Join class");
     expect(await screen.findByText(/That code didn't match a class/)).toBeTruthy();
     click("Join class");
     expect(await screen.findByText("You're booked.")).toBeTruthy();
     const [first, second] = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/classes/join-by-code"));
-    expect(JSON.parse(first[1]?.body as string)).toEqual({ code: "TESTCODE" });
+    expect(JSON.parse(first[1]?.body as string)).toEqual({ code: "TestCode" });
     expect(new Headers(first[1]?.headers).get("Idempotency-Key")).toBe(new Headers(second[1]?.headers).get("Idempotency-Key"));
   });
 

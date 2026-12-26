@@ -14,8 +14,8 @@ const segments = [["upcoming", "Upcoming"], ["past", "Past"]] as const;
 const upcoming = (item: Booking) => Date.parse(item.endsAt) > Date.now() &&
   (item.status === "confirmed" || item.status === "pending" || item.status === "cancellation_pending");
 
-export function MyBookings({ token, onBack, onResume }: {
-  token: string; onBack: () => void; onResume: (booking: Booking) => void;
+export function MyBookings({ token, onBack, onResume, onUpdate }: {
+  token: string; onBack: () => void; onResume: (booking: Booking) => void; onUpdate: (booking: Booking) => void;
 }) {
   const [page, setPage] = useState<Page<Booking>>();
   const [attempt, setAttempt] = useState(0);
@@ -37,6 +37,7 @@ export function MyBookings({ token, onBack, onResume }: {
   }, [token, attempt]);
 
   function updateBooking(booking: Booking) {
+    onUpdate(booking);
     setSelected(booking);
     setPage((old) => old ? { ...old, items: old.items.map((item) => item.id === booking.id ? booking : item) } : old);
   }
@@ -57,7 +58,7 @@ export function MyBookings({ token, onBack, onResume }: {
   }
 
   async function cancel() {
-    if (!selected || busy) return;
+    if (!selected || busy || uncertain || selected.status === "cancellation_pending") return;
     key.current ??= bookingKey();
     setBusy(true);
     setError(undefined);
@@ -76,7 +77,7 @@ export function MyBookings({ token, onBack, onResume }: {
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === "CANCELLATION_NOT_ALLOWED") {
         setError("This booking cannot be cancelled.");
-      } else if (cause instanceof ApiError && (cause.status >= 500 || ["NETWORK_ERROR", "REQUEST_TIMEOUT", "IDEMPOTENCY_IN_PROGRESS"].includes(cause.code))) {
+      } else if (cause instanceof ApiError && (cause.status >= 500 || ["NETWORK_ERROR", "REQUEST_TIMEOUT", "IDEMPOTENCY_IN_PROGRESS", "IDEMPOTENCY_CONFLICT"].includes(cause.code))) {
         setUncertain(true);
         setDialog(false);
       } else {
@@ -112,11 +113,11 @@ export function MyBookings({ token, onBack, onResume }: {
       {selected ? (
         <>
           <BookingDetails booking={selected} />
-          {selected.status === "pending" && selected.paymentAction && <Button onPress={() => onResume(selected)}>Resume payment</Button>}
+          {!uncertain && selected.status === "pending" && selected.paymentAction && <Button onPress={() => onResume(selected)}>Resume payment</Button>}
           {(uncertain || selected.status === "pending" || selected.status === "cancellation_pending") && (
             <Button variant="secondary" loading={busy} onPress={() => { void openBooking(selected); }}>Check status</Button>
           )}
-          {(selected.status === "pending" || selected.status === "confirmed") && Date.parse(selected.startsAt) > Date.now() && (
+          {!uncertain && (selected.status === "pending" || selected.status === "confirmed") && Date.parse(selected.startsAt) > Date.now() && (
             <Button variant="secondary" disabled={busy} onPress={() => { setDialog(true); setError(undefined); }}>Cancel booking</Button>
           )}
           <Button variant="ghost" disabled={busy} onPress={() => { setSelected(undefined); setError(undefined); setSuccess(undefined); setUncertain(false); }}>Back to my bookings</Button>

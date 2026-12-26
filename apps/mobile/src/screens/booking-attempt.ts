@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ApiError } from "../api/client";
-import { createBooking, joinClassByCode, type Booking } from "../api/bookings";
+import { createBooking, getBooking, joinClassByCode, type Booking } from "../api/bookings";
 import type { BookingChoice } from "./court-format";
 
 export const bookingKey = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -13,7 +13,8 @@ function unresolved(error: unknown) {
     error.code === "IDEMPOTENCY_IN_PROGRESS" || error.code === "IDEMPOTENCY_CONFLICT";
 }
 
-export function useBookingAttempt(token: string, getKey: (request: BookingRequest) => string, onResult: (booking: Booking) => void) {
+export function useBookingAttempt(token: string, getIdentity: (request: BookingRequest) => { key: string; bookingId?: string },
+  onResult: (booking: Booking) => void) {
   const active = useRef<string | null>(null);
   const writing = useRef(false);
   const [pending, setPending] = useState<BookingRequest>();
@@ -25,22 +26,21 @@ export function useBookingAttempt(token: string, getKey: (request: BookingReques
   async function submit(request: BookingRequest) {
     const id = JSON.stringify(request);
     if (writing.current || retryAt > Date.now() || (active.current && active.current !== id)) return;
-    if (error?.code === "IDEMPOTENCY_CONFLICT") return;
-    const key = getKey(request);
+    const { key, bookingId } = getIdentity(request);
     active.current = id;
     writing.current = true;
     setBusy(true);
     setError(undefined);
     setRetryReady(false);
     try {
-      const result = request.kind === "class-code"
+      const result = bookingId ? await getBooking(token, bookingId) : request.kind === "class-code"
         ? await joinClassByCode(token, request.code, key)
         : await createBooking(token, request, key);
       active.current = null;
       setPending(undefined);
       onResult(result);
     } catch (cause) {
-      const uncertain = unresolved(cause);
+      const uncertain = !!bookingId || unresolved(cause);
       setError(cause instanceof ApiError ? cause : undefined);
       if (uncertain) {
         setPending(request);
@@ -59,7 +59,15 @@ export function useBookingAttempt(token: string, getKey: (request: BookingReques
     }
   }
 
-  return { submit, busy, pending, error, retryAt, retryReady,
+  function reconcile(request: BookingRequest, result: Booking) {
+    if (writing.current || active.current !== JSON.stringify(request)) return;
+    active.current = null;
+    setPending(undefined);
+    setError(undefined);
+    onResult(result);
+  }
+
+  return { submit, reconcile, busy, pending, error, retryAt, retryReady,
     clearError: () => { if (!active.current && !retryAt) setError(undefined); } };
 }
 

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { Alert, Button, Card, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
@@ -47,7 +47,7 @@ export function BookScreen({ token, canBookCourts, isMinor = false, profile, onS
   const [showCoaches, setShowCoaches] = useState(false);
   const [showClasses, setShowClasses] = useState(false);
   const [coachId, setCoachId] = useState<string>();
-  const keys = useRef(new Map<string, string>());
+  const keys = useRef(new Map<string, { key: string; bookingId?: string }>());
   const submitted = useRef<BookingChoice>(null);
   const tier = profile && "courtsideRating" in profile ? tiers[profile.subscriptionTier] : undefined;
 
@@ -64,20 +64,35 @@ export function BookScreen({ token, canBookCourts, isMinor = false, profile, onS
     setRoute("checkout");
   }
 
-  function getKey(item: BookingChoice["item"]) {
+  function getIdentity(item: BookingChoice["item"]) {
     const identity = JSON.stringify(item);
-    const key = keys.current.get(identity) ?? bookingKey();
-    keys.current.set(identity, key);
-    return key;
+    const attempt = keys.current.get(identity) ?? { key: bookingKey() };
+    keys.current.set(identity, attempt);
+    return attempt;
   }
 
+  const trackBooking = useCallback((result: Booking) => {
+    for (const [identity, entry] of keys.current) {
+      if (entry.bookingId !== result.id) continue;
+      if (result.status === "cancelled" || (result.status === "failed" && result.retryable &&
+        result.paymentState !== "processing" && result.paymentState !== "requires_action" && result.paymentState !== "succeeded")) {
+        keys.current.delete(identity);
+      }
+    }
+  }, []);
+
   function selectBooking(result: Booking) {
+    trackBooking(result);
     setBooking(result);
     setRoute("status");
   }
 
-  const attempt = useBookingAttempt(token, getKey, (result) => {
-    if (submitted.current) keys.current.delete(JSON.stringify(submitted.current.item));
+  const attempt = useBookingAttempt(token, getIdentity, (result) => {
+    if (submitted.current) {
+      const entry = keys.current.get(JSON.stringify(submitted.current.item));
+      if (entry) entry.bookingId = result.id;
+    }
+    trackBooking(result);
     setChoice(submitted.current ?? undefined);
     if (result.status === "pending" && result.paymentState === "requires_action" && result.paymentAction) {
       setBooking(result);
@@ -85,6 +100,15 @@ export function BookScreen({ token, canBookCourts, isMinor = false, profile, onS
     } else selectBooking(result);
   });
   const matchingCheckout = route === "checkout" && JSON.stringify(choice?.item) === JSON.stringify(attempt.pending);
+
+  function observeBooking(result: Booking) {
+    const request = attempt.pending;
+    if (request) {
+      const entry = keys.current.get(JSON.stringify(request));
+      if (entry?.bookingId === result.id) attempt.reconcile(request, result);
+    }
+    trackBooking(result);
+  }
 
   function switchTab(next: typeof tab) {
     if (next === "Coaches") setShowCoaches(true);
@@ -113,8 +137,9 @@ export function BookScreen({ token, canBookCourts, isMinor = false, profile, onS
       {attempt.pending && !matchingCheckout && (
         <View style={{ gap: spacing.sm }}>
           <Alert variant="warning">{checkingBooking}</Alert>
-          <Button variant="secondary" loading={attempt.busy} disabled={attempt.error?.code === "IDEMPOTENCY_CONFLICT"}
+          <Button variant="secondary" loading={attempt.busy}
             onPress={() => { if (submitted.current) reserve(submitted.current); }}>Check status</Button>
+          {route !== "bookings" && <Button variant="ghost" onPress={() => setRoute("bookings")}>My bookings</Button>}
         </View>
       )}
       <View style={{ display: route === "discovery" ? "flex" : "none", gap: spacing.md }}>
@@ -149,9 +174,9 @@ export function BookScreen({ token, canBookCourts, isMinor = false, profile, onS
         isMinor={isMinor} attempt={attempt} onReserve={reserve} onChange={backToDiscovery} onStatus={selectBooking} onSeePlans={onSeePlans}
         onBookings={() => setRoute("bookings")}
         onBrowseClasses={() => { backToDiscovery(); switchTab("Classes"); }} />}
-      {route === "status" && booking && <BookingStatus token={token} initial={booking} choice={choice} onDone={backToDiscovery}
+      {route === "status" && booking && <BookingStatus token={token} initial={booking} choice={choice} onDone={backToDiscovery} onUpdate={trackBooking}
         onBookings={() => setRoute("bookings")} onResume={(current) => { setBooking(current); setRoute("checkout"); }} />}
-      {route === "bookings" && <MyBookings token={token} onBack={() => setRoute("discovery")}
+      {route === "bookings" && <MyBookings token={token} onBack={() => setRoute("discovery")} onUpdate={observeBooking}
         onResume={(current) => { setSelection(undefined); setChoice(undefined); setBooking(current); setRoute("checkout"); }} />}
     </View>
   );

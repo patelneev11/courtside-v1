@@ -272,7 +272,13 @@ paths:
               $ref: '#/components/schemas/PlayerProfileInput'
       responses:
         '200':
-          description: Set up or replace the current player profile
+          description: Profile replaced
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfile'
+        '201':
+          description: Profile created
           content:
             application/json:
               schema:
@@ -325,7 +331,13 @@ paths:
               $ref: '#/components/schemas/CoachProfileInput'
       responses:
         '200':
-          description: Set up or replace the current coach profile
+          description: Profile replaced
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoachProfile'
+        '201':
+          description: Profile created
           content:
             application/json:
               schema:

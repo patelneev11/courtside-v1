@@ -3096,7 +3096,7 @@ components:
         visibility: { type: string, enum: [private, community], default: private }
     FeedPost:
       type: object
-      required: [id, authorDisplayName, text, visibility, kudosCount, viewerHasKudos, commentCount, createdAt]
+      required: [id, authorDisplayName, text, visibility, kudosCount, viewerHasKudos, viewerIsAuthor, commentCount, createdAt]
       properties:
         id: { type: string, format: uuid }
         authorDisplayName: { type: string, minLength: 1 }
@@ -3104,6 +3104,7 @@ components:
         visibility: { type: string, enum: [private, community], default: private }
         kudosCount: { type: integer, minimum: 0 }
         viewerHasKudos: { type: boolean }
+        viewerIsAuthor: { type: boolean, description: Whether the authenticated viewer authored this post. The delete operation still checks ownership. }
         commentCount: { type: integer, minimum: 0 }
         createdAt: { type: string, format: date-time }
     FeedPostPage:

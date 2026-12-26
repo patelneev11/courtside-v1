@@ -50,7 +50,9 @@ After transfer, `POST /api/v1/ai-coach/jobs` takes `CreateClipJobInput.uploadId`
 | `AI_COACH_USER_SPEND_CAP` (429) | "Analysis has reached your account's monthly limit." Honor `Retry-After`; don't describe it as a clip count. |
 | `AI_COACH_CAPACITY_UNAVAILABLE` (503) | "Analysis is temporarily unavailable." Honor `Retry-After` if supplied; no automatic retry without it. |
 
-Title **Clip analysis**. Poll `GET /api/v1/ai-coach/jobs/{jobId}` for owner-only `ClipJob` status; pause while offline or away and stop on a terminal response. Show `queued` as "Waiting to analyze", `running` as "Analyzing your clip" and `succeeded` as "Analysis ready". No percentage for queue or analysis time. Use `deadlineAt`; the target is under 120 seconds after upload completion, including queue time. A worker attempt is limited to 90 seconds, with at most one safe backoff retry within deadline, spend and consent. Only the server decides when work expires.
+Title **Clip analysis**. Poll `GET /api/v1/ai-coach/jobs/{jobId}` for owner-only `ClipJob` status; pause while offline or away and stop on a terminal response. Show `queued` as "Waiting to analyze", `running` as "Analyzing your clip" and `succeeded` as "Analysis ready". No percentage for queue or analysis time. The target is under 120 seconds from job admission (`admittedAt`), after the upload completes, including queue time. Use the server's `deadlineAt`; only the server decides when work expires. A worker attempt is limited to 90 seconds, with at most one safe backoff retry within deadline, spend and consent.
+
+For a 403 `AGE_INELIGIBLE` or `MINOR_AI_COACH_RESTRICTED` on status or feedback, stop polling and playback immediately, clear protected feedback from view, and show private copy: "Clip analysis requires age screening." or "Clip analysis is available only to adults." respectively. These are not transient failures; do not offer "Check status" as a retry. For known owned jobs and clips, keep "Delete analysis" (`DELETE /api/v1/ai-coach/jobs/{jobId}`) and "Delete clip" (`DELETE /api/v1/ai-coach/clips/{uploadId}`) reachable without fetching protected data.
 
 `DELETE /api/v1/ai-coach/jobs/{jobId}` hides the job and feedback, revokes playback and queues job-data purge, not source-clip deletion. Allow it for the owner after loss of consent or entitlement. It does not let the same upload start another job.
 
@@ -58,7 +60,7 @@ Title **Clip analysis**. Poll `GET /api/v1/ai-coach/jobs/{jobId}` for owner-only
 | --- | --- |
 | Empty | "Choose a clip to start." Link to Analyze a clip. |
 | Loading | "Starting analysis…" / "Checking analysis status…" or the returned queued/running status. Announce changes once and retain focus. |
-| Error | Poll failure: "We couldn't check your analysis. Don't upload again." Offer "Check status". On `failed` or `expired`, map `ANALYSIS_FAILED`, `DEADLINE_EXCEEDED` or `CONSENT_REVOKED` to "We couldn't analyze this clip.", "Analysis took too long." or "Consent was withdrawn." Use generic failure copy for null. `AI_COACH_JOB_NOT_FOUND`: "This analysis is unavailable." For `AI_COACH_DELETION_UNAVAILABLE`, don't claim the job was deleted. |
+| Error | Transient poll failure: "We couldn't check your analysis. Don't upload again." Offer "Check status". For 403 age restrictions, stop polling and keep deletion available as above. On `failed` or `expired`, map `ANALYSIS_FAILED`, `DEADLINE_EXCEEDED` or `CONSENT_REVOKED` to "We couldn't analyze this clip.", "Analysis took too long." or "Consent was withdrawn." Use generic failure copy for null. `AI_COACH_JOB_NOT_FOUND`: "This analysis is unavailable." For `AI_COACH_DELETION_UNAVAILABLE`, don't claim the job was deleted. |
 | Success | Offer "View feedback" on success. After confirmed deletion, return to an available view and announce "Analysis deleted." |
 | Locked by tier | Apply `ENTITLEMENT_REQUIRED` to new admission, not status or deletion. |
 
@@ -72,7 +74,7 @@ The HUD contains up to 3,600 ordered in-clip frames, up to 64 normalized points 
 | --- | --- |
 | Empty | "No movement details for this clip." or "No recommendations for this clip." when those collections are empty. |
 | Loading | "Loading feedback…". |
-| Error | `AI_COACH_JOB_NOT_FOUND`: "This analysis is unavailable." `AI_COACH_FEEDBACK_UNAVAILABLE`: "Feedback isn't available." Check status; don't render partial output. For `CONSENT_REQUIRED` or revocation, stop playback and clear protected results. If only playback fails or expires, keep authorized text visible and safely refresh the feedback resource. |
+| Error | `AI_COACH_JOB_NOT_FOUND`: "This analysis is unavailable." `AI_COACH_FEEDBACK_UNAVAILABLE`: "Feedback isn't available." Check status; don't render partial output. For 403 age restrictions, use the [eligibility behavior above](#3-job-admission-quota-and-progress), not playback recovery. For `CONSENT_REQUIRED` or revocation, stop playback and clear protected results. If only playback fails or expires, keep authorized text visible and safely refresh the feedback resource. |
 | Success | Show the returned summary, recommendations and available playback/HUD controls. |
 | Locked by tier | N/A for feedback returned for the job. No separate drill-generation control. |
 
@@ -116,6 +118,7 @@ Follow [WCAG 2.1 AA conventions](README.md#accessibility-wcag-21-aa). Use 44 × 
 
 - [ ] Reject stale consent; withdraw while work is queued/running, verify playback and results stay unavailable after regrant, and verify separate owner clip/job deletion after entitlement loss.
 - [ ] Exercise valid and expired grants, incomplete/invalid/consumed uploads, a lost admission response, each throttling/quota/spend/capacity refusal, safe retry and terminal job states without duplicate quota use.
+- [ ] Test both 403 age restrictions during polling and while refreshing feedback. Verify no retry loop, immediate removal of protected feedback, private copy and reachable owner deletion.
 - [ ] Verify feedback gating, expired playback, safe text and visible recommendations without video; test keyboard frame controls, filled silhouettes and non-color status cues.
 - [ ] Create a single invite-only and a discoverable class in sandbox. Check private code handling, public venue validation, shared capacity and booking recovery, and a roster with only confirmed enrollments.
 - [ ] Exercise sandbox Express setup/return, separate readiness flags, expired link and all payout states without inventing an arrival date.

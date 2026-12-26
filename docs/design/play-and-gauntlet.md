@@ -24,6 +24,8 @@ Add **Play** to player navigation. Keep the previous tab and filters on Back. On
 
 "Join league" calls `POST /api/v1/leagues/{leagueId}/enrollments`. The server assigns the division using Courtside Elo and enforces timing, capacity and one active enrollment per player per league. Format the returned quote from currency and minor units, and use Stripe test mode for any required payment. `GET /api/v1/leagues/{leagueId}/enrollments/{leagueEnrollmentId}` is the owner-only recovery read; after an interrupted payment, check the existing enrollment rather than paying again.
 
+If the initial join response was lost, replay the same POST with the original `Idempotency-Key` to recover its outcome and, on success, the private enrollment `Location`. Then read that enrollment for current status. Do not use a new key or start another enrollment to recover the first.
+
 - `LeagueEnrollment.status`: `pending`, `confirmed`, `failed`, `cancelled`. Only confirmed means the player has a place and any payment is complete; `divisionId` can be null.
 - `paymentState`: `not_required`, `requires_action`, `processing`, `succeeded`, `failed`, `canceled`, `refunded`. Follow returned `paymentAction` when required. For processing, say "Confirming your entry" and offer "Check status", not another payment. Use `retryable` with status, nullable `failureReason` and nullable `paymentAction` to distinguish resuming a pending attempt from starting a fresh one after terminal failure.
 - `LEAGUE_ENROLLMENT_CONFLICT`: recover the existing attempt if known; do not create another. `LEAGUE_ENROLLMENT_UNAVAILABLE`: "League entry is unavailable." A full league returns this before any enrollment or payment; no waitlist or auto-promotion. `BOOKING_PROVIDER_UNAVAILABLE`: payment is unavailable; recover first if interrupted. Use the same unavailable view for `LEAGUE_NOT_FOUND`, `DIVISION_NOT_FOUND` or `LEAGUE_ENROLLMENT_NOT_FOUND` in the affected view.
@@ -88,13 +90,13 @@ Only one run can be active. Offer "Cancel search" with `POST /api/v1/gauntlet/ru
 
 ## Safety and accessibility
 
-From a visible opponent profile, a participant-visible match or an owned run with an assigned opponent, offer the [Block and report actions](feed-and-ratings.md#5-safety-blocks-and-reports) using `profile`, `match` or `gauntlet_run` context. Never disclose a blocked opponent, location or hidden match ID. Don't turn a block into a forfeit. Reporting an eligible assignment after a block does not restore its details.
+From a visible opponent profile, a participant-visible match or an owned run with an assigned opponent, offer the [Block and report actions](feed-and-ratings.md#5-safety-blocks-and-reports) using `profile`, `match` or `gauntlet_run` context. If a block hides a match or assignment, an existing participant can use the separate report-only handoff, not a new block or a link back to the fixture. Never disclose a blocked opponent, location or hidden match ID. Don't turn a block into a forfeit.
 
 Follow [WCAG 2.1 AA conventions](README.md#accessibility-wcag-21-aa). Pair status colors with text, use visible labels for dates, time zone and score inputs, and keep actions keyboard reachable with 44 × 44 targets. Announce schedule, score and run changes once. Keep focus on a stable control after refresh; if a dialog closes, return focus to its opener or the next available control.
 
 ## Acceptance checks
 
-- [ ] Browse Play and published leagues as an ineligible player without exposing fixtures or participation controls. As an eligible player, test empty and invalid filters, private standings, full league, duplicate enrollment and interrupted sandbox payment recovery.
+- [ ] Browse Play and published leagues as an ineligible player without exposing fixtures or participation controls. As an eligible player, test empty and invalid filters, private standings, full league, duplicate enrollment, lost join response and interrupted sandbox payment recovery without a second enrollment or charge.
 - [ ] Propose a time with and without a court booking; confirm no booking details reach the opponent. Reject a stale proposal without replacing the accepted time.
 - [ ] Submit matching and differing independent reports; verify conflict, authorized review and forfeit copy, and no Elo change for an open dispute or forfeit.
 - [ ] Start one Gauntlet run, cancel an unmatched run, then verify a matched run can't be canceled and a blocked assignment isn't exposed.

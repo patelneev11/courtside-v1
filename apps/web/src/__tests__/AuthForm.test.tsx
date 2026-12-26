@@ -225,6 +225,26 @@ describe("sign-up", () => {
     expect(document.activeElement).toBe(input(/^name/i));
   });
 
+  it.each([12, 65, 128])("sends a password with %i Unicode code points unchanged", async (length) => {
+    const password = "🎾".repeat(length);
+    const fetchMock = mockFetch(json({}, 201), csrf(), loggedIn());
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up", { password });
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toMatchObject({ password });
+  });
+
+  it.each([
+    [11, "Use at least 12 characters."],
+    [129, "Use no more than 128 characters."],
+  ])("rejects a password with %i Unicode code points without sending it", async (length, message) => {
+    const fetchMock = mockFetch();
+    render(<AuthForm mode="sign-up" />);
+    await submit("sign-up", { password: "🎾".repeat(length) });
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each(["player", "coach"])("signs up a %s, logs in and routes", async (role) => {
     const fetchMock = mockFetch(json({}, 201), csrf(), loggedIn());
     render(<AuthForm mode="sign-up" />);

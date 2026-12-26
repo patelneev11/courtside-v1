@@ -86,13 +86,14 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
 
   function validate(): Errors {
     const address = email.trim();
+    const passwordLength = Array.from(password).length;
     const errors: Errors = {};
     if (isSignUp && !name.trim()) errors.name = "Enter your name.";
     if (!isSignUp && !address) errors.email = "Enter your email.";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) errors.email = "Enter an email address, like name@example.com.";
     if (!isSignUp && !password) errors.password = "Enter your password.";
-    if (isSignUp && password.length < 12) errors.password = "Use at least 12 characters.";
-    if (password.length > 128) errors.password = "Use no more than 128 characters.";
+    if (isSignUp && passwordLength < 12) errors.password = "Use at least 12 characters.";
+    if (passwordLength > 128) errors.password = "Use no more than 128 characters.";
     if (isSignUp && !dateOfBirth) errors.dateOfBirth = "Enter your date of birth.";
     else if (isSignUp && new Date(dateOfBirth) > new Date()) errors.dateOfBirth = "Enter a date of birth in the past.";
     if (isSignUp && !role) errors.role = "Choose player or coach.";

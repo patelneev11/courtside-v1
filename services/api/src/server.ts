@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createDeepLinkClubAdapter } from "@courtside/integrations";
 import { Pool } from "pg";
 import { createApiServer } from "./app.js";
+import { createSandboxEnrollmentPayments } from "./compete/enrollment-fixture.js";
 import { PostgresCompeteStore } from "./compete/postgres-store.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
@@ -11,7 +12,7 @@ import { createBookingClubFixture, createDelayedBookingFixture } from "./integra
 import { ApiError } from "./schemas/auth.js";
 
 const {
-  AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, COMPETE_DATABASE_URL, PORT = "3001",
+  AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
   BOOKING_SANDBOX, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
   E2E_MINOR_COACH_TOKEN, E2E_INTEGRATED_CLUB_ID, E2E_UNAVAILABLE_CLUB_ID,
 } = process.env;
@@ -36,15 +37,13 @@ function postgresStores(sandbox: boolean) {
   if (!AUTH_DATABASE_URL || !APP_DATABASE_URL || !SERVICE_DATABASE_URL) {
     throw new Error("Set AUTH_DATABASE_URL, APP_DATABASE_URL and SERVICE_DATABASE_URL before starting the API.");
   }
-  if (!COMPETE_DATABASE_URL) throw new Error("Set COMPETE_DATABASE_URL before starting the API.");
   const auth = createPool(AUTH_DATABASE_URL);
   const app = createPool(APP_DATABASE_URL);
   const service = createPool(SERVICE_DATABASE_URL);
-  const compete = createPool(COMPETE_DATABASE_URL);
-  pools.push(auth, app, service, compete);
+  pools.push(auth, app, service);
   return {
     store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox),
-    compete: new PostgresCompeteStore(compete),
+    compete: new PostgresCompeteStore(app, service, sandbox ? createSandboxEnrollmentPayments() : undefined),
   };
 }
 

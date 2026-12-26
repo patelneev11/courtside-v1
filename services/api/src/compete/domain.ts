@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
+import { algorithmVersion, applyElo, confidence, seedRating, validScore } from "@courtside/competition";
 import type { AccountRecord } from "../db/types.js";
 import { ApiError } from "../schemas/auth.js";
-import { algorithmVersion, applyElo, confidence, seedRating } from "./elo.js";
-import { adultOnly, paginate, type Action, type Result, type SafetyTarget, type SetScore } from "./routes.js";
+import { adultOnly, paginate, type Action, type Page, type Result, type SafetyTarget, type SetScore } from "./routes.js";
 
 export type Player = { id: string; adult: boolean; displayName: string; band?: number; seed?: number; city?: string; state?: string };
 export type League = { id: string; name: string; city: string; state: string; startsAt: Date; endsAt: Date; currency: string; feeCents: number };
@@ -17,7 +17,7 @@ export type Enrollment = {
 export type Proposal = { id: string; proposedByUserId: string; startsAt: string; endsAt: string; bookingId?: string };
 export type Score = { reportedByUserId: string; reportedAt: Date; sets: SetScore[]; confirmBy: Date };
 export type Match = {
-  id: string; source: "league" | "gauntlet"; divisionId: string | null; playerAId: string; playerBId: string;
+  id: string; source: "league" | "gauntlet" | "playoff"; divisionId: string | null; playerAId: string; playerBId: string;
   status: "unscheduled" | "scheduled" | "awaiting_confirmation" | "disputed" | "confirmed" | "forfeited";
   scheduledStartsAt: Date | null; scheduledEndsAt: Date | null; courtBookingId: string | null;
   winnerId: string | null; confirmedAt: Date | null;
@@ -26,6 +26,7 @@ export type Match = {
 export type Run = {
   id: string; playerId: string; status: "matching" | "in_progress" | "completed" | "cancelled";
   currentMatchId: string | null; completedMatches: number; createdAt: Date; updatedAt: Date;
+  city?: string; state?: string;
 };
 export type Standing = {
   playerId: string; wins: number; losses: number; forfeits: number; points: number;
@@ -38,43 +39,36 @@ export type RatingEntry = {
   ratingAfter: number; confidence: ReturnType<typeof confidence>; ratedMatches: number;
 };
 export type TargetResolution = { userId: string; type: "profile" | "feed_post" | "feed_comment" | "match"; id: string };
-export function standingDelta(sets: SetScore[], playerA: boolean, won: boolean) {
-  const result = { wins: Number(won), losses: Number(!won), points: Number(won), setsWon: 0, setsLost: 0, gamesWon: 0, gamesLost: 0 };
-  for (const { playerAGames, playerBGames } of sets) {
-    const [own, other] = playerA ? [playerAGames, playerBGames] : [playerBGames, playerAGames];
-    result.setsWon += Number(own > other);
-    result.setsLost += Number(own < other);
-    result.gamesWon += own;
-    result.gamesLost += other;
-  }
-  return result;
-}
 export interface CompeteTransaction {
   player(id: string): Promise<Player | undefined>;
   blocked(a: string, b: string): Promise<boolean>;
+  canAccessProfile(actor: string, target: string, reporting: boolean): Promise<boolean>;
   leagues(): Promise<League[]>;
   divisions(leagueId: string): Promise<Division[]>;
   enrollments(leagueId: string, playerId: string): Promise<Enrollment[]>;
   enrollmentCount(divisionId: string): Promise<number>;
-  enroll(divisionId: string, playerId: string, status: Enrollment["status"], id?: string): Promise<Enrollment>;
+  enroll(divisionId: string, playerId: string, status: Enrollment["status"], id: string): Promise<Enrollment | undefined>;
+  updateEnrollment(id: string, playerId: string, status: Enrollment["status"]): Promise<void>;
   standings(divisionId: string): Promise<Standing[]>;
   addStanding(divisionId: string, playerId: string, sets: SetScore[], playerA: boolean, won: boolean): Promise<void>;
   matches(playerId: string): Promise<Match[]>;
-  match(id: string): Promise<Match | undefined>;
+  match(id: string, reporting?: boolean): Promise<Match | undefined>;
   createMatch(a: string, b: string): Promise<Match | undefined>;
   updateMatch(match: Match): Promise<void>;
-  proposal(matchId: string): Promise<Proposal | null>;
+  proposal(matchId: string, forAcceptance?: boolean): Promise<Proposal | null>;
   propose(matchId: string, actor: string, input: Omit<Proposal, "id" | "proposedByUserId">): Promise<void>;
   acceptProposal(matchId: string, proposalId: string): Promise<void>;
   reports(matchId: string): Promise<Score[]>;
   reportScore(matchId: string, actor: string, winner: string, sets: SetScore[], status: "pending" | "confirmed" | "disputed"): Promise<void>;
   bookingMatches(bookingId: string, ownerId: string, starts: string, ends: string): Promise<boolean>;
   runs(playerId?: string): Promise<Run[]>;
-  startRun(playerId: string): Promise<Run>;
+  startRun(playerId: string, locality?: Pick<Player, "city" | "state">): Promise<Run>;
   updateRun(run: Run): Promise<void>;
   ratingMatches(): Promise<RatedMatch[]>;
   confirmationTime(): Promise<Date>;
   persistRating(playerId: string, entry: RatingEntry): Promise<void>;
+  persistCurrentRating(playerId: string, entry: RatingEntry): Promise<void>;
+  ratingHistory(playerId: string, page: Page): Promise<unknown>;
   blocks(actor: string): Promise<Block[]>;
   addBlock(actor: string, target: string, context: SafetyTarget): Promise<void>;
   blockContext(actor: string, context: SafetyTarget): Promise<string | undefined>;
@@ -103,19 +97,6 @@ export const blockId = (actor: string, target: string) => stableId("courtside-bl
 export const compareId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
 const ok = (body: unknown, status = 200, location?: string): Result => ({ status, body, location });
 const matchActors = (match: Match) => [match.playerAId, match.playerBId];
-function validScore(sets: SetScore[]) {
-  let a = 0;
-  let b = 0;
-  for (const { playerAGames, playerBGames } of sets) {
-    const high = Math.max(playerAGames, playerBGames);
-    const low = Math.min(playerAGames, playerBGames);
-    if ((high !== 6 || low > 4) && (high !== 7 || (low !== 5 && low !== 6))) return;
-    if (a === 2 || b === 2) return;
-    if (playerAGames > playerBGames) a++;
-    else b++;
-  }
-  if (a === 2 || b === 2) return a === 2 ? "a" : "b";
-}
 
 export async function eligible(actor: AccountRecord, action: Action, tx: CompeteTransaction) {
   if (!["leagues", "divisions", "blocks", "block", "unblock", "report"].includes(action.name)
@@ -141,12 +122,14 @@ async function matchResponse(tx: CompeteTransaction, match: Match) {
       winnerUserId: match.winnerId, resolvedAt: match.confirmedAt,
       resolution: match.status === "forfeited" ? "forfeit"
         : reports.length === 2 && JSON.stringify(reports[0].sets) === JSON.stringify(reports[1].sets)
+          && validScore(reports[0].sets) === (match.winnerId === match.playerAId ? "a" : "b")
           ? "dual_confirmation" : "authorized_review",
       sets: match.status === "forfeited" ? [] : reports.find(({ sets }) =>
         validScore(sets) === (match.winnerId === match.playerAId ? "a" : "b"))?.sets ?? [],
     } : null;
   return {
-    id: match.id, source: match.source, playerA: await player(match.playerAId), playerB: await player(match.playerBId),
+    id: match.id, source: match.source === "playoff" ? "league" : match.source,
+    playerA: await player(match.playerAId), playerB: await player(match.playerBId),
     status: match.status, scheduledStartsAt: match.scheduledStartsAt, scheduledEndsAt: match.scheduledEndsAt,
     scheduleProposal: proposal && {
       id: proposal.id, proposedByUserId: proposal.proposedByUserId, startsAt: proposal.startsAt, endsAt: proposal.endsAt,
@@ -179,7 +162,23 @@ async function ratings(tx: CompeteTransaction) {
       player.rating = ratingAfter;
     }
   }
-  return get;
+  return { get, values };
+}
+
+export async function replayedRatingHistory(tx: CompeteTransaction, actor: string, page: Page) {
+  const rating = await (await ratings(tx)).get(actor);
+  return {
+    courtsideRating: rating.rating, ratingConfidence: confidence(rating.entries.length),
+    ...paginate(rating.entries.toReversed(), page),
+  };
+}
+
+export async function persistReplayedRatings(tx: CompeteTransaction) {
+  const { values } = await ratings(tx);
+  for (const [playerId, { entries }] of values) {
+    for (const entry of entries) await tx.persistRating(playerId, entry);
+    if (entries.length) await tx.persistCurrentRating(playerId, entries[entries.length - 1]);
+  }
 }
 
 async function cancelDisputedRuns(tx: CompeteTransaction, match: Match) {
@@ -193,8 +192,7 @@ async function cancelDisputedRuns(tx: CompeteTransaction, match: Match) {
 async function targetResolution(tx: CompeteTransaction, actor: string, target: SafetyTarget, reporting: boolean): Promise<TargetResolution> {
   const { kind, id } = target;
   if (kind === "profile") {
-    if (id === actor || !(await tx.player(id))?.adult || await tx.blocked(actor, id)) fail("SAFETY_TARGET_NOT_FOUND");
-    if (!(await tx.matches(actor)).some((row) => matchActors(row).includes(id))) fail("SAFETY_TARGET_NOT_FOUND");
+    if (id === actor || !await tx.canAccessProfile(actor, id, reporting)) fail("SAFETY_TARGET_NOT_FOUND");
     return { type: "profile", id, userId: id };
   }
   if (kind === "feed_post" || kind === "feed_comment") {
@@ -203,7 +201,7 @@ async function targetResolution(tx: CompeteTransaction, actor: string, target: S
     return { type: kind, id, userId };
   }
   const matchId = kind === "match" ? id : (await tx.runs(actor)).find((run) => run.id === id)?.currentMatchId;
-  const match = matchId ? await tx.match(matchId) : undefined;
+  const match = matchId ? await tx.match(matchId, reporting) : undefined;
   if (!match || !(await visibleMatch(tx, actor, match, reporting))) fail("SAFETY_TARGET_NOT_FOUND");
   return { type: "match", id: match.id, userId: matchActors(match).find((playerId) => playerId !== actor)! };
 }
@@ -215,8 +213,12 @@ export async function authorizeReplay(tx: CompeteTransaction, actor: string, act
   }
   if (action.name === "startRun" || action.name === "cancelRun") {
     const run = (await tx.runs(actor)).find((run) => run.id === (response.body as { id: string }).id);
-    if (!run || (run.currentMatchId && !await visibleMatch(tx, actor, await tx.match(run.currentMatchId)))) {
+    const { currentMatchId } = response.body as { currentMatchId: string | null };
+    if (!run || (action.name === "cancelRun" && run.currentMatchId && !await visibleMatch(tx, actor, await tx.match(run.currentMatchId)))) {
       fail("GAUNTLET_RUN_NOT_FOUND");
+    }
+    if (action.name === "startRun" && currentMatchId && !await visibleMatch(tx, actor, await tx.match(currentMatchId))) {
+      return { ...response, body: publicRun({ ...run, currentMatchId: null }) };
     }
   }
   if (action.name === "enroll" && !(await tx.enrollments(id, actor)).some((item) => item.id === (response.body as { id: string }).id)) {
@@ -224,6 +226,7 @@ export async function authorizeReplay(tx: CompeteTransaction, actor: string, act
   }
   if (action.name === "report") await targetResolution(tx, actor, action.input.target, true);
   if (action.name === "block" && !await tx.blockContext(actor, action.input)) fail("SAFETY_TARGET_NOT_FOUND");
+  return response;
 }
 
 export async function dispatch(
@@ -256,16 +259,20 @@ export async function dispatch(
       const status = row.status !== "pending" ? row.status : payment.paymentState === "succeeded" ? "confirmed"
         : payment.paymentState === "failed" && !payment.retryable ? "failed"
           : payment.paymentState === "canceled" ? "cancelled" : row.status;
-      if (status !== row.status) row = await tx.enroll(row.divisionId, actor, status);
+      if (status !== row.status) {
+        await tx.updateEnrollment(row.id, actor, status);
+        row = { ...row, status };
+      }
     }
     return { id: row.id, divisionId: row.divisionId, status: row.status, leagueId: id,
-      pricing: { currency, subtotalCents: feeCents, feeCents: 0, totalCents: feeCents }, ...payment };
+      pricing: { currency: currency.toUpperCase(), subtotalCents: feeCents, feeCents: 0, totalCents: feeCents }, ...payment };
   };
   switch (action.name) {
     case "play": return ok({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
     case "leagues": return ok(paginate((await tx.leagues()).filter((row) =>
       (!action.city || row.city.toLowerCase() === action.city.toLowerCase())
-      && (!action.state || row.state.toLowerCase() === action.state.toLowerCase())).sort(compareId), page));
+      && (!action.state || row.state.toLowerCase() === action.state.toLowerCase())).sort(compareId)
+      .map((row) => ({ ...row, currency: row.currency.toUpperCase() })), page));
     case "divisions":
       await league();
       return ok(paginate((await tx.divisions(id)).sort(compareId).map(({ id, name }) => ({ id, name })), page));
@@ -291,7 +298,7 @@ export async function dispatch(
         fail("LEAGUE_ENROLLMENT_CONFLICT");
       }
       const enrolling = (await tx.divisions(id)).filter((division) => division.enrolling);
-      const rating = (await (await ratings(tx))(actor)).rating;
+      const rating = (await (await ratings(tx)).get(actor)).rating;
       const level = 4 + (rating - 1500) / 200;
       const distance = (d: Division) => Math.max(d.levelMin - level, level - d.levelMax, 0);
       const candidates = enrolling.filter((d) => d.format === "singles" && !d.junior)
@@ -308,6 +315,7 @@ export async function dispatch(
       const feeCents = division.feeCents ?? row.feeCents;
       const enrollmentId = stableId("courtside-enrollment", actor, division.id, action.idempotency?.key ?? "");
       const enrollment = await tx.enroll(division.id, actor, feeCents ? "pending" : "confirmed", enrollmentId);
+      if (!enrollment) fail("LEAGUE_ENROLLMENT_CONFLICT");
       return ok(await enrollmentBody(enrollment, feeCents, division.currency ?? row.currency, true),
         201, `/api/v1/leagues/${id}/enrollments/${enrollment.id}`);
     }
@@ -330,7 +338,7 @@ export async function dispatch(
     case "accept": {
       const row = await match();
       if (!["unscheduled", "scheduled"].includes(row.status)) fail("MATCH_STATE_CONFLICT");
-      const pending = action.name === "accept" ? await tx.proposal(id) : null;
+      const pending = action.name === "accept" ? await tx.proposal(id, true) : null;
       if (action.name === "accept" && (!pending || pending.id !== action.input.proposalId || pending.proposedByUserId === actor)) {
         fail("MATCH_STATE_CONFLICT");
       }
@@ -346,7 +354,6 @@ export async function dispatch(
         row.scheduledStartsAt = new Date(proposal.startsAt);
         row.scheduledEndsAt = new Date(proposal.endsAt);
         row.courtBookingId = proposal.bookingId ?? null;
-        await tx.updateMatch(row);
       }
       return ok(await matchResponse(tx, row));
     }
@@ -356,6 +363,7 @@ export async function dispatch(
       if (!winner) fail("VALIDATION_ERROR");
       const history = await tx.reports(id);
       if (!["unscheduled", "scheduled", "awaiting_confirmation"].includes(row.status)
+        || (row.windowStartsAt && row.windowStartsAt > current)
         || (row.scheduledEndsAt && row.scheduledEndsAt > current)
         || history.some((item) => item.reportedByUserId === actor) || history.length > 1) fail("MATCH_STATE_CONFLICT");
       const winnerId = winner === "a" ? row.playerAId : row.playerBId;
@@ -372,10 +380,8 @@ export async function dispatch(
       await tx.updateMatch(row);
       if (row.status === "disputed") await cancelDisputedRuns(tx, row);
       if (agrees) {
-        const getRating = await ratings(tx);
+        await persistReplayedRatings(tx);
         for (const [index, playerId] of matchActors(row).entries()) {
-          const entry = (await getRating(playerId)).entries.find((item) => item.matchId === row.id);
-          if (entry) await tx.persistRating(playerId, entry);
           if (row.divisionId) await tx.addStanding(row.divisionId, playerId, action.input.sets, index === 0, winnerId === playerId);
           if (row.source === "gauntlet") {
             const run = (await tx.runs(playerId)).find((item) => item.currentMatchId === row.id && item.status === "in_progress");
@@ -395,17 +401,17 @@ export async function dispatch(
     case "run": return ok(publicRun(await ownedRun()));
     case "startRun": {
       if ((await tx.runs(actor)).some((run) => ["matching", "in_progress"].includes(run.status))) fail("GAUNTLET_RUN_ACTIVE");
-      const run = await tx.startRun(actor);
       const player = await tx.player(actor);
+      const run = await tx.startRun(actor, player && { city: player.city, state: player.state });
       if (player?.city && player.state) {
-        const getRating = await ratings(tx);
+        const { get: getRating } = await ratings(tx);
         const ownRating = (await getRating(actor)).rating;
         const candidates = [];
         for (const item of await tx.runs()) {
           if (item.status !== "matching" || item.playerId === actor || await tx.blocked(actor, item.playerId)) continue;
           const other = await tx.player(item.playerId);
-          if (!other?.adult || other.city?.toLowerCase() !== player.city.toLowerCase()
-            || other.state?.toLowerCase() !== player.state.toLowerCase()) continue;
+          if (!other?.adult || (other.city ?? item.city)?.toLowerCase() !== player.city.toLowerCase()
+            || (other.state ?? item.state)?.toLowerCase() !== player.state.toLowerCase()) continue;
           candidates.push({ item, gap: Math.abs((await getRating(other.id)).rating - ownRating) });
         }
         const candidate = candidates.sort((a, b) => a.gap - b.gap || +a.item.createdAt - +b.item.createdAt || compareId(a.item, b.item))[0];
@@ -427,13 +433,7 @@ export async function dispatch(
       await tx.updateRun(run);
       return ok(publicRun(run));
     }
-    case "history": {
-      const rating = await (await ratings(tx))(actor);
-      return ok({
-        courtsideRating: rating.rating, ratingConfidence: confidence(rating.entries.length),
-        ...paginate(rating.entries.toReversed(), page),
-      });
-    }
+    case "history": return ok(await tx.ratingHistory(actor, page));
     case "blocks": return ok(paginate((await tx.blocks(actor)).map((item) => ({
       id: blockId(actor, item.blockedId), displayLabel: null, createdAt: item.createdAt,
     })).sort((a, b) => +b.createdAt - +a.createdAt || compareId(a, b)), page));

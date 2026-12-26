@@ -202,6 +202,28 @@ describe("Phase 3 HTTP API", () => {
     expect(await (await request(path, c, "POST")).json()).toMatchObject({ status: "matching", currentMatchId: null });
   });
 
+  it("allows profile reports after an outgoing block but not an incoming block", async () => {
+    expect((await request("/safety/blocks", a, "POST", { kind: "profile", id: b })).status).toBe(200);
+    const report = (actor: string, target: string) =>
+      request("/safety/reports", actor, "POST", { target: { kind: "profile", id: target }, reason: "other" });
+    expect((await report(a, b)).status).toBe(201);
+    await expectError(await report(b, a), 404, "SAFETY_TARGET_NOT_FOUND");
+    await expectError(await report(a, c), 404, "SAFETY_TARGET_NOT_FOUND");
+  });
+
+  it("replays an assigned Gauntlet start without the blocked match ID", async () => {
+    const path = "/gauntlet/runs";
+    await request(path, a, "POST");
+    const key = randomUUID();
+    const started = await request(path, b, "POST", undefined, key);
+    const run = await started.json();
+    expect(run.currentMatchId).toEqual(expect.any(String));
+    await request("/safety/blocks", a, "POST", { kind: "profile", id: b });
+    const replay = await request(path, b, "POST", undefined, key);
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toMatchObject({ id: run.id, currentMatchId: null });
+  });
+
   it("ends both Gauntlet runs after a score dispute without rating the match", async () => {
     const path = "/gauntlet/runs";
     const first = await (await request(path, a, "POST")).json();

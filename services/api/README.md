@@ -32,25 +32,23 @@ credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 
 ## Phase 3 competition
 
-Apply migrations `0001`–`0003` before starting the
-standalone server. Set the required `COMPETE_DATABASE_URL` to a dedicated, non-owner,
-`NOINHERIT` login with permission to `SET ROLE courtside_app` and
-`SET ROLE courtside_service`. Keep it separate from the Auth.js and app
-logins above. The competition store switches roles inside transactions; it uses
-the service role for transitions the request role cannot perform. Application
-locks serialize competition mutations against concurrent blocks and assignments.
+Apply migrations `0001`–`0003` before starting the standalone server. Competition uses
+the existing separate app and service logins. Actor-owned reads and permitted writes
+use the app login with a transaction-local actor ID; operations not granted to the app
+login use the service login. Application locks serialize competition mutations
+against concurrent blocks and assignments.
 
 Run `node dist/compete/generate-week.js <division-uuid> <week-number>` from
-`services/api` to generate weekly matches for an active adult singles division.
-After the migrations, set `TEST_COMPETE_DATABASE_URL` to a restricted login as
-above and `TEST_COMPETE_SETUP_DATABASE_URL` to the owner of a disposable
-database to enable integration tests.
+`services/api` with `SERVICE_DATABASE_URL` to generate weekly matches for an active
+adult singles division. Set the three restricted test login URLs described above and
+`TEST_COMPETE_SETUP_DATABASE_URL` to the owner of a disposable database to enable
+competition integration tests.
 
-Free enrollments do not require a payment provider. Paid enrollments require
-a sandbox provider passed as `SandboxEnrollmentPayments` to the competition
-store; the standalone server does not configure one and returns
-`BOOKING_PROVIDER_UNAVAILABLE` for paid leagues. Enrollment payment status is
-reconciled against the configured provider and never inferred from client input.
+Free enrollments do not require a payment provider. With a loopback `AUTH_URL`,
+the PostgreSQL-backed server simulates successful paid enrollment locally without
+calling an external provider. Non-loopback deployments return
+`BOOKING_PROVIDER_UNAVAILABLE` for paid leagues until a provider is configured.
+Enrollment payment status is never inferred from client input.
 
 Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before
 that file lands, pass its file path to `npm run generate:client -- <path>`.

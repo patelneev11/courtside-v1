@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { standingDelta } from "@courtside/competition";
 import type { AccountRecord } from "../db/types.js";
 import { ApiError } from "../schemas/auth.js";
 import {
-  authorizeReplay, dispatch, eligible, standingDelta, type Block, type CompeteTransaction, type Division, type Enrollment,
+  authorizeReplay, dispatch, eligible, replayedRatingHistory, type Block, type CompeteTransaction, type Division, type Enrollment,
   type League, type Match, type Player, type Proposal, type SandboxEnrollmentPayments, type Score, type Standing,
   type Run, type TargetResolution,
 } from "./domain.js";
@@ -44,9 +45,9 @@ export class MemoryCompeteStore implements CompeteStore {
       const key = JSON.stringify([account.id, idempotency.scope, idempotency.key]);
       const existing = this.outcomes.get(key);
       if (existing) {
-        await authorizeReplay(tx, account.id, action, existing.outcome);
+        const outcome = await authorizeReplay(tx, account.id, action, existing.outcome);
         if (existing.fingerprint !== idempotency.fingerprint) throw new ApiError("IDEMPOTENCY_CONFLICT");
-        return existing.outcome;
+        return outcome;
       }
       const snapshot = structuredClone({
         fixtures: this.fixtures, proposals: this.proposals, scores: this.scores, blocks: this.blocks, reports: this.reports,
@@ -71,9 +72,13 @@ export class MemoryCompeteStore implements CompeteStore {
   private transaction(): CompeteTransaction {
     const data = this.fixtures;
     const blocked = (a: string, b: string) => !!this.blocks.get(a)?.some((row) => row.blockedId === b);
-    return {
+    const tx: CompeteTransaction = {
       player: async (id) => data.players.find((row) => row.id === id),
       blocked: async (a, b) => blocked(a, b) || blocked(b, a),
+      canAccessProfile: async (actor, target, reporting) => !blocked(target, actor) && (reporting || !blocked(actor, target))
+        && !!data.players.find((row) => row.id === target && row.adult) && data.matches.some((row) =>
+          (row.playerAId === actor && row.playerBId === target) || (row.playerBId === actor && row.playerAId === target)),
+      persistCurrentRating: async () => {},
       leagues: async () => data.leagues.map(({ id, name, city, state, startsAt, endsAt, currency, feeCents }) =>
         ({ id, name, city, state, startsAt, endsAt, currency, feeCents })),
       divisions: async (leagueId) => data.leagues.find((row) => row.id === leagueId)?.divisions ?? [],
@@ -81,15 +86,14 @@ export class MemoryCompeteStore implements CompeteStore {
         && data.leagues.find((l) => l.id === leagueId)?.divisions.some((d) => d.id === row.divisionId)),
       enrollmentCount: async (divisionId) => data.enrollments.filter((row) =>
         row.divisionId === divisionId && ["pending", "confirmed"].includes(row.status)).length,
-      enroll: async (divisionId, playerId, status, id = randomUUID()) => {
-        const row = data.enrollments.find((row) => row.divisionId === divisionId && row.playerId === playerId);
-        if (row) {
-          row.status = status;
-          return row;
-        }
+      enroll: async (divisionId, playerId, status, id) => {
         const enrollment = { id, divisionId, playerId, status };
         data.enrollments.push(enrollment);
         return enrollment;
+      },
+      updateEnrollment: async (id, playerId, status) => {
+        const row = data.enrollments.find((row) => row.id === id && row.playerId === playerId && row.status === "pending");
+        if (row) row.status = status;
       },
       standings: async (divisionId) => data.standings.filter((row) => row.divisionId === divisionId),
       addStanding: async (divisionId, playerId, sets, playerA, won) => {
@@ -117,7 +121,13 @@ export class MemoryCompeteStore implements CompeteStore {
       propose: async (matchId, actor, input) => {
         this.proposals.set(matchId, { ...input, id: randomUUID(), proposedByUserId: actor });
       },
-      acceptProposal: async (matchId) => { this.proposals.delete(matchId); },
+      acceptProposal: async (matchId) => {
+        const proposal = this.proposals.get(matchId)!;
+        const row = data.matches.find((item) => item.id === matchId)!;
+        Object.assign(row, { status: "scheduled", scheduledStartsAt: new Date(proposal.startsAt),
+          scheduledEndsAt: new Date(proposal.endsAt), courtBookingId: proposal.bookingId ?? null });
+        this.proposals.delete(matchId);
+      },
       reports: async (matchId) => this.scores.get(matchId) ?? [],
       reportScore: async (matchId, actor, _winner, sets) => {
         const reportedAt = new Date();
@@ -148,6 +158,7 @@ export class MemoryCompeteStore implements CompeteStore {
       confirmationTime: async () => new Date(data.matches.reduce((time, row) =>
         Math.max(time, row.confirmedAt ? +row.confirmedAt + 1 : time), Date.now())),
       persistRating: async () => {},
+      ratingHistory: (actor, page) => replayedRatingHistory(tx, actor, page),
       blocks: async (actor) => this.blocks.get(actor) ?? [],
       addBlock: async (actor, target, context) => {
         const rows = this.blocks.get(actor) ?? [];
@@ -169,5 +180,6 @@ export class MemoryCompeteStore implements CompeteStore {
         return id;
       },
     };
+    return tx;
   }
 }

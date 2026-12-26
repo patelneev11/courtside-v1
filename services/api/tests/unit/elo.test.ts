@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyElo, confidence, seedRating } from "../../src/compete/elo.js";
+import { applyElo, confidence, seedRating } from "@courtside/competition";
 
 describe("ADR 0007 singles Elo", () => {
   it("uses the four pilot seeds and a default", () => {

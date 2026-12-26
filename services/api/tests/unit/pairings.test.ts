@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { roundRobin } from "../../src/compete/pairings.js";
+import { roundRobin } from "@courtside/competition";
 
 it("rotates opponents and byes without duplicating players within a week", () => {
   expect(roundRobin([], 1)).toEqual([]);

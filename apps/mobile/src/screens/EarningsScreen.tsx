@@ -16,6 +16,7 @@ const payoutNames: Record<Payout["status"], string> = {
   pending: "Pending", in_transit: "In transit", paid: "Paid", failed: "Failed", canceled: "Canceled",
 };
 const date = (value: string) => new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const createdTime = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function EarningsScreen({ token, isMinor, active = true }: { token: string; isMinor: boolean; active?: boolean }) {
   const [status, setStatus] = useState<ConnectStatus>();
@@ -138,7 +139,7 @@ export function EarningsScreen({ token, isMinor, active = true }: { token: strin
         <View style={{ gap: spacing.xs }}>
           <Text variant="subheading">{money(payout.amountCents, payout.currency)}</Text>
           <Text variant="label">Status: {payoutNames[payout.status] ?? "Unknown"}</Text>
-          <Text>Created {date(payout.createdAt)}</Text>
+          <Text>Created {createdTime(payout.createdAt)}</Text>
           <Text>{payout.estimatedArrivalAt ? `Estimated arrival ${date(payout.estimatedArrivalAt)}` : "No arrival estimate"}</Text>
         </View>
       </Card>)}

@@ -1,10 +1,11 @@
-import { createElement, useCallback, useEffect, useRef, useState } from "react";
-import { Platform, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { View } from "react-native";
 import { Button, Card, Text } from "@courtside/ui/native";
-import { radii, spacing } from "@courtside/ui/tokens";
+import { spacing } from "@courtside/ui/tokens";
 import { getClipFeedback, type ClipFeedback } from "../api/ai-coach";
 import { validHud } from "./clip-hud";
 import { ClipHudView } from "./ClipHudView";
+import { ClipVideo } from "./ClipVideo";
 import { clipRestriction, errorCode, Failure, Status, supportText, useForeground } from "./controls";
 
 const messages: Record<string, string> = {
@@ -13,16 +14,18 @@ const messages: Record<string, string> = {
   NETWORK_ERROR: "You're offline. Check your connection and try again.",
 };
 
-export function ClipFeedbackView({ token, jobId, onBack, onConsentLost, onRestricted }: {
-  token: string; jobId: string; onBack: () => void; onConsentLost: () => void; onRestricted: (code: string) => void;
+export function ClipFeedbackView({ token, jobId, active, onBack, onCheckStatus, onConsentLost, onRestricted }: {
+  token: string; jobId: string; active: boolean; onBack: () => void; onCheckStatus: () => void;
+  onConsentLost: () => void; onRestricted: (code: string) => void;
 }) {
   const [result, setResult] = useState<ClipFeedback>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ code: string; message: string }>();
   const [playbackFailed, setPlaybackFailed] = useState(false);
-  const video = useRef<HTMLVideoElement>(null);
+  const [revision, setRevision] = useState(0);
+  const [seek, setSeek] = useState<{ positionMs: number }>();
   const foreground = useForeground();
 
-  const load = useCallback(async (live: () => boolean = () => true) => {
+  const load = useCallback(async (live: () => boolean) => {
     try {
       const next = await getClipFeedback(token, jobId);
       if (!live()) return;
@@ -41,17 +44,22 @@ export function ClipFeedbackView({ token, jobId, onBack, onConsentLost, onRestri
         return;
       }
       if (code !== "NETWORK_ERROR") setResult(undefined);
-      setError((messages[code] ?? "We couldn't load your feedback. Try again.") + supportText(cause));
+      setError({ code, message: (messages[code] ?? "We couldn't load your feedback. Try again.") + supportText(cause) });
     }
   }, [token, jobId, onConsentLost, onRestricted]);
 
   // Re-read on return so that revoked or deleted results don't stay on screen.
   useEffect(() => {
-    if (!foreground) return;
+    if (!active || !foreground) return;
     let live = true;
     void load(() => live);
     return () => { live = false; };
-  }, [load, foreground]);
+  }, [load, active, foreground, revision]);
+
+  function refresh() {
+    setError(undefined);
+    setRevision((value) => value + 1);
+  }
 
   const expiresAt = result ? Date.parse(result.playbackExpiresAt) : undefined;
   useEffect(() => {
@@ -61,12 +69,14 @@ export function ClipFeedbackView({ token, jobId, onBack, onConsentLost, onRestri
   }, [expiresAt]);
 
   const hud = result && validHud(result.hud);
-  const playable = !!result && !playbackFailed && result.playbackUrl.startsWith("https://");
+  const playable = !!result && !playbackFailed && !!expiresAt && expiresAt > Date.now() && result.playbackUrl.startsWith("https://");
   return (
     <View style={{ gap: spacing.lg }}>
       <Status message={!result && !error ? "Loading feedback…" : undefined} />
-      <Failure message={error}>
-        <Button variant="secondary" onPress={() => { setError(undefined); void load(); }}>Try again</Button>
+      <Failure message={error?.message}>
+        {error?.code === "AI_COACH_FEEDBACK_UNAVAILABLE" || error?.code === "AI_COACH_JOB_NOT_FOUND"
+          ? <Button variant="secondary" onPress={onCheckStatus}>Check status</Button>
+          : <Button variant="secondary" onPress={refresh}>Try again</Button>}
       </Failure>
       {result && hud && <>
         <Card>
@@ -80,20 +90,12 @@ export function ClipFeedbackView({ token, jobId, onBack, onConsentLost, onRestri
             <Text variant="caption">This isn't medical advice. If something hurts, stop and see a qualified health professional.</Text>
           </View>
         </Card>
-        {Platform.OS !== "web" ? <Text>Video playback isn't available in this app yet. Your feedback and movement details are below.</Text>
-          : playable ? createElement("video", {
-            ref: video, src: result.playbackUrl, controls: true, playsInline: true, preload: "metadata",
-            "aria-label": "Your analyzed clip", onError: () => setPlaybackFailed(true),
-            style: { width: "100%", maxHeight: 360, borderRadius: radii.control },
-          }) : <View style={{ gap: spacing.sm }}>
+        {playable ? active && foreground && <ClipVideo key={result.playbackUrl} url={result.playbackUrl} seek={seek}
+          onError={() => setPlaybackFailed(true)} /> : <View style={{ gap: spacing.sm }}>
             <Failure message="Video playback isn't available. Your feedback is still here." />
-            <Button variant="secondary" onPress={() => { void load(); }}>Refresh video</Button>
+            <Button variant="secondary" onPress={refresh}>Refresh video</Button>
           </View>}
-        <ClipHudView hud={hud} onSeek={(offsetMs) => {
-          if (!video.current) return;
-          video.current.pause();
-          video.current.currentTime = offsetMs / 1000;
-        }} />
+        <ClipHudView hud={hud} onSeek={(positionMs) => setSeek({ positionMs })} />
       </>}
       <Button variant="ghost" onPress={onBack}>Back to AI Coach</Button>
     </View>

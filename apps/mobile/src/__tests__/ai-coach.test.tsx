@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiCoachScreen } from "../screens/AiCoachScreen";
+import { ClipVideo as NativeClipVideo } from "../screens/ClipVideo.native";
 import { silhouette, validHud } from "../screens/clip-hud";
 import { ClipHudView } from "../screens/ClipHudView";
 import { pickClip } from "../screens/clip-picker";
@@ -10,6 +11,12 @@ import { apiError } from "./auth-fixtures";
 vi.mock("react-native", async (original) => ({ ...await original<typeof import("react-native")>(), findNodeHandle: () => null }));
 vi.mock("../screens/clip-picker", () => ({ pickClip: vi.fn() }));
 vi.mock("expo-secure-store", () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn() }));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => ({}),
+  requireNativeView: () => ({ playing, positionMs, onPlaybackError }: {
+    playing: boolean; positionMs: number; onPlaybackError: () => void;
+  }) => <button onClick={onPlaybackError}>{playing ? "Playing" : "Paused"} at {positionMs} ms</button>,
+}));
 
 type Reply = Response | (() => Response);
 let routes: Record<string, Reply[]>;
@@ -134,7 +141,10 @@ describe("AI Coach consent and upload", () => {
   });
 
   it("asks again with cleared choices when the notice version is stale", async () => {
-    routes["PUT /ai-coach/consent"] = [apiError("CONSENT_VERSION_MISMATCH", 409)];
+    const noticeUrl = "https://notices.example/ai-coach.json";
+    vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", noticeUrl);
+    routes[`GET ${noticeUrl}`] = [Response.json({ version: "v2", text: "Current approved consent notice." })];
+    routes["PUT /ai-coach/consent"] = [apiError("CONSENT_VERSION_MISMATCH", 409), empty];
     view();
     const video = await screen.findByRole("checkbox", { name: "I consent to video processing" });
     fireEvent.click(video);
@@ -142,6 +152,25 @@ describe("AI Coach consent and upload", () => {
     click("Give consent");
     await screen.findByText("The consent notice changed. Read it again and choose.", { exact: false });
     expect(video.getAttribute("aria-checked")).toBe("false");
+    await screen.findByText("Current approved consent notice.");
+    expect(screen.getByRole("checkbox", { name: "I consent to video processing" }).getAttribute("aria-checked")).toBe("false");
+    expect(button("Give consent").getAttribute("aria-disabled")).toBe("true");
+    await consent();
+    expect(calls("PUT", "/ai-coach/consent").map(([, init]) => JSON.parse(String(init?.body)).policyVersion)).toEqual(["v1", "v2"]);
+  });
+
+  it("does not resubmit the stale version when the current notice is unavailable", async () => {
+    vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", "");
+    routes["PUT /ai-coach/consent"] = [apiError("CONSENT_VERSION_MISMATCH", 409)];
+    view();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "I consent to video processing" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "I consent to health data processing" }));
+    click("Give consent");
+    await screen.findByText(/The updated notice isn't available yet/);
+    click("Reload consent notice");
+    await screen.findByText(/The updated notice isn't available yet/);
+    expect(screen.queryByRole("button", { name: "Give consent" })).toBeNull();
+    expect(calls("PUT", "/ai-coach/consent")).toHaveLength(1);
   });
 
   it("uploads directly without credentials, shows progress, then analysis and feedback", async () => {
@@ -300,6 +329,26 @@ describe("AI Coach consent and upload", () => {
     expect(button("Withdraw consent")).toBeTruthy();
   });
 
+  it("replaces an incomplete upload after recovering a saved admission attempt", async () => {
+    sessionStorage.setItem("courtside.clip.user-1", JSON.stringify({ uploadId: "incomplete", jobKey: "saved-key" }));
+    routes["POST /ai-coach/jobs"] = [apiError("CLIP_UPLOAD_INCOMPLETE", 409), accepted];
+    view();
+    await consent();
+    click("Start analysis");
+    await screen.findByText("The upload isn't complete.", { exact: false });
+    expect(screen.queryByRole("button", { name: "Start analysis" })).toBeNull();
+    expect(button("Delete clip")).toBeTruthy();
+    await choose();
+    click("Upload clip");
+    await waitFor(() => expect(FakeUpload.sent).toHaveLength(1));
+    FakeUpload.sent[0].finish();
+    await screen.findByText("Analysis ready");
+    const [first, second] = calls("POST", "/ai-coach/jobs");
+    expect(JSON.parse(String(first[1]?.body))).toEqual({ uploadId: "incomplete" });
+    expect(JSON.parse(String(second[1]?.body))).toEqual({ uploadId: "upload-1" });
+    expect(keys("POST", "/ai-coach/jobs")[1]).not.toBe("saved-key");
+  });
+
   it("does not offer consent or upload to a minor", async () => {
     view({ isMinor: true });
     await screen.findByText("Clip analysis is available only to adults.");
@@ -345,6 +394,19 @@ describe("AI Coach job status", () => {
     await screen.findByText("Analysis ready");
   });
 
+  it("checks status before retrying unavailable feedback", async () => {
+    routes["GET /ai-coach/jobs/job-1"] = [jobBody("succeeded"), jobBody("queued")];
+    routes["GET /ai-coach/jobs/job-1/feedback"] = [apiError("AI_COACH_FEEDBACK_UNAVAILABLE", 409)];
+    view();
+    fireEvent.click(await screen.findByRole("button", { name: "View feedback" }));
+    await screen.findByText("Feedback isn't available. Check the analysis status.", { exact: false });
+    expect(screen.queryByText(feedback.summary)).toBeNull();
+    click("Check status");
+    await screen.findByText("Waiting to analyze");
+    expect(calls("GET", "/ai-coach/jobs/job-1")).toHaveLength(2);
+    expect(calls("GET", "/ai-coach/jobs/job-1/feedback")).toHaveLength(1);
+  });
+
   it.each([
     ["AGE_INELIGIBLE", "Clip analysis requires age screening."],
     ["MINOR_AI_COACH_RESTRICTED", "Clip analysis is available only to adults."],
@@ -384,9 +446,51 @@ describe("AI Coach job status", () => {
     expect(button("View feedback")).toBeTruthy();
     expect(button("Delete analysis")).toBeTruthy();
     await choose();
-    expect(sessionStorage.getItem("courtside.clip.user-1")).not.toContain("job-1");
-    expect(screen.queryByRole("button", { name: /View feedback|Delete analysis/ })).toBeNull();
-    expect(button("Delete clip")).toBeTruthy();
+    expect(sessionStorage.getItem("courtside.clip.user-1")).toContain("job-1");
+    expect(screen.queryByRole("button", { name: "View feedback" })).toBeNull();
+    expect(button("Delete analysis (earlier clip 1)")).toBeTruthy();
+    expect(button("Delete clip (earlier clip 1)")).toBeTruthy();
+  });
+
+  it("keeps earlier clips and analyses deletable after opening another analysis and remounting", async () => {
+    const current = view();
+    await screen.findByText("Analysis ready");
+    click("Analyze another clip");
+    routes["POST /ai-coach/clips/uploads"] = [() => Response.json({
+      id: "upload-2", uploadUrl: "https://storage.example/replacement", contentType: "video/mp4",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    }, { status: 201 })];
+    routes["POST /ai-coach/jobs"] = [Response.json({ jobId: "job-2" }, { status: 202 })];
+    routes["GET /ai-coach/jobs/job-2"] = [Response.json({
+      id: "job-2", uploadId: "upload-2", status: "succeeded", failureCode: null,
+      admittedAt: new Date().toISOString(), deadlineAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
+    })];
+    await startUpload();
+    FakeUpload.sent[0].finish();
+    await screen.findByText("Analysis ready");
+    current.unmount();
+    view();
+    await screen.findByText("Analysis ready");
+    click("Delete analysis (earlier clip 1)");
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete analysis" }).at(-1)!);
+    await screen.findByText("Analysis deleted.");
+    expect(calls("DELETE", "/ai-coach/jobs/job-1")).toHaveLength(1);
+    click("Delete clip (earlier clip 1)");
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete clip" }).at(-1)!);
+    await screen.findByText("Clip deleted.");
+    expect(calls("DELETE", "/ai-coach/clips/upload-1")).toHaveLength(1);
+    expect(screen.queryByText("Earlier clip 1")).toBeNull();
+    expect(button("Delete analysis")).toBeTruthy();
+
+  });
+
+  it.each(["Cancel", "Close confirmation"])("restores privacy focus on %s", async (label) => {
+    view();
+    await screen.findByText("Analysis ready");
+    click("Delete clip");
+    click(label);
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Privacy"));
+    expect(calls("DELETE", "/ai-coach/clips/upload-1")).toHaveLength(0);
   });
 
   it("does not claim a clip was deleted when deletion is unavailable", async () => {
@@ -401,6 +505,20 @@ describe("AI Coach job status", () => {
     await screen.findByText("Clip deleted.");
     const [first, second] = keys("DELETE", "/ai-coach/clips/upload-1");
     expect(second).toBe(first);
+  });
+});
+
+describe("native clip playback controls", () => {
+  it("does not autoplay, pauses on seek, and reports a player failure", () => {
+    const onError = vi.fn();
+    const url = "https://media.example/clip";
+    const { rerender } = render(<NativeClipVideo url={url} seek={undefined} onError={onError} />);
+    expect(button("Paused at 0 ms")).toBeTruthy();
+    click("Play clip");
+    expect(button("Playing at 0 ms")).toBeTruthy();
+    rerender(<NativeClipVideo url={url} seek={{ positionMs: 500 }} onError={onError} />);
+    click("Paused at 500 ms");
+    expect(onError).toHaveBeenCalledOnce();
   });
 });
 

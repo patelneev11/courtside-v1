@@ -484,6 +484,7 @@ describe("authenticated mobile shell and profile", () => {
     await screen.findByText("Masters");
     fireEvent.keyDown(tab("Profile"), { key: "Home" });
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Book" }));
     fireEvent.click(button("Night Session"));
     expect(button("Day Session")).toBeTruthy();
   });

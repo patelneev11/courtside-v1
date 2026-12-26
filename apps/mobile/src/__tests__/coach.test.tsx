@@ -194,6 +194,8 @@ describe("Earnings", () => {
     await screen.findByText("Status: Failed");
     for (const name of ["Pending", "In transit", "Paid", "Canceled"]) expect(screen.getByText(`Status: ${name}`)).toBeTruthy();
     expect(screen.getByText("$10.00")).toBeTruthy();
+    const created = new Date("2030-06-01T12:00:00Z").toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    expect(screen.getAllByText(`Created ${created}`)).toHaveLength(5);
     expect(screen.getAllByText("No arrival estimate")).toHaveLength(4);
     expect(screen.getByText("Estimated arrival Jun 3, 2030")).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("button", { name: /retry/i })).toBeNull());

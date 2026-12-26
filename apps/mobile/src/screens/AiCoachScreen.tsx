@@ -9,8 +9,8 @@ import {
 import { bookingKey } from "./booking-attempt";
 import { ClipFeedbackView } from "./ClipFeedbackView";
 import { pickClip, type PickedClip } from "./clip-picker";
-import { clipLimits, clipPolicy, clipSize } from "./clip-policy";
-import { readClipRecord, writeClipRecord, type ClipRecord } from "./clip-store";
+import { clipLimits, clipPolicy, clipSize, refreshConsentNotice, type ConsentNotice } from "./clip-policy";
+import { readClipRecord, writeClipRecord, type ClipRecord, type OwnedClip } from "./clip-store";
 import { putClip } from "./clip-transfer";
 import {
   Checkbox, clipRestriction, clockTime, Confirm, errorCode, Failure, Progress, retryTime, Status, supportText, useCooldown, useForeground,
@@ -67,6 +67,11 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   token: string; userId: string; isMinor: boolean; active?: boolean; onSeePlans: () => void;
 }) {
   const [policy] = useState(clipPolicy);
+  const [consentNotice, setConsentNotice] = useState<ConsentNotice>(() => ({
+    version: policy?.consentVersion ?? "",
+    text: "Courtside processes your video and health data only to analyze your clip. You can withdraw consent to stop new uploads, analysis, retries, playback and results, including work in progress. Withdrawal doesn't delete your media. You can delete clips separately.",
+  }));
+  const [staleConsent, setStaleConsent] = useState(false);
   const [record, setRecord] = useState<ClipRecord>();
   const [checks, setChecks] = useState({ video: false, health: false });
   const [consented, setConsented] = useState(false);
@@ -85,27 +90,36 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const [withdrawn, setWithdrawn] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [action, setAction] = useState<Action>();
+  const [actionTarget, setActionTarget] = useState<OwnedClip>();
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
   const attempt = useRef<Attempt>(undefined);
   const transfer = useRef<{ cancel: () => void }>(undefined);
   const runs = useRef(0);
   const privacyHeading = useRef<ViewType>(null);
-  const [focusPrivacy, setFocusPrivacy] = useState(false);
   const consentKey = useRef<string>(undefined);
-  const actionKeys = useRef<Partial<Record<Action, string>>>({});
+  const actionKeys = useRef<Record<string, string>>({});
+  const history = useRef<OwnedClip[]>([]);
+  const latestRecord = useRef<ClipRecord>({});
   const foreground = useForeground();
   const submitWaiting = useCooldown(record?.retryAt);
   const pollWaiting = useCooldown(pollError?.retryAt);
 
   const remember = useCallback((next: ClipRecord) => {
-    setRecord(next);
-    return writeClipRecord(userId, next);
+    const updated = { ...next, history: history.current };
+    latestRecord.current = updated;
+    setRecord(updated);
+    return writeClipRecord(userId, updated);
   }, [userId]);
 
   useEffect(() => {
     let mounted = true;
-    void readClipRecord(userId).then((stored) => { if (mounted) setRecord(stored); });
+    void readClipRecord(userId).then((stored) => {
+      if (!mounted) return;
+      history.current = stored.history ?? [];
+      latestRecord.current = stored;
+      setRecord(stored);
+    });
     return () => {
       mounted = false;
       transfer.current?.cancel();
@@ -143,6 +157,13 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const currentJob = job && job.id === jobId ? job : undefined;
   const missingJob = pollError?.code === "AI_COACH_JOB_NOT_FOUND";
 
+  function archiveClip() {
+    const { uploadId, jobId } = latestRecord.current;
+    if (uploadId) {
+      history.current = [{ uploadId, jobId }, ...history.current.filter((item) => item.uploadId !== uploadId)];
+    }
+  }
+
   function refuse(cause: unknown) {
     const code = errorCode(cause) ?? "UPLOAD_FAILED";
     if (clipRestriction(code)) {
@@ -163,13 +184,24 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     setNotice({ code, message: (refusals[code] ?? "We couldn't finish. Check your connection and try again.") + supportText(cause) });
   }
 
+  async function reloadNotice() {
+    setStaleConsent(true);
+    const updated = await refreshConsentNotice(consentNotice.version);
+    if (updated) {
+      setConsentNotice(updated);
+      setStaleConsent(false);
+    } else {
+      setNotice({ code: "CONSENT_VERSION_MISMATCH", message: "The consent notice changed. The updated notice isn't available yet. Try again later." });
+    }
+  }
+
   async function grant() {
-    if (!policy || !checks.video || !checks.health || work) return;
+    if (!policy || staleConsent || !checks.video || !checks.health || work) return;
     setWork("consent");
     setNotice(undefined);
     try {
       consentKey.current ??= bookingKey();
-      await grantAiCoachConsent(token, policy.consentVersion, consentKey.current);
+      await grantAiCoachConsent(token, consentNotice.version, consentKey.current);
       consentKey.current = undefined;
       setConsented(true);
       setWithdrawn(false);
@@ -177,6 +209,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       setAnnouncement("Consent saved.");
     } catch (cause) {
       refuse(cause);
+      if (errorCode(cause) === "CONSENT_VERSION_MISMATCH") await reloadNotice();
     } finally {
       setWork(undefined);
     }
@@ -193,8 +226,13 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       setAnnouncement(undefined);
       const invalid = !policy.contentTypes.includes(picked.type) || picked.size < 1 || picked.size > policy.maxBytes;
       setClipError(invalid ? refusals.CLIP_INVALID : undefined);
-      // The last job stays recorded until there is a usable clip to replace it.
-      if (record?.jobKey || (record?.jobId && !invalid)) remember({ uploadId: record.uploadId });
+      if (record?.jobKey) remember({ uploadId: record.uploadId });
+      if (record?.jobId && !invalid) {
+        archiveClip();
+        remember({});
+        setJob(undefined);
+        setPollError(undefined);
+      }
       if (!invalid) setReplacing(false);
     } catch {
       setClipError("We couldn't open that file. Choose another clip.");
@@ -223,9 +261,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
           setClip(undefined);
         }
         remember({ uploadId });
-      } else if (code === "CLIP_UPLOAD_INCOMPLETE") {
-        if (attempt.current?.upload) remember({ uploadId });
-      } else if (code === "CONSENT_REQUIRED") {
+      } else if (code === "CLIP_UPLOAD_INCOMPLETE" || code === "CONSENT_REQUIRED") {
         remember({ uploadId });
       } else {
         remember({ uploadId, jobKey, retryAt: retryTime(cause), refusal: code });
@@ -254,8 +290,17 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       }
       setWork("preparing");
       current.upload ??= await createClipUpload(token, { contentType: clip.type, sizeBytes: clip.size }, current.uploadKey);
+      if (canceled()) {
+        if (latestRecord.current.uploadId !== current.upload.id
+          && !history.current.some((item) => item.uploadId === current.upload!.id)) {
+          history.current = [{ uploadId: current.upload.id }, ...history.current];
+          remember(latestRecord.current);
+        }
+        return;
+      }
+      if (latestRecord.current.uploadId !== current.upload.id) archiveClip();
+      history.current = history.current.filter((item) => item.uploadId !== current.upload!.id);
       remember({ uploadId: current.upload.id });
-      if (canceled()) return;
       setProgress(undefined);
       setWork("uploading");
       const sending = putClip(current.upload, clip, setProgress);
@@ -296,16 +341,17 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     setAnnouncement("Upload canceled. This doesn't delete the clip.");
   }
 
-  function openAction(next: Action) {
+  function openAction(next: Action, target?: OwnedClip) {
     setActionError(undefined);
-    setFocusPrivacy(false);
+    setActionTarget(target);
     setAction(next);
   }
 
   async function runAction() {
     if (!action || actionBusy) return;
     const kind = action;
-    const key = actionKeys.current[kind] ??= bookingKey();
+    const actionId = `${kind}:${kind === "deleteClip" ? actionTarget?.uploadId ?? "" : actionTarget?.jobId ?? ""}`;
+    const key = actionKeys.current[actionId] ??= bookingKey();
     setActionBusy(true);
     setActionError(undefined);
     try {
@@ -323,24 +369,33 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
         if (record?.jobKey) remember({ uploadId: record.uploadId });
         setPollRevision((value) => value + 1);
       } else if (kind === "deleteClip") {
-        await deleteClip(token, record!.uploadId!, key);
-        attempt.current = undefined;
-        setClip(undefined);
-        setJob(undefined);
-        setPollError(undefined);
-        setFeedback(false);
-        setNotice(undefined);
-        remember({});
-      } else {
-        await deleteClipJob(token, record!.jobId!, key);
-        setJob(undefined);
-        setPollError(undefined);
-        setFeedback(false);
-        remember({ uploadId: record!.uploadId });
+        await deleteClip(token, actionTarget!.uploadId, key);
+        if (actionTarget!.uploadId === record?.uploadId) {
+          attempt.current = undefined;
+          setClip(undefined);
+          setJob(undefined);
+          setPollError(undefined);
+          setFeedback(false);
+          setNotice(undefined);
+          remember({});
+        } else {
+          history.current = history.current.filter((item) => item.uploadId !== actionTarget!.uploadId);
+          remember(latestRecord.current);
+        }
+      } else if (actionTarget?.jobId) {
+        await deleteClipJob(token, actionTarget.jobId, key);
+        if (actionTarget.jobId === record?.jobId) {
+          setJob(undefined);
+          setPollError(undefined);
+          setFeedback(false);
+          remember({ uploadId: record.uploadId });
+        } else {
+          history.current = history.current.map((item) => item.uploadId === actionTarget.uploadId ? { uploadId: item.uploadId } : item);
+          remember(latestRecord.current);
+        }
       }
-      delete actionKeys.current[kind];
+      delete actionKeys.current[actionId];
       setAnnouncement(actions[kind].done);
-      setFocusPrivacy(true);
       setAction(undefined);
     } catch (cause) {
       setActionError(actions[kind].failed + supportText(cause));
@@ -356,6 +411,12 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   }
 
   const closeFeedback = useCallback(() => setFeedback(false), []);
+  const recheckJob = useCallback(() => {
+    setFeedback(false);
+    setJob(undefined);
+    setPollError(undefined);
+    setPollRevision((value) => value + 1);
+  }, []);
   const restrict = useCallback((code: string) => {
     setFeedback(false);
     setRestricted(code);
@@ -381,15 +442,22 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       </RouteHeading>
       <Status message={announcement} />
       {blocked ? <Alert variant="info">{clipRestriction(restricted ?? "MINOR_AI_COACH_RESTRICTED")}</Alert> : feedback && jobId ? (
-        <ClipFeedbackView token={token} jobId={jobId} onBack={closeFeedback} onConsentLost={loseConsent} onRestricted={restrict} />
+        <ClipFeedbackView token={token} jobId={jobId} active={active} onBack={closeFeedback} onCheckStatus={recheckJob}
+          onConsentLost={loseConsent} onRestricted={restrict} />
       ) : !record ? <Text>Loading AI Coach…</Text> : choosing && (
         <>
           {!consented && !locked && policy && (
             <Card>
               <View style={{ gap: spacing.sm }}>
                 <Text variant="heading">Consent</Text>
-                <Text>Before you upload or analyze a clip, allow Courtside to process your video and health data for AI Coach clip analysis only. You can withdraw at any time.</Text>
-                <Text variant="caption">Notice version {policy.consentVersion}</Text>
+                {staleConsent ? <Button variant="secondary" loading={work === "consent"} onPress={async () => {
+                  setWork("consent");
+                  setNotice(undefined);
+                  await reloadNotice();
+                  setWork(undefined);
+                }}>Reload consent notice</Button> : <>
+                <Text>{consentNotice.text}</Text>
+                <Text variant="caption">Notice version {consentNotice.version}</Text>
                 <Checkbox label="I consent to video processing" checked={checks.video} disabled={!!work}
                   onChange={(video) => setChecks((current) => ({ ...current, video }))} />
                 <Checkbox label="I consent to health data processing" checked={checks.health} disabled={!!work}
@@ -397,6 +465,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
                 <Button loading={work === "consent"} disabled={!checks.video || !checks.health} onPress={() => { void grant(); }}>
                   {work === "consent" ? "Saving consent…" : "Give consent"}
                 </Button>
+                </>}
               </View>
             </Card>
           )}
@@ -458,14 +527,23 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
             </View>
             <Text>Withdrawing consent doesn't delete your media. Delete a clip separately.</Text>
             <Button variant="secondary" onPress={() => openAction("withdraw")}>Withdraw consent</Button>
-            {record.uploadId && <Button variant="secondary" disabled={!!work} onPress={() => openAction("deleteClip")}>Delete clip</Button>}
-            {jobId && !missingJob && <Button variant="secondary" onPress={() => openAction("deleteJob")}>Delete analysis</Button>}
+            {record.uploadId && <Button variant="secondary" disabled={!!work}
+              onPress={() => openAction("deleteClip", { uploadId: record.uploadId!, jobId })}>Delete clip</Button>}
+            {record.uploadId && jobId && !missingJob && <Button variant="secondary"
+              onPress={() => openAction("deleteJob", { uploadId: record.uploadId!, jobId })}>Delete analysis</Button>}
+            {record.history?.map((item, index) => <View key={item.uploadId} style={{ gap: spacing.sm }}>
+              <Text variant="label">Earlier clip {index + 1}</Text>
+              <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete clip (earlier clip ${index + 1})`}
+                onPress={() => openAction("deleteClip", item)}>Delete clip</Button>
+              {item.jobId && <Button variant="secondary" disabled={!!work} accessibilityLabel={`Delete analysis (earlier clip ${index + 1})`}
+                onPress={() => openAction("deleteJob", item)}>Delete analysis</Button>}
+            </View>)}
           </View>
         </Card>
       )}
       <Confirm open={!!action} title={actions[action ?? "withdraw"].title} body={actions[action ?? "withdraw"].body}
         confirm={actions[action ?? "withdraw"].confirm} busyLabel={actions[action ?? "withdraw"].busy} busy={actionBusy}
-        error={actionError} returnFocusRef={focusPrivacy ? privacyHeading : undefined} onConfirm={() => { void runAction(); }} onClose={() => setAction(undefined)} />
+        error={actionError} returnFocusRef={privacyHeading} onConfirm={() => { void runAction(); }} onClose={() => setAction(undefined)} />
     </View>
   );
 }

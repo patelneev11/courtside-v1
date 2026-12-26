@@ -36,3 +36,13 @@ Bookings accept Stripe sandbox payments only. Set
 from the same sandbox as the API. Do not use a Stripe secret key. For native
 PaymentSheet, rebuild the Expo development client after installing the SDK.
 Free bookings and club-site bookings do not require a publishable key.
+
+AI Coach playback on iOS and Android uses the bundled native clip player.
+Rebuild the development client with `npx expo run:ios` or `npx expo run:android`;
+Expo Go doesn't include this module.
+
+Set `EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL` to the HTTPS address of the
+approved public AI Coach consent notice JSON (`version` and `text` strings).
+If the API rejects the bundled policy version, the app fetches this notice
+without credentials and requires fresh affirmative choices before retrying.
+If no newer notice is available, consent stays blocked.

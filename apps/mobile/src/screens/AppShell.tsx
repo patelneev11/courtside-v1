@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
+import { RouteFocusContext } from "./RouteHeading";
 type Extra = { name: string; render: (active: boolean, go: (tab: string) => void) => ReactNode };
 
 export function AppShell({ header, book, profile, justSetUp, extra = [] }: {
@@ -38,11 +39,17 @@ export function AppShell({ header, book, profile, justSetUp, extra = [] }: {
           <View style={{ gap: spacing.xl, width: "100%", maxWidth: 480, alignSelf: "center" }}>
             {header}
             {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
-            {opened.includes("Profile") && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}
+            {opened.includes("Profile") && <RouteFocusContext.Provider value={tab === "Profile"}>
+              <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>
+            </RouteFocusContext.Provider>}
             {extra.map((item) => opened.includes(item.name) && (
-              <View key={item.name} style={{ display: tab === item.name ? "flex" : "none" }}>{item.render(tab === item.name, selectTab)}</View>
+              <RouteFocusContext.Provider key={item.name} value={tab === item.name}>
+                <View style={{ display: tab === item.name ? "flex" : "none" }}>{item.render(tab === item.name, selectTab)}</View>
+              </RouteFocusContext.Provider>
             ))}
-            <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
+            <RouteFocusContext.Provider value={tab === "Book"}>
+              <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
+            </RouteFocusContext.Provider>
           </View>
         </ScreenContainer>
       </ScrollView>

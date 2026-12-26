@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { buildCeoBugTicket, createWebhookServer, normalizeSentryEvent, renderMarkdown as renderTicket, verifySignature } from '../sentry/relay-ceo-ticket.mjs';
 import { buildRollbackPlan, executeRollback, TRUSTED_ENV_IDENTITIES } from '../rollback/rollback.mjs';
 import { parseEnvFile, REQUIRED_KEYS, validateEnv } from '../spend/validate-env.mjs';
-import { budgetStatus, buildSpendReport, renderMarkdown as renderSpend } from '../spend/weekly-spend-tracker.mjs';
+import { aiUsageCost, budgetStatus, buildSpendReport, renderMarkdown as renderSpend } from '../spend/weekly-spend-tracker.mjs';
 
 const infra = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, infra), 'utf8');
@@ -455,6 +455,17 @@ test('Env validator accepts optional ECS origins and checks AWS and Twilio forma
   }
 });
 
+test('Env validator rejects nonexistent AWS regions even when the queue endpoint matches', () => {
+  const envFor = (region) => ({
+    ...validEnv(),
+    AWS_REGION: region,
+    SQS_AI_COACH_QUEUE_URL: `https://sqs.${region}.amazonaws.com${region.startsWith('cn-') ? '.cn' : ''}/111111111111/courtside-staging`
+  });
+  assert.deepEqual(validateEnv(envFor('eu-central-2')), []);
+  assert.deepEqual(validateEnv(envFor('cn-northwest-1')), []);
+  assert.deepEqual(validateEnv(envFor('us-nonexistent-1')), ['AWS_REGION: expected a supported AWS region']);
+});
+
 test('Env validator CLI supports files and process env and redacts malformed input', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'foundation-env-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -489,7 +500,7 @@ test('Spend report aggregates weekly and month-to-date AWS and AI costs for mult
   assert.match(renderSpend(report), /All accounts \| Week \| \$62\.00 \| \$2\.00/);
 });
 
-test('Spend tracker requires both AI token counts and accepts explicit zeros without a clip count', () => {
+test('Spend tracker requires both AI token counts and accepts explicit zeros', () => {
   const ledger = json('spend/sample-weekly-spend.json');
   const accountRows = ledger.ai.slice();
   const rowIndex = accountRows.findIndex(({ account }) => account === 'staging');
@@ -502,8 +513,24 @@ test('Spend tracker requires both AI token counts and accepts explicit zeros wit
       new RegExp(`Invalid quantity for ${key}`));
   }
   const { date, account, model } = accountRows[rowIndex];
-  const report = buildSpendReport({ ...ledger, ai: accountRows.with(rowIndex, { date, account, model, inputTokens: 0, outputTokens: 0 }) });
+  const report = buildSpendReport({ ...ledger, ai: accountRows.with(rowIndex, { date, account, model, inputTokens: 0, outputTokens: 0, clips: 0 }) });
   assert.equal(report.global.weekly.aiUsd, 0);
+});
+
+test('Spend tracker requires explicit non-negative integer counts for clip-priced models', () => {
+  const { aiRates } = json('spend/sample-weekly-spend.json');
+  const { usdPerClip, ...tokenRate } = aiRates['synthetic-anthropic-model'];
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const clipRate = { ...tokenRate, usdPerClip };
+  assert.throws(() => aiUsageCost(usage, clipRate), /Invalid quantity for clips/);
+  for (const clips of [null, -1, 0.5, '0']) {
+    assert.throws(() => aiUsageCost({ ...usage, clips }, clipRate), /Invalid quantity for clips/);
+  }
+  assert.equal(aiUsageCost({ ...usage, clips: 0 }, clipRate), 0);
+  assert.equal(aiUsageCost({ ...usage, clips: 2 }, clipRate), 2 * usdPerClip);
+  assert.equal(aiUsageCost(usage, tokenRate), 0);
+  assert.equal(aiUsageCost(usage, { ...tokenRate, usdPerClip: 0 }), 0);
+  assert.throws(() => aiUsageCost({ ...usage, clips: 2 }, tokenRate), /Invalid amount for usdPerClip/);
 });
 
 test('Spend tracker rejects missing AI usage reports and accounts rather than showing zero spend', (t) => {
@@ -533,7 +560,7 @@ test('Spend totals account for calendar boundaries, empty usage and exact thresh
     { date: '2026-07-01', account: 'dev', costUsd: 5 }
   ];
   ledger.ai = Object.keys(ledger.budgets.accounts).flatMap((account) => ['2026-06-29', '2026-07-01'].map((date) => ({
-    date, account, model: 'synthetic-anthropic-model', inputTokens: 0, outputTokens: 0
+    date, account, model: 'synthetic-anthropic-model', inputTokens: 0, outputTokens: 0, clips: 0
   })));
   const report = buildSpendReport(ledger);
   assert.equal(report.global.weekly.totalUsd, 8);

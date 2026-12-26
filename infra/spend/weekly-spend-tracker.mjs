@@ -30,7 +30,7 @@ const quantityFrom = (record, key, optional = false) => {
 export function aiUsageCost(record, rates) {
   const tokensIn = quantityFrom(record, 'inputTokens');
   const tokensOut = quantityFrom(record, 'outputTokens');
-  const clips = quantityFrom(record, 'clips', true);
+  const clips = quantityFrom(record, 'clips', !(rates.usdPerClip > 0));
   const clipUnit = amountFrom(rates, 'usdPerClip', clips === 0);
   const cost = (tokensIn / 1e6) * amountFrom(rates, 'usdPerMillionInputTokens') +
     (tokensOut / 1e6) * amountFrom(rates, 'usdPerMillionOutputTokens') + clips * clipUnit;

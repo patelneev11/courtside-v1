@@ -52,12 +52,15 @@ export const uploadRecord = (overrides: Partial<UploadRecord> = {}): UploadRecor
 
 export const newStore = ({
   subject = adult as unknown,
-  uploads = [uploadRecord(), uploadRecord({ uploadId: 'upload-2', ownerUserId: 'user-2' })] as unknown[],
-} = {}) =>
-  new InMemoryJobStore({
-    subject: async () => subject,
+  uploads = [uploadRecord(), uploadRecord({ uploadId: 'upload-2', ownerUserId: 'user-2' }),
+    uploadRecord({ uploadId: 'upload-3' }), uploadRecord({ uploadId: 'upload-4' })] as unknown[],
+} = {}) => {
+  let sequence = 0;
+  return new InMemoryJobStore({
+    subject: () => subject as Record<string, unknown> | undefined,
     upload: async (uploadId) => uploads.find((upload) => (upload as UploadRecord).uploadId === uploadId),
-  });
+  }, () => `job-${++sequence}`);
+};
 
 export const mock = new MockClipProvider({ usage });
 
@@ -66,9 +69,9 @@ export const provider = (analyze: (input: ProviderInput) => ReturnType<ClipProvi
   analyze,
 });
 
-export function setup(clipProvider: ClipProvider = mock) {
+export function setup(clipProvider: ClipProvider = mock, subject: SubjectRecord = adult) {
   const events: CoachEvent[] = [];
-  const store = newStore();
+  const store = newStore({ subject });
   const queue = new InMemoryQueue({
     maxReceiveCount: 3,
     visibilityTimeoutSeconds: 30,

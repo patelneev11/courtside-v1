@@ -1,7 +1,8 @@
 # Courtside database
 
 Migration 0001 creates the `app` schema on PostgreSQL (including local Supabase).
-Migration 0002 adds the Book & Profile marketplace, booking, coaching, billing and bag tables.
+Migration 0002 adds venues, slot holds and bookings, coaching, verified reviews, payments,
+refunds, memberships and the virtual bag.
 Run these commands from `packages/db` against a disposable sandbox database only.
 The connection applying the migration needs permission to create roles and schema objects;
 fixture loading needs a local administrative role that can bypass forced RLS.
@@ -63,12 +64,21 @@ The request role cannot delete profiles; they are removed when the server delete
 associated user account.
 
 For Book & Profile queries, use explicit columns: signed-in users discover active public venues,
-their open slots and published public classes. Booking details, lesson notes and class membership
-are participant-only; virtual bag items and billing records are owner-only. No health data, precise
-player home location or card data belongs in these tables. The Auth.js role has no Phase 2 access.
+open slots, published public classes and approved public reviews. Holds, booking details, lesson
+notes, class membership, billing records and virtual bag items are limited to their owners or
+participants. Reviews never expose player or lesson/class IDs to the request role. No health data,
+precise player home location or card data belongs in these tables. The Auth.js role has no direct
+Phase 2 table access.
 
 The request role can submit pending bookings, lesson requests and public class enrollment
 requests, but cannot confirm a booking or change fees, entitlements, payments or payouts.
-The trusted backend validates class codes for invite-only enrollment, enforces capacity,
-coordinates provider inventory and Stripe outcomes, and controls financial writes. Class
-codes and Stripe IDs are server-only. Neither runtime role can perform these privileged operations.
+Use `courtside_service` for provider inventory, Stripe updates and refunds, class-code verification,
+invite-only enrollment and review moderation. To create, release or convert a hold, lock the
+availability row, check for any live booking, and update both the slot status and hold in the
+same transaction. On conversion, link the booking to the hold. Expiry workers must release
+expired inventory, and the billing workflow must reconcile the total refunded against the payment.
+The service role can access provider and Stripe IDs, but not the player's virtual bag.
+
+Players can submit verified review drafts after completing a lesson or an enrolled public class.
+The service checks attendance for invite-only classes, moderates comments and approves publication;
+players can edit drafts but cannot edit a published review until it is unpublished.

@@ -43,7 +43,7 @@ CREATE TABLE app.court_availability (
   ends_at timestamptz NOT NULL,
   price_cents integer NOT NULL CHECK (price_cents >= 0),
   currency text NOT NULL DEFAULT 'usd' CHECK (currency ~ '^[a-z]{3}$'),
-  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'booked', 'blocked')),
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'held', 'booked', 'blocked')),
   external_slot_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -53,12 +53,34 @@ CREATE TABLE app.court_availability (
   UNIQUE (id, club_id, court_id, starts_at, ends_at)
 );
 
+CREATE TABLE app.court_holds (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  availability_id uuid NOT NULL,
+  court_id uuid NOT NULL,
+  club_id uuid NOT NULL,
+  player_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL,
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'converted', 'released', 'expired')),
+  expires_at timestamptz NOT NULL,
+  external_hold_id text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (ends_at > starts_at),
+  CHECK (expires_at <= starts_at),
+  FOREIGN KEY (availability_id, club_id, court_id, starts_at, ends_at)
+    REFERENCES app.court_availability(id, club_id, court_id, starts_at, ends_at),
+  UNIQUE (id, availability_id, player_id),
+  UNIQUE (court_id, external_hold_id)
+);
+
 CREATE TABLE app.court_bookings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   player_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
   club_id uuid NOT NULL,
   court_id uuid NOT NULL,
   availability_id uuid NOT NULL,
+  hold_id uuid UNIQUE,
   starts_at timestamptz NOT NULL,
   ends_at timestamptz NOT NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled')),
@@ -75,7 +97,8 @@ CREATE TABLE app.court_bookings (
   CHECK (ends_at > starts_at),
   CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL)),
   FOREIGN KEY (availability_id, club_id, court_id, starts_at, ends_at)
-    REFERENCES app.court_availability(id, club_id, court_id, starts_at, ends_at)
+    REFERENCES app.court_availability(id, club_id, court_id, starts_at, ends_at),
+  FOREIGN KEY (hold_id, availability_id, player_id) REFERENCES app.court_holds(id, availability_id, player_id)
 );
 
 CREATE TABLE app.coach_lessons (
@@ -99,7 +122,8 @@ CREATE TABLE app.coach_lessons (
   CHECK (ends_at > starts_at),
   CHECK (court_id IS NULL OR club_id IS NOT NULL),
   CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL)),
-  FOREIGN KEY (club_id, court_id) REFERENCES app.courts(club_id, id)
+  FOREIGN KEY (club_id, court_id) REFERENCES app.courts(club_id, id),
+  UNIQUE (id, coach_id, player_id)
 );
 
 CREATE TABLE app.coach_classes (
@@ -122,7 +146,8 @@ CREATE TABLE app.coach_classes (
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (ends_at > starts_at),
   CHECK (court_id IS NULL OR club_id IS NOT NULL),
-  FOREIGN KEY (club_id, court_id) REFERENCES app.courts(club_id, id)
+  FOREIGN KEY (club_id, court_id) REFERENCES app.courts(club_id, id),
+  UNIQUE (id, coach_id)
 );
 
 CREATE TABLE app.class_rosters (
@@ -191,10 +216,24 @@ CREATE TABLE app.payments (
   stripe_payment_intent_id text UNIQUE,
   stripe_checkout_session_id text UNIQUE,
   stripe_charge_id text UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (num_nonnulls(booking_id, lesson_id, class_id, subscription_id) = 1),
+  UNIQUE (id, payer_id, currency)
+);
+
+CREATE TABLE app.refunds (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  payment_id uuid NOT NULL,
+  payer_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  amount_cents integer NOT NULL CHECK (amount_cents > 0),
+  currency text NOT NULL DEFAULT 'usd',
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'failed', 'canceled')),
+  reason text,
   stripe_refund_id text UNIQUE,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK (num_nonnulls(booking_id, lesson_id, class_id, subscription_id) = 1)
+  FOREIGN KEY (payment_id, payer_id, currency) REFERENCES app.payments(id, payer_id, currency) ON DELETE CASCADE
 );
 
 CREATE TABLE app.payouts (
@@ -215,6 +254,27 @@ CREATE TABLE app.payouts (
   CHECK (period_end > period_start)
 );
 
+CREATE TABLE app.coach_reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  coach_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  player_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  lesson_id uuid,
+  class_id uuid,
+  rating smallint NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  comment text,
+  is_verified boolean NOT NULL DEFAULT true,
+  is_public boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (num_nonnulls(lesson_id, class_id) = 1),
+  CHECK (coach_id <> player_id),
+  CHECK (NOT is_public OR is_verified),
+  FOREIGN KEY (lesson_id, coach_id, player_id) REFERENCES app.coach_lessons(id, coach_id, player_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (class_id, coach_id) REFERENCES app.coach_classes(id, coach_id) ON DELETE CASCADE,
+  FOREIGN KEY (class_id, player_id) REFERENCES app.class_rosters(class_id, player_id) ON DELETE CASCADE
+);
+
 CREATE TABLE app.player_bag_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES app.player_profiles(user_id) ON DELETE CASCADE,
@@ -232,6 +292,11 @@ CREATE TABLE app.player_bag_items (
 CREATE INDEX court_availability_club_time_idx ON app.court_availability (club_id, starts_at, ends_at);
 CREATE INDEX court_availability_open_court_time_idx ON app.court_availability (court_id, starts_at)
   WHERE status = 'open';
+CREATE INDEX court_holds_club_time_idx ON app.court_holds (club_id, starts_at, ends_at);
+CREATE INDEX court_holds_player_idx ON app.court_holds (player_id);
+CREATE INDEX court_holds_active_expiry_idx ON app.court_holds (expires_at) WHERE status = 'active';
+CREATE UNIQUE INDEX court_holds_active_slot_idx ON app.court_holds (availability_id)
+  WHERE status = 'active';
 CREATE INDEX court_bookings_player_time_idx ON app.court_bookings (player_id, starts_at);
 CREATE INDEX court_bookings_court_time_idx ON app.court_bookings (court_id, starts_at, ends_at);
 CREATE UNIQUE INDEX court_bookings_live_slot_idx ON app.court_bookings (availability_id)
@@ -244,7 +309,15 @@ CREATE INDEX class_rosters_player_class_idx ON app.class_rosters (player_id, cla
 CREATE INDEX class_waitlists_player_class_idx ON app.class_waitlists (player_id, class_id);
 CREATE INDEX subscriptions_user_status_idx ON app.subscriptions (user_id, status);
 CREATE INDEX payments_payer_status_idx ON app.payments (payer_id, status);
+CREATE INDEX refunds_payment_idx ON app.refunds (payment_id);
+CREATE INDEX refunds_payer_status_idx ON app.refunds (payer_id, status);
 CREATE INDEX payouts_coach_status_idx ON app.payouts (coach_id, status);
+CREATE INDEX coach_reviews_coach_recent_idx ON app.coach_reviews (coach_id, created_at DESC);
+CREATE INDEX coach_reviews_player_idx ON app.coach_reviews (player_id);
+CREATE UNIQUE INDEX coach_reviews_lesson_player_idx ON app.coach_reviews (lesson_id, player_id)
+  WHERE lesson_id IS NOT NULL;
+CREATE UNIQUE INDEX coach_reviews_class_player_idx ON app.coach_reviews (class_id, player_id)
+  WHERE class_id IS NOT NULL;
 CREATE INDEX player_bag_items_user_idx ON app.player_bag_items (user_id);
 
 DO $$
@@ -252,8 +325,9 @@ DECLARE
   relation text;
 BEGIN
   FOREACH relation IN ARRAY ARRAY[
-    'clubs', 'courts', 'court_availability', 'court_bookings', 'coach_lessons', 'coach_classes',
-    'class_rosters', 'class_waitlists', 'subscriptions', 'payments', 'payouts', 'player_bag_items'
+    'clubs', 'courts', 'court_availability', 'court_holds', 'court_bookings', 'coach_lessons',
+    'coach_classes', 'class_rosters', 'class_waitlists', 'subscriptions', 'payments', 'refunds',
+    'payouts', 'coach_reviews', 'player_bag_items'
   ] LOOP
     EXECUTE format('ALTER TABLE app.%I ENABLE ROW LEVEL SECURITY', relation);
     EXECUTE format('ALTER TABLE app.%I FORCE ROW LEVEL SECURITY', relation);
@@ -269,7 +343,9 @@ GRANT SELECT (id, club_id, name, surface, is_indoor, has_lights, is_active, crea
   ON app.courts TO courtside_app;
 GRANT SELECT (id, court_id, club_id, starts_at, ends_at, price_cents, currency, status,
   created_at, updated_at) ON app.court_availability TO courtside_app;
-GRANT SELECT (id, player_id, club_id, court_id, availability_id, starts_at, ends_at, status,
+GRANT SELECT (id, availability_id, court_id, club_id, player_id, starts_at, ends_at, status,
+  expires_at, created_at, updated_at) ON app.court_holds TO courtside_app;
+GRANT SELECT (id, player_id, club_id, court_id, availability_id, hold_id, starts_at, ends_at, status,
     subtotal_cents, platform_fee_cents, total_cents, currency, split_payment_enabled,
     confirmation_code, cancelled_at, cancellation_reason, created_at, updated_at),
   INSERT (player_id, club_id, court_id, availability_id, starts_at, ends_at, split_payment_enabled),
@@ -298,8 +374,13 @@ GRANT SELECT (id, user_id, audience, tier, billing_interval, status, trial_ends_
 GRANT SELECT (id, payer_id, booking_id, lesson_id, class_id, subscription_id, amount_cents,
     platform_fee_cents, currency, status, created_at, updated_at)
   ON app.payments TO courtside_app;
+GRANT SELECT (id, payment_id, payer_id, amount_cents, currency, status, reason, created_at, updated_at)
+  ON app.refunds TO courtside_app;
 GRANT SELECT (id, coach_id, amount_cents, platform_commission_cents, currency, status,
-    period_start, period_end, paid_at, created_at, updated_at) ON app.payouts TO courtside_app;
+  period_start, period_end, paid_at, created_at, updated_at) ON app.payouts TO courtside_app;
+GRANT SELECT (id, coach_id, rating, comment, is_verified, is_public, created_at, updated_at),
+  INSERT (coach_id, player_id, lesson_id, class_id, rating, comment), UPDATE (rating, comment)
+  ON app.coach_reviews TO courtside_app;
 GRANT SELECT (id, user_id, item_type, brand, model, string_setup, string_tension_lbs,
     is_primary, notes, created_at, updated_at),
   INSERT (user_id, item_type, brand, model, string_setup, string_tension_lbs, is_primary, notes),
@@ -314,6 +395,9 @@ CREATE POLICY court_availability_read_open ON app.court_availability FOR SELECT 
   USING (status = 'open' AND EXISTS (
     SELECT FROM app.courts WHERE id = court_availability.court_id
   ));
+
+CREATE POLICY court_holds_read_own ON app.court_holds FOR SELECT TO courtside_app
+  USING (player_id = app.current_user_id());
 
 CREATE POLICY court_bookings_read_own ON app.court_bookings FOR SELECT TO courtside_app
   USING (player_id = app.current_user_id());
@@ -339,7 +423,7 @@ CREATE POLICY coach_lessons_request_own ON app.coach_lessons FOR INSERT TO court
     player_id = app.current_user_id() AND status = 'requested'
     AND EXISTS (SELECT FROM app.player_profiles WHERE user_id = player_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = player_id AND role = 'player')
-    AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id AND is_public)
+    AND EXISTS (SELECT FROM app.coach_directory WHERE user_id = coach_id)
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_lessons.club_id))
     AND (court_id IS NULL OR EXISTS (
       SELECT FROM app.courts c WHERE (c.club_id, c.id) = (coach_lessons.club_id, court_id)
@@ -352,6 +436,7 @@ CREATE POLICY coach_lessons_cancel_participants ON app.coach_lessons FOR UPDATE 
 CREATE POLICY coach_classes_read_visible ON app.coach_classes FOR SELECT TO courtside_app
   USING (coach_id = app.current_user_id() OR (
     app.current_user_id() IS NOT NULL AND status = 'published' AND is_public
+    AND EXISTS (SELECT FROM app.coach_directory WHERE user_id = coach_id)
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
     AND (court_id IS NULL OR EXISTS (
       SELECT FROM app.courts WHERE id = coach_classes.court_id
@@ -362,6 +447,7 @@ CREATE POLICY coach_classes_insert_own ON app.coach_classes FOR INSERT TO courts
     coach_id = app.current_user_id()
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
+    AND (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
     AND (court_id IS NULL OR EXISTS (
       SELECT FROM app.courts c WHERE (c.club_id, c.id) = (coach_classes.club_id, court_id)
@@ -373,6 +459,7 @@ CREATE POLICY coach_classes_update_own ON app.coach_classes FOR UPDATE TO courts
     coach_id = app.current_user_id()
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
+    AND (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
     AND (court_id IS NULL OR EXISTS (
       SELECT FROM app.courts c WHERE (c.club_id, c.id) = (coach_classes.club_id, court_id)
@@ -421,11 +508,63 @@ CREATE POLICY subscriptions_read_own ON app.subscriptions FOR SELECT TO courtsid
   USING (user_id = app.current_user_id());
 CREATE POLICY payments_read_own ON app.payments FOR SELECT TO courtside_app
   USING (payer_id = app.current_user_id());
+CREATE POLICY refunds_read_own ON app.refunds FOR SELECT TO courtside_app
+  USING (payer_id = app.current_user_id());
 CREATE POLICY payouts_read_own ON app.payouts FOR SELECT TO courtside_app
   USING (coach_id = app.current_user_id());
+
+CREATE POLICY coach_reviews_read_visible ON app.coach_reviews FOR SELECT TO courtside_app
+  USING (app.current_user_id() IN (player_id, coach_id) OR (
+    app.current_user_id() IS NOT NULL AND is_public
+    AND EXISTS (SELECT FROM app.coach_directory WHERE user_id = coach_id)
+  ));
+CREATE POLICY coach_reviews_insert_own ON app.coach_reviews FOR INSERT TO courtside_app
+  WITH CHECK (
+    player_id = app.current_user_id() AND is_verified AND NOT is_public
+    AND EXISTS (SELECT FROM app.user_roles WHERE user_id = player_id AND role = 'player')
+    AND (
+      EXISTS (
+        SELECT FROM app.coach_lessons l
+        WHERE l.id = lesson_id AND l.coach_id = coach_reviews.coach_id
+          AND l.player_id = coach_reviews.player_id AND l.status = 'completed' AND l.ends_at <= now()
+      )
+      OR EXISTS (
+        SELECT FROM app.coach_classes c JOIN app.class_rosters r ON r.class_id = c.id
+        WHERE c.id = coach_reviews.class_id AND c.coach_id = coach_reviews.coach_id
+          AND r.player_id = coach_reviews.player_id AND r.status = 'enrolled'
+          AND c.status = 'published' AND c.ends_at <= now()
+      )
+    )
+  );
+CREATE POLICY coach_reviews_update_own_draft ON app.coach_reviews FOR UPDATE TO courtside_app
+  USING (player_id = app.current_user_id() AND NOT is_public)
+  WITH CHECK (player_id = app.current_user_id() AND NOT is_public);
 
 CREATE POLICY player_bag_items_own ON app.player_bag_items FOR ALL TO courtside_app
   USING (user_id = app.current_user_id())
   WITH CHECK (user_id = app.current_user_id());
+
+GRANT SELECT, INSERT, UPDATE ON app.clubs, app.courts, app.court_availability, app.court_holds,
+  app.court_bookings, app.coach_lessons, app.coach_classes, app.class_rosters, app.class_waitlists,
+  app.subscriptions, app.payments, app.refunds, app.payouts, app.coach_reviews TO courtside_service;
+
+DO $$
+DECLARE
+  relation text;
+BEGIN
+  FOREACH relation IN ARRAY ARRAY[
+    'clubs', 'courts', 'court_availability', 'court_holds', 'court_bookings', 'coach_lessons',
+    'coach_classes', 'class_rosters', 'class_waitlists', 'subscriptions', 'payments', 'refunds',
+    'payouts', 'coach_reviews'
+  ] LOOP
+    EXECUTE format('CREATE POLICY %I ON app.%I FOR SELECT TO courtside_service USING (true)',
+      relation || '_service_read', relation);
+    EXECUTE format('CREATE POLICY %I ON app.%I FOR INSERT TO courtside_service WITH CHECK (true)',
+      relation || '_service_insert', relation);
+    EXECUTE format('CREATE POLICY %I ON app.%I FOR UPDATE TO courtside_service USING (true) WITH CHECK (true)',
+      relation || '_service_update', relation);
+  END LOOP;
+END;
+$$;
 
 COMMIT;

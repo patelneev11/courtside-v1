@@ -12,7 +12,8 @@ export function useFeedPages<T extends { id: string }>(
   const [items, setItems] = useState<T[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<{ error: unknown }>();
+  const failed = failure !== undefined;
   const [loading, setLoading] = useState(false);
   const [added, setAdded] = useState<{ count: number; focusId?: string }>();
   const pending = useRef(false);
@@ -25,8 +26,8 @@ export function useFeedPages<T extends { id: string }>(
       setItems((previous) => append(previous, page.items));
       setCursor(page.nextCursor);
       setLoaded(true);
-    }, () => {
-      if (current) setFailed(true);
+    }, (error: unknown) => {
+      if (current) setFailure({ error });
     });
     return () => { current = false; };
   }, [enabled, load]);
@@ -35,7 +36,7 @@ export function useFeedPages<T extends { id: string }>(
     if (pending.current) return;
     pending.current = true;
     setLoading(true);
-    setFailed(false);
+    setFailure(undefined);
     setAdded(undefined);
     try {
       const page = await load(cursor === null ? undefined : { cursor });
@@ -45,15 +46,15 @@ export function useFeedPages<T extends { id: string }>(
       setCursor(page.nextCursor);
       setLoaded(true);
       if (cursor !== null) setAdded({ count: newItems.length, focusId });
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailure({ error });
     } finally {
       pending.current = false;
       setLoading(false);
     }
   }
 
-  return { items, setItems, cursor, failed, loading: loading || (enabled && !loaded && !failed), added, next };
+  return { items, setItems, cursor, failed, error: failure?.error, loading: loading || (enabled && !loaded && !failed), added, next };
 }
 
 export function useFeedWrite() {

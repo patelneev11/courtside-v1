@@ -56,7 +56,8 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
           <div className="cs-field">
             <label htmlFor={timeId}>Start time</label>
             <input id={timeId} type="time" required value={start} onChange={(event) => setStart(event.target.value)}
-              aria-invalid={timeError || undefined} aria-describedby={timeError ? `${timeId}-error` : undefined} />
+              aria-invalid={timeError || undefined} aria-describedby={timeError ? `${timeId}-zone ${timeId}-error` : `${timeId}-zone`} />
+            <span id={`${timeId}-zone`}>Local time ({Intl.DateTimeFormat().resolvedOptions().timeZone})</span>
             {timeError && <span role="alert" id={`${timeId}-error`} className="cs-field-error">Enter a valid start time.</span>}
           </div>
         </div>
@@ -72,7 +73,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
           <Input label="Calories burned" type="number" value={calories} onChangeText={setCalories}
             error={validate && !caloriesValid ? "Enter a whole number of calories, zero or more." : undefined} />
         </div>}
-        <Text>Private — only you can see your session logs. Logging a session does not publish to the community feed or affect Courtside Elo.</Text>
+        <Text>Only you can see this session. Logging a session does not publish to the community feed or affect Courtside Elo.</Text>
         <Feedback loading={busy ? "Saving session" : undefined} error={failed ? "We couldn't save your session." : undefined} />
         <div className="cs-row cs-cta">
           <Button type="submit" loading={busy}>{failed ? "Try again" : "Save session"}</Button>

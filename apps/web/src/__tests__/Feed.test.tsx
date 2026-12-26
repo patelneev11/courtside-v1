@@ -60,20 +60,20 @@ it("displays Feed in the navigation and announces the loading then empty activit
     "/feed": () => new Promise((resolve) => { resolveFeed = resolve; }),
     "/sessions": () => new Promise((resolve) => { resolveSessions = resolve; }),
   });
-  expect(await screen.findByText("Loading activity…")).toBeTruthy();
+  expect(await screen.findByText("Loading posts…")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Feed", current: "page" }).getAttribute("href")).toBe("/feed");
   expect(fetch).not.toHaveBeenCalledWith("/api/v1/sessions", expect.anything());
   await act(async () => resolveFeed(page()));
   const activity = screen.getByRole("tabpanel", { name: "Activity feed" });
-  expect(within(activity).getByText("No activity yet.")).toBeTruthy();
-  expect(within(activity).getByRole("button", { name: "Log a session" })).toBeTruthy();
+  expect(within(activity).getByText("No posts yet.")).toBeTruthy();
+  expect(button("New post")).toBeTruthy();
   tab("Activity feed").focus();
   await userEvent.keyboard("{ArrowRight}");
   expect(document.activeElement).toBe(tab("My sessions"));
   expect(await screen.findByText("Loading sessions…")).toBeTruthy();
   await act(async () => resolveSessions(page()));
   const sessions = screen.getByRole("tabpanel", { name: "My sessions" });
-  expect(within(sessions).getByText("No sessions logged yet.")).toBeTruthy();
+  expect(within(sessions).getByText("No sessions yet.")).toBeTruthy();
   expect(within(sessions).getByRole("button", { name: "Log a session" })).toBeTruthy();
 });
 
@@ -81,7 +81,7 @@ it("retries initial activity and sessions errors", async () => {
   const loadFeed = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([post]));
   const loadSessions = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([session]));
   mount({ "/feed": loadFeed, "/sessions": loadSessions });
-  expect(await screen.findByText("We couldn't load activity.")).toBeTruthy();
+  expect(await screen.findByText("We couldn't load posts.")).toBeTruthy();
   submit("Try again");
   expect(await screen.findByText(post.text)).toBeTruthy();
   fireEvent.click(tab("My sessions"));
@@ -100,7 +100,7 @@ it("retains earlier posts after a page error, announces additions, and moves foc
   await screen.findByText(post.text);
   const more = button("Load more");
   await userEvent.click(more);
-  expect(await screen.findByText("We couldn't load activity.")).toBeTruthy();
+  expect(await screen.findByText("We couldn't load posts.")).toBeTruthy();
   expect(screen.getByText(post.text)).toBeTruthy();
   expect(document.activeElement).toBe(button("Try again"));
   await userEvent.click(button("Try again"));
@@ -119,7 +119,7 @@ it("keeps existing sessions when the next page fails", async () => {
   const more = { ...session, id: "session-2", distanceMeters: 120 };
   const next = vi.fn().mockReturnValueOnce(fail()).mockReturnValue(page([more]));
   mount({ "/sessions": () => page([session], "next"), "/sessions?cursor=next": next });
-  await screen.findByText("No activity yet.");
+  await screen.findByText("No posts yet.");
   fireEvent.click(tab("My sessions"));
   await screen.findByText("Distance: 950 meters");
   submit("Load more");
@@ -137,12 +137,12 @@ it.each(["private", "community"] as const)("creates a trimmed %s post at the top
   expect(field("Visibility").value).toBe("private");
   expect(field("Post text").getAttribute("maxlength")).toBe("2000");
   change("Post text", "   ");
-  submit("Save post");
+  submit("Publish post");
   expect(screen.getByText("Enter text for your post.")).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
   change("Post text", " New rally ");
   change("Visibility", visibility);
-  submit("Save post");
+  submit("Publish post");
   const activity = within(screen.getByRole("tabpanel", { name: "Activity feed" }));
   const card = (await activity.findByText("New rally")).closest("li")!;
   expect(JSON.parse(String(save.mock.calls[0][0]?.body))).toEqual({ text: "New rally", visibility });
@@ -166,7 +166,7 @@ it("never renders community opt-in or a comment form for minors and posts privat
   submit("New post");
   expect(screen.queryByRole("option", { name: /Community/ })).toBeNull();
   change("Post text", "Private note");
-  submit("Save post");
+  submit("Publish post");
   expect(await screen.findByText("Private note")).toBeTruthy();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ body: JSON.stringify({ text: "Private note", visibility: "private" }) }));
 });
@@ -175,11 +175,11 @@ it("retains post text, reuses the retry key, and handles rate limits and communi
   const save = vi.fn().mockReturnValueOnce(fail("RATE_LIMITED", 429, { "Retry-After": "30" }))
     .mockReturnValueOnce(fail("AGE_INELIGIBLE", 403)).mockReturnValue({ ...post, text: "A rally", visibility: "private" });
   mount({ "POST /feed": save });
-  await screen.findByText("No activity yet.");
+  await screen.findByText("No posts yet.");
   submit("New post");
   change("Post text", "A rally");
   change("Visibility", "community");
-  submit("Save post");
+  submit("Publish post");
   expect(await screen.findByText("Too many requests. Try again in 30 seconds.")).toBeTruthy();
   submit("Try again");
   expect(await screen.findByText("Community posting is unavailable for this account. You can still save private posts.")).toBeTruthy();
@@ -200,6 +200,9 @@ it("gives and removes kudos, leaves counts unchanged on restriction, and loads a
   mount({
     "/feed": () => page([{ ...post, commentCount: 2 }]),
     "PUT /feed/posts/post-1/kudos": give, "DELETE /feed/posts/post-1/kudos": remove,
+    "/feed/posts/post-1": vi.fn()
+      .mockReturnValueOnce({ ...post, kudosCount: 7, viewerHasKudos: true, commentCount: 2 })
+      .mockReturnValueOnce({ ...post, kudosCount: 6, commentCount: 2 }),
     "/feed/posts/post-1/comments": () => page([comment], "more"),
     "/feed/posts/post-1/comments?cursor=more": () => page([older]),
     "POST /feed/posts/post-1/comments": save,
@@ -209,9 +212,11 @@ it("gives and removes kudos, leaves counts unchanged on restriction, and loads a
   submit("2 kudos");
   expect(await screen.findByText("Giving kudos is unavailable for this account.")).toBeTruthy();
   submit("2 kudos");
-  expect((await screen.findByRole("button", { name: "3 kudos" })).getAttribute("aria-pressed")).toBe("true");
-  submit("3 kudos");
-  expect((await screen.findByRole("button", { name: "2 kudos" })).getAttribute("aria-pressed")).toBe("false");
+  expect((await screen.findByRole("button", { name: "7 kudos — given" })).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("Kudos given.")).toBeTruthy();
+  submit("7 kudos — given");
+  expect((await screen.findByRole("button", { name: "6 kudos" })).getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByText("Kudos removed.")).toBeTruthy();
   expect(give).toHaveBeenCalledTimes(2);
   expect(remove).toHaveBeenCalledOnce();
   expect(button("2 comments").getAttribute("aria-expanded")).toBe("false");
@@ -249,7 +254,45 @@ it("confirms deletion of owned posts, preserves the card on error, and removes i
   expect(await screen.findByText("Post deleted.")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByText(post.text)).toBeNull();
-  expect(screen.getByText("No activity yet.")).toBeTruthy();
+  expect(screen.getByText("No posts yet.")).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Feed" }).parentElement));
+});
+
+it("refreshes post detail, retries network failures, and hides a now-unavailable thread", async () => {
+  const detail = vi.fn().mockRejectedValueOnce(new TypeError("offline"))
+    .mockReturnValueOnce({ ...post, text: "Current rally" });
+  mount({
+    "/feed": () => page([post]),
+    "/feed/posts/post-1": detail,
+    "/feed/posts/post-1/comments": () => fail("POST_NOT_FOUND", 404),
+  });
+  await screen.findByText(post.text);
+  submit("View post");
+  expect(await screen.findByText("We couldn't load this post.")).toBeTruthy();
+  submit("Try again");
+  expect(await screen.findByText("Current rally")).toBeTruthy();
+  submit("1 comments");
+  expect(await screen.findByText("This post is unavailable.")).toBeTruthy();
+  expect(screen.queryByText("Current rally")).toBeNull();
+  expect(screen.queryByText(post.text)).toBeNull();
+  expect(screen.queryByLabelText("Comment")).toBeNull();
+});
+
+it("reopens a private session for a minor and handles a scoped missing session", async () => {
+  const detail = vi.fn().mockReturnValueOnce({ ...session, distanceMeters: 1000 })
+    .mockReturnValueOnce(fail("SESSION_NOT_FOUND", 404));
+  mount({ "/sessions": () => page([session]), "/sessions/session-1": detail }, true);
+  await screen.findByText("No posts yet.");
+  fireEvent.click(tab("My sessions"));
+  const opener = await screen.findByRole("button", { name: "View session" });
+  await userEvent.click(opener);
+  expect(await screen.findByText("Distance: 1000 meters")).toBeTruthy();
+  submit("Back to sessions");
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+  submit("View session");
+  expect(await screen.findByText("This session is unavailable.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(detail).toHaveBeenCalledTimes(2);
 });
 
 it("rejects a nonexistent spring-forward start time instead of saving a shifted session", async () => {
@@ -257,7 +300,7 @@ it("rejects a nonexistent spring-forward start time instead of saving a shifted 
   try {
     const save = vi.fn();
     mount({ "POST /sessions": save });
-    await screen.findByText("No activity yet.");
+    await screen.findByText("No posts yet.");
     fireEvent.click(screen.getAllByRole("button", { name: "Log a session" })[0]);
     change("Date", "2026-03-08");
     change("Start time", "02:30");
@@ -277,7 +320,7 @@ it("validates session duration and consent-gated metrics, retains fields on fail
   const save = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))
     .mockImplementation((init?: RequestInit) => ({ id: "saved", createdAt, ...JSON.parse(String(init?.body)) }));
   mount({ "/sessions": () => page([session]), "POST /sessions": save });
-  await screen.findByText("No activity yet.");
+  await screen.findByText("No posts yet.");
   fireEvent.click(tab("My sessions"));
   await screen.findByText("60 minutes");
   submit("Log a session");

@@ -6,9 +6,13 @@ import { ApiError } from "../schemas/auth.js";
 
 type AuthAdapter = ReturnType<typeof createCourtsideAuthAdapter>;
 
-export function sessionCookieToken(request: IncomingMessage) {
+export function cookieToken(request: IncomingMessage, name: string) {
   return request.headers.cookie?.split(";").map((cookie) => cookie.trim())
-    .find((cookie) => cookie.startsWith(`${sessionCookieName}=`))?.slice(sessionCookieName.length + 1);
+    .find((cookie) => cookie.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+export function sessionCookieToken(request: IncomingMessage) {
+  return cookieToken(request, sessionCookieName);
 }
 
 export async function requireSession(request: IncomingMessage, adapter: AuthAdapter) {

@@ -23,6 +23,9 @@
     "js-yaml": "^4.1.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.48.1",
-    "vitest": "^4.0.15"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "vite": "^7.3.8"
   }
 }

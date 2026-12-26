@@ -1,14 +1,14 @@
 // Generated from docs/api/openapi.yaml. Do not edit.
 export type Health = { "status": "ok" };
-export type SignupInput = { "email": string; "password": string; "role": "player" | "coach"; "name"?: string; "dateOfBirth": string };
+export type SignupInput = { "email": string; "password": string; "role": "player" | "coach"; "dateOfBirth": string; "name"?: string };
 export type Account = { "id": string; "email": string; "emailVerified": string | null; "roles": Array<Role>; "name": string | null; "image": string | null; "isMinor": boolean; "createdAt": string; "updatedAt": string };
 export type LoginInput = { "email": string; "password": string; "transport": "cookie" | "bearer" };
 export type LoginResult = CookieLogin | BearerLogin;
-export type Session = { "account": Account; "expiresAt": string };
+export type AuthSessionResponse = { "account": Account; "expiresAt": string; "csrfToken": string | null };
 export type ErrorResponse = { "error": { "code": string; "message": string; "details": Record<string, unknown>; "requestId": string } };
 export type Role = "player" | "coach" | "admin";
-export type CookieLogin = { "transport": "cookie"; "session": Session };
-export type BearerLogin = { "transport": "bearer"; "session": Session; "accessToken": string };
+export type CookieLogin = { "transport": "cookie"; "session": (AuthSessionResponse) & ({ "csrfToken"?: string }) };
+export type BearerLogin = { "transport": "bearer"; "session": AuthSessionResponse; "accessToken": string };
 
 export type SessionOptions = { token?: string };
 
@@ -25,10 +25,15 @@ export class ApiClientError extends Error {
 }
 
 export function createClient(baseUrl: string, fetcher: typeof fetch = fetch) {
-  async function request<T>(path: string, method: string, body?: unknown, options?: SessionOptions): Promise<T> {
+  async function request<T>(
+    path: string, method: string, body?: unknown, options?: SessionOptions, operationHeaders?: Record<string, unknown>,
+  ): Promise<T> {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (options?.token) headers.set("Authorization", "Bearer " + options.token);
+    for (const [name, value] of Object.entries(operationHeaders ?? {})) {
+      if (value !== undefined) headers.set(name, String(value));
+    }
     const bearer = options?.token || (body && typeof body === "object" && "transport" in body && body.transport === "bearer");
     const response = await fetcher(baseUrl.replace(/\/$/, "") + path, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
@@ -45,9 +50,10 @@ export function createClient(baseUrl: string, fetcher: typeof fetch = fetch) {
   return {
     getHealth: () => request<Health>("/health", "GET"),
     signUp: (body: SignupInput) => request<Account>("/auth/signup", "POST", body),
-    logIn: (body: LoginInput) => request<LoginResult>("/auth/login", "POST", body),
-    logOut: (options?: SessionOptions) => request<void>("/auth/logout", "POST", undefined, options),
-    getSession: (options?: SessionOptions) => request<Session>("/auth/session", "GET", undefined, options),
+    getLoginCsrfToken: () => request<{ "csrfToken": string }>("/auth/csrf", "GET"),
+    logIn: (body: LoginInput, options?: { csrfToken?: string }) => request<LoginResult>("/auth/login", "POST", body, undefined, { "X-CSRF-Token": options?.csrfToken }),
+    logOut: (options?: SessionOptions & { csrfToken?: string }) => request<void>("/auth/logout", "POST", undefined, options, { "X-CSRF-Token": options?.csrfToken }),
+    getSession: (options?: SessionOptions) => request<AuthSessionResponse>("/auth/session", "GET", undefined, options),
     getMe: (options?: SessionOptions) => request<Account>("/me", "GET", undefined, options),
   };
 }

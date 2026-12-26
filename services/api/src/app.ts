@@ -3,10 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { isIP } from "node:net";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./auth/password.js";
 import { createAuthRateLimiter, type AuthRateLimitOptions } from "./auth/rate-limit.js";
-import { sessionCookieName, sessionMaxAge } from "./auth/session.js";
+import { loginCsrfCookieName, loginCsrfMaxAge, matchesCsrfToken, sessionCookieName, sessionCsrfToken, sessionMaxAge } from "./auth/session.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import { EmailAlreadyExists, type AuthStore } from "./db/types.js";
-import { requireSession, sessionCookieToken } from "./middleware/auth.js";
+import { cookieToken, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
 
 type ApiOptions = { store: AuthStore; origin: string; rateLimit?: AuthRateLimitOptions; trustProxy?: boolean };
@@ -37,12 +37,13 @@ async function readJson(request: IncomingMessage) {
 export function createApiServer({ store, origin, rateLimit, trustProxy = false }: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
+  const limitCsrf = createAuthRateLimiter(rateLimit);
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
 
-  function requireSameOrigin(request: IncomingMessage) {
-    if (request.headers.origin !== origin || request.headers["sec-fetch-site"] !== "same-origin") {
-      throw new ApiError("CSRF_FAILED");
+  function requireCsrf(request: IncomingMessage, token: string | undefined) {
+    if (request.headers.origin !== origin || !matchesCsrfToken(request.headers["x-csrf-token"], token)) {
+      throw new ApiError("CSRF_INVALID");
     }
   }
 
@@ -50,11 +51,13 @@ export function createApiServer({ store, origin, rateLimit, trustProxy = false }
     if (request.headers.origin !== undefined && request.headers.origin !== origin) throw new ApiError("FORBIDDEN");
   }
 
-  function limitAuth(request: IncomingMessage, response: ServerResponse, email: string) {
+  function clientIp(request: IncomingMessage) {
     const forwarded = trustProxy ? request.headers["x-forwarded-for"] : undefined;
     const proxyIp = typeof forwarded === "string" ? forwarded.slice(forwarded.lastIndexOf(",") + 1).trim() : "";
-    const ip = isIP(proxyIp) ? proxyIp : request.socket.remoteAddress ?? "unknown";
-    const retryAfter = limit(ip, email);
+    return isIP(proxyIp) ? proxyIp : request.socket.remoteAddress ?? "unknown";
+  }
+
+  function enforceRateLimit(response: ServerResponse, retryAfter: number) {
     if (retryAfter) {
       response.setHeader("Retry-After", retryAfter);
       throw new ApiError("RATE_LIMITED");
@@ -76,7 +79,6 @@ export function createApiServer({ store, origin, rateLimit, trustProxy = false }
       const url = new URL(request.url ?? "/", origin);
       if (url.origin !== origin) throw new ApiError("NOT_FOUND");
       path = url.pathname;
-      if (method === "POST" && sessionCookieToken(request) !== undefined) requireSameOrigin(request);
 
       if (method === "GET" && path === "/api/v1/health") {
         try {
@@ -88,11 +90,15 @@ export function createApiServer({ store, origin, rateLimit, trustProxy = false }
       }
 
       if (method === "POST" && path === "/api/v1/auth/signup") {
+        if (sessionCookieToken(request) !== undefined
+          && (request.headers.origin !== origin || request.headers["sec-fetch-site"] !== "same-origin")) {
+          throw new ApiError("CSRF_INVALID");
+        }
         rejectForeignOrigin(request);
         const input = signUp.safeParse(await readJson(request));
         if (!input.success) throw new ApiError("VALIDATION_ERROR");
         const { name, email, password, role, dateOfBirth } = input.data;
-        limitAuth(request, response, email);
+        enforceRateLimit(response, limit(clientIp(request), email));
         const isMinor = signupIsMinor(dateOfBirth, role);
         const account = await store.register({
           name: name ?? null, email, passwordHash: await hashPassword(password), role, isMinor,
@@ -100,13 +106,22 @@ export function createApiServer({ store, origin, rateLimit, trustProxy = false }
         return json(response, 201, account);
       }
 
+      if (method === "GET" && path === "/api/v1/auth/csrf") {
+        if (request.headers.origin !== undefined && request.headers.origin !== origin) throw new ApiError("CSRF_INVALID");
+        enforceRateLimit(response, limitCsrf(clientIp(request)));
+        const csrfToken = randomBytes(32).toString("base64url");
+        response.setHeader("Set-Cookie",
+          `${loginCsrfCookieName}=${csrfToken}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${loginCsrfMaxAge}`);
+        return json(response, 200, { csrfToken });
+      }
+
       if (method === "POST" && path === "/api/v1/auth/login") {
         const input = logIn.safeParse(await readJson(request));
         if (!input.success) throw new ApiError("VALIDATION_ERROR");
         const { email, password, transport } = input.data;
-        if (transport === "cookie") requireSameOrigin(request);
+        if (transport === "cookie") requireCsrf(request, cookieToken(request, loginCsrfCookieName));
         else rejectForeignOrigin(request);
-        limitAuth(request, response, email);
+        enforceRateLimit(response, limit(clientIp(request), email));
         const record = await store.getUserByEmail(email);
         const valid = await verifyPassword(password, record?.passwordHash ?? dummyPasswordHash);
         if (!record?.passwordHash || !valid) throw new ApiError("INVALID_CREDENTIALS");
@@ -115,17 +130,18 @@ export function createApiServer({ store, origin, rateLimit, trustProxy = false }
         const { expires } = await adapter.createSession({
           sessionToken, userId: account.id, expires: new Date(Date.now() + sessionMaxAge * 1000),
         });
-        const session = { account, expiresAt: expires };
+        const session = { account, expiresAt: expires, csrfToken: transport === "cookie" ? sessionCsrfToken(sessionToken) : null };
         if (transport === "bearer") return json(response, 200, { transport, session, accessToken: sessionToken });
         response.setHeader("Set-Cookie", cookie(sessionToken, sessionMaxAge));
         return json(response, 200, { transport, session });
       }
 
       if (method === "POST" && path === "/api/v1/auth/logout") {
-        rejectForeignOrigin(request);
         const { session } = await requireSession(request, adapter);
+        const isCookieSession = request.headers.authorization === undefined;
+        if (isCookieSession) requireCsrf(request, sessionCsrfToken(session.sessionToken));
         await adapter.deleteSession(session.sessionToken);
-        if (!request.headers.authorization) response.setHeader("Set-Cookie", cookie("", 0));
+        if (isCookieSession) response.setHeader("Set-Cookie", cookie("", 0));
         response.writeHead(204).end();
         return;
       }
@@ -133,7 +149,9 @@ export function createApiServer({ store, origin, rateLimit, trustProxy = false }
       if (method === "GET" && (path === "/api/v1/auth/session" || path === "/api/v1/me")) {
         const { user, session } = await requireSession(request, adapter);
         const account = await getAccount(user.id);
-        return json(response, 200, path === "/api/v1/me" ? account : { account, expiresAt: session.expires });
+        if (path === "/api/v1/me") return json(response, 200, account);
+        const csrfToken = request.headers.authorization === undefined ? sessionCsrfToken(session.sessionToken) : null;
+        return json(response, 200, { account, expiresAt: session.expires, csrfToken });
       }
 
       throw new ApiError("NOT_FOUND");

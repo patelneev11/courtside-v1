@@ -24,8 +24,8 @@ export function signupIsMinor(dateOfBirth: string, role: "player" | "coach", now
   if (dateOfBirth > today) throw new ApiError("VALIDATION_ERROR");
   const age = Number(today.slice(0, 4)) - Number(dateOfBirth.slice(0, 4))
     - (today.slice(5) < dateOfBirth.slice(5) ? 1 : 0);
-  if (age < 13) throw new ApiError("PARENTAL_CONSENT_REQUIRED");
-  if (age < 18 && role === "coach") throw new ApiError("COACH_AGE_REQUIREMENT");
+  if (age < 13) throw new ApiError("AGE_INELIGIBLE");
+  if (age < 18 && role === "coach") throw new ApiError("ROLE_INELIGIBLE");
   return age < 18;
 }
 
@@ -35,9 +35,9 @@ const errors = {
   INVALID_CREDENTIALS: [401, "Invalid email or password"],
   UNAUTHENTICATED: [401, "Valid session required"],
   FORBIDDEN: [403, "Access denied"],
-  CSRF_FAILED: [403, "Same-origin browser request required"],
-  PARENTAL_CONSENT_REQUIRED: [403, "Verified parental consent is required for children under 13"],
-  COACH_AGE_REQUIREMENT: [403, "Coaches must be at least 18"],
+  CSRF_INVALID: [403, "Invalid CSRF token or browser origin"],
+  AGE_INELIGIBLE: [403, "Applicants must be at least 13"],
+  ROLE_INELIGIBLE: [403, "Coaches must be at least 18"],
   RATE_LIMITED: [429, "Too many attempts"],
   SERVICE_UNAVAILABLE: [503, "Service unavailable"],
   NOT_FOUND: [404, "Endpoint not found"],

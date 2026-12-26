@@ -30,15 +30,19 @@ The generated client takes a base URL ending in `/api/v1` and has no server impo
 Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a
 password of at least 12 characters, and applies the following eligibility rules:
-under-13 signup is blocked (`PARENTAL_CONSENT_REQUIRED`) until verified parental
-consent exists, and coaches must be at least 18 (`COACH_AGE_REQUIREMENT`). Only
+under-13 signup is blocked (`AGE_INELIGIBLE`) until verified parental
+consent exists, and coaches must be at least 18 (`ROLE_INELIGIBLE`). Only
 the computed `isMinor` flag is stored; a client consent flag is not accepted.
 
 Login uses the Auth.js adapter's database sessions and requires an explicit
 `transport`. Only the bearer response contains `accessToken`. The cookie
-transport uses `__Secure-authjs.session-token`; cookie login and cookie-bearing
-POSTs require matching `Origin` and `Sec-Fetch-Site: same-origin` or return
-`403 CSRF_FAILED`. Host browser clients on the API's HTTPS origin.
+transport uses `__Secure-authjs.session-token`. Before cookie login, fetch
+`GET /api/v1/auth/csrf` with credentials, then send its `csrfToken` as
+`X-CSRF-Token` on login. Use the session-bound `csrfToken` from login or
+`GET /api/v1/auth/session` in that header for cookie logout. Both operations
+require the configured browser `Origin` for cookie clients and return
+`403 CSRF_INVALID` on mismatch. Bearer sessions return `csrfToken: null`.
+Host browser clients on the API's HTTPS origin.
 
 Session storage keeps only SHA-256 digests of session tokens. When upgrading
 from a version that stored plaintext session tokens, revoke the legacy

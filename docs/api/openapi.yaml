@@ -631,7 +631,7 @@ paths:
       tags: [Booking]
       summary: List discoverable class sessions
       description: >-
-        Lists discoverable classes only. Invite-only classes, class codes and rosters are not exposed.
+        Lists discoverable classes with their public facility venue when recorded. Invite-only classes, class codes and rosters are not exposed.
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
@@ -656,7 +656,7 @@ paths:
       tags: [Coach Classes]
       summary: Create a class session
       description: >-
-        Screened adult coach owner only. Creates a single in-person class session with an enrollment cap. Discoverable classes require an eligible published coach profile. Class age eligibility is server-owned and defaults to screened adults only. Paid classes require sandbox Stripe Connect payment and payout readiness. Invite-only classes return a private join code to the coach. Players enroll via the existing class booking or code join flows.
+        Screened adult coach owner only. Creates a single in-person class session with an enrollment cap and a verified public-facing tennis facility as its venue. Reject private locations, including residential addresses, with VALIDATION_ERROR. Setting a venue does not reserve a court. Discoverable classes require an eligible published coach profile. Class age eligibility is server-owned and defaults to screened adults only. Paid classes require sandbox Stripe Connect payment and payout readiness. Invite-only classes return a private join code to the coach. Players enroll via the existing class booking or code join flows.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2681,6 +2681,16 @@ components:
         priceCents: { type: integer, minimum: 0, description: Quoted lesson price in currency minor units. }
         currency: { $ref: '#/components/schemas/Currency' }
         bookable: { type: boolean, const: true, description: Bookable at discovery time; a quote is not a reservation. }
+    ClassVenue:
+      type: object
+      additionalProperties: false
+      description: Public-facing tennis facility details, never a coach or player home or another private location.
+      required: [name, address, city, state]
+      properties:
+        name: { type: string, minLength: 1 }
+        address: { type: string, minLength: 1, description: Published street address of the facility. }
+        city: { type: string, minLength: 1 }
+        state: { type: string, minLength: 1 }
     ClassSession:
       type: object
       required: [id, coachUserId, name, startsAt, endsAt, timezone, currency, priceCents]
@@ -2693,6 +2703,9 @@ components:
         timezone: { $ref: '#/components/schemas/Timezone' }
         currency: { $ref: '#/components/schemas/Currency' }
         priceCents: { type: integer, minimum: 0, description: Class price in currency minor units. }
+        venue:
+          $ref: '#/components/schemas/ClassVenue'
+          description: Present for newly created classes. Omitted only for legacy sessions without venue data.
     JoinClassInput:
       type: object
       additionalProperties: false
@@ -2754,6 +2767,10 @@ components:
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         timezone: { $ref: '#/components/schemas/Timezone' }
+        classVenue:
+          $ref: '#/components/schemas/ClassVenue'
+          readOnly: true
+          description: Returned only to the booking owner for a confirmed class booking with venue data. Omitted for court and lesson bookings, unconfirmed class bookings, and legacy sessions without venue data.
         pricing: { $ref: '#/components/schemas/BookingPricing' }
         paymentState:
           type: string
@@ -3213,7 +3230,7 @@ components:
     CreateCoachClassInput:
       type: object
       additionalProperties: false
-      required: [name, startsAt, endsAt, timezone, currency, priceCents, capacity]
+      required: [name, startsAt, endsAt, timezone, currency, priceCents, capacity, venue]
       properties:
         name: { type: string, minLength: 1 }
         startsAt: { type: string, format: date-time }
@@ -3222,6 +3239,7 @@ components:
         currency: { $ref: '#/components/schemas/Currency' }
         priceCents: { type: integer, minimum: 0 }
         capacity: { type: integer, minimum: 1 }
+        venue: { $ref: '#/components/schemas/ClassVenue' }
         visibility: { type: string, enum: [invite_only, discoverable], default: invite_only }
     CreatedCoachClass:
       type: object

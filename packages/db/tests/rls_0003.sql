@@ -501,6 +501,10 @@ BEGIN
   INSERT INTO app.playoff_bracket_matches (bracket_id, round, slot, player_a_id, player_b_id)
     VALUES ('30600000-0000-4000-8000-000000000001', 2, 1, leaver, survivor);
   UPDATE app.enrollments SET partner_id = leaver WHERE player_id = survivor AND division_id = division;
+  INSERT INTO app.matches (id, source, player_a_id, player_b_id, status)
+    VALUES ('30400000-0000-4000-8000-000000000010', 'casual', survivor, leaver, 'awaiting_confirmation');
+  INSERT INTO app.match_score_confirmations (match_id, reported_by, sets, winner_id)
+    VALUES ('30400000-0000-4000-8000-000000000010', survivor, '[[4,6],[4,6]]', leaver);
   -- A survivor whose age group has since changed must not block the deletion.
   UPDATE app.users SET is_minor = true WHERE id = survivor;
   DELETE FROM app.users WHERE id = leaver;
@@ -513,7 +517,9 @@ BEGIN
     'SELECT 1 FROM app.rating_history WHERE player_id = %L AND match_id = %L', survivor, league_match), 1);
   PERFORM pg_temp.expect_rows(format(
     'SELECT 1 FROM app.match_score_confirmations WHERE match_id = %L AND reported_by = %L
-     AND winner_id IS NULL AND responded_by IS NULL', league_match, survivor), 1);
+     AND winner_id = %L AND responded_by IS NULL', league_match, survivor, leaver), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.match_score_confirmations WHERE status = ''pending'' AND winner_id = %L', leaver), 1);
   PERFORM pg_temp.expect_rows(format(
     'SELECT 1 FROM app.weekly_pairings WHERE id = %L AND player_b_id IS NULL', pairing), 1);
   PERFORM pg_temp.expect_rows(format(

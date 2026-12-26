@@ -108,7 +108,8 @@ CREATE TABLE app.match_score_confirmations (
   match_id uuid NOT NULL REFERENCES app.matches(id) ON DELETE CASCADE,
   reported_by uuid REFERENCES app.users(id) ON DELETE SET NULL,
   sets jsonb NOT NULL CHECK (jsonb_typeof(sets) = 'array'),
-  winner_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
+  -- No foreign key, like matches.winner_id: expiry settlement needs the result after account deletion.
+  winner_id uuid NOT NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'disputed', 'superseded')),
   confirm_by timestamptz NOT NULL DEFAULT now() + interval '48 hours',
   responded_by uuid REFERENCES app.users(id) ON DELETE SET NULL,
@@ -770,7 +771,7 @@ CREATE TRIGGER weekly_pairings_players AFTER INSERT ON app.weekly_pairings
 CREATE TRIGGER matches_players AFTER INSERT ON app.matches
   FOR EACH ROW EXECUTE FUNCTION app_private.require_on_insert('player_a_id', 'player_b_id');
 CREATE TRIGGER match_score_confirmations_players AFTER INSERT ON app.match_score_confirmations
-  FOR EACH ROW EXECUTE FUNCTION app_private.require_on_insert('reported_by', 'winner_id');
+  FOR EACH ROW EXECUTE FUNCTION app_private.require_on_insert('reported_by');
 CREATE TRIGGER gauntlet_posts_age BEFORE INSERT OR UPDATE OF author_id ON app.gauntlet_posts
   FOR EACH ROW EXECUTE FUNCTION app_private.enforce_age_separation('author_id');
 CREATE TRIGGER gauntlet_entries_age BEFORE INSERT OR UPDATE OF player_id ON app.gauntlet_entries

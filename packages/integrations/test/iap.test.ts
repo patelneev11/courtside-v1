@@ -121,11 +121,12 @@ describe("sandbox native tiers", () => {
   it.each(["apple", "google"] as const)("validates %s notification state, purchase identity, ordering and replay", async (provider) => {
     const appleAdapter = apple();
     const googleAdapter = google();
-    const event = { eventId: "renewal", type: "renewed", status: "active", signedAt: Date.now(), version: 2 };
+    const event = { eventId: "renewal", type: "renewed", status: "active", signedAt: Date.now(), version: 2,
+      expiresAt: "2030-02-01T00:00:00Z" };
     const parse = (value: typeof event, overrides: object = {}) => provider === "apple"
       ? appleAdapter.verifyAndParseServerNotification(applePush(value, overrides))
       : googleAdapter.verifyAndParseRtdnNotification(googlePush(value, overrides));
-    const subscription = provider === "apple" ? appleSubscription : googleSubscription;
+    const subscription = { ...(provider === "apple" ? appleSubscription : googleSubscription), expiresAt: event.expiresAt };
     const forged = { ...event, subscription: { accountId: "other", tierId: "other" } };
     await expect(parse(forged)).resolves.toEqual({
       eventId: event.eventId, type: event.type, signedAt: event.signedAt, version: event.version, subscription,
@@ -147,6 +148,25 @@ describe("sandbox native tiers", () => {
       await expect(parse({ ...event, ...change, eventId: change.type, version: index + 3 }))
         .resolves.toMatchObject({ type: change.type, subscription: { ...subscription, status: change.status, autoRenewing: false } });
     }
+  });
+
+  it.each(["apple", "google"] as const)("renews a lapsed %s purchase only with a future expiration", async (provider) => {
+    const expired = { expiresAt: "2000-01-01T00:00:00Z", status: "expired", autoRenewing: false } as const;
+    const appleAdapter = createAppleIapTestStub({ ...options, purchases: [{ ...appleSubscription, ...expired }] });
+    const googleAdapter = createGooglePlayBillingTestStub({ ...options, purchases: [{ ...googleSubscription, ...expired }] });
+    const adapter = provider === "apple" ? appleAdapter : googleAdapter;
+    const event = { eventId: "renewed", type: "renewed", status: "active", signedAt: Date.now(), version: 1 };
+    const parse = (value: typeof event & { expiresAt?: string }) => provider === "apple"
+      ? appleAdapter.verifyAndParseServerNotification(applePush(value))
+      : googleAdapter.verifyAndParseRtdnNotification(googlePush(value));
+
+    await expect(adapter.restorePurchases(accountId)).resolves.toMatchObject([expired]);
+    for (const expiresAt of [undefined, "not a date", expired.expiresAt]) {
+      await expect(parse({ ...event, expiresAt })).rejects.toMatchObject({ code: "invalid_notification" });
+    }
+    const renewed = { status: "active", autoRenewing: true, expiresAt: common.expiresAt };
+    await expect(parse({ ...event, expiresAt: renewed.expiresAt })).resolves.toMatchObject({ subscription: renewed });
+    await expect(adapter.restorePurchases(accountId)).resolves.toMatchObject([renewed]);
   });
 
   it("rejects untrusted Apple nested/outer signatures and Google OIDC signatures, claims and Pub/Sub data", async () => {

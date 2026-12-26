@@ -140,6 +140,15 @@ function createFixtureStore<T extends NativeSubscription>(
     const subscription = purchases.get(key) ?? fail("purchase_not_found", "No sandbox purchase was found.");
     if (seenEvents.has(eventId)) fail("notification_replayed", "The sandbox event was already processed.");
     if (version <= (versions.get(key) ?? 0)) fail("notification_out_of_order", "A newer sandbox event was already processed.");
+    if (eventType === "renewed") {
+      const { expiresAt } = event;
+      const expiry = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
+      if (typeof expiresAt !== "string" || !Number.isFinite(expiry)
+        || expiry <= Math.max(Date.now(), Date.parse(subscription.expiresAt))) {
+        return fail("invalid_notification", "A sandbox renewal must extend the purchase to a future expiration.");
+      }
+      subscription.expiresAt = expiresAt;
+    }
     subscription.status = statuses[eventType];
     subscription.autoRenewing = eventType === "renewed";
     seenEvents.add(eventId);

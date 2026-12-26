@@ -1,0 +1,377 @@
+"use client";
+
+import { Button, Text } from "@courtside/ui/web";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { api, uploadAiCoachClip, type ClipJob, type ClipUpload } from "@/lib/api";
+import { clipDuration, clipSize, readClipDuration, retryAt, validateClip, type ClipPolicy } from "@/lib/ai-coach";
+import { AuthError } from "@/lib/auth";
+import { useAccount } from "./AppShell";
+import { AiCoachFeedback } from "./AiCoachFeedback";
+import { Confirm, Feedback, Locked, Panel, StepTitle } from "./Phase2";
+import "./ai-coach.css";
+
+type Attempt = { uploadKey: string; jobKey: string; upload?: ClipUpload };
+type Selection = { file: File; durationMs: number | null; checking?: boolean; error?: string };
+type Work = "upload" | "admit" | "consent" | null;
+type Action = "revoke" | "deleteClip" | "deleteJob";
+type Notice = { code?: string; message?: string; retry?: boolean; retryAt?: number };
+type Current = { jobId?: string; uploadId?: string; pending?: { uploadId: string; jobKey: string }; limit?: Notice };
+
+const isMinorCode = (code?: string) => code === "AGE_INELIGIBLE" || code === "MINOR_AI_COACH_RESTRICTED";
+const needsConsent = (code?: string) => code === "CONSENT_REQUIRED" || code === "CONSENT_VERSION_MISMATCH";
+const activeJob = (job?: ClipJob) => !job || job.status === "queued" || job.status === "running";
+const pollError = "We couldn't check your analysis. Don't upload again.";
+const minorMessage = "AI Coach clip analysis is only available to eligible adults.";
+const consentMismatchMessage = "The AI Coach consent notice has changed. Please try again when the updated notice is available.";
+
+function storedCurrent(key: string): Current {
+  try { return JSON.parse(sessionStorage.getItem(key) ?? "{}") ?? {}; } catch { return {}; }
+}
+
+function useClipJob(id?: string) {
+  const [job, setJob] = useState<ClipJob>();
+  const [error, setError] = useState<{ id: string; code?: string }>();
+  const refresh = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!id) return;
+    let disposed = false;
+    let inFlight = false;
+    let terminal = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const active = () => !disposed && !terminal && !document.hidden && navigator.onLine;
+    const check = async () => {
+      clearTimeout(timer);
+      if (!active() || inFlight) return;
+      inFlight = true;
+      try {
+        const result = await api.getAiCoachClipJob(id);
+        if (disposed) return;
+        terminal = !activeJob(result);
+        setJob(result);
+        setError(undefined);
+      } catch (failure) {
+        if (!disposed) {
+          const code = failure instanceof AuthError ? failure.code : undefined;
+          terminal = isMinorCode(code) || code === "AI_COACH_JOB_NOT_FOUND";
+          setError((previous) => previous?.id === id && previous.code === code ? previous : { id, code });
+        }
+      } finally {
+        inFlight = false;
+        if (active()) timer = setTimeout(check, 3_000);
+      }
+    };
+    const visibility = () => { if (active()) void check(); else clearTimeout(timer); };
+    refresh.current = () => { void check(); };
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("online", visibility);
+    window.addEventListener("offline", visibility);
+    void check();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("online", visibility);
+      window.removeEventListener("offline", visibility);
+      refresh.current = () => {};
+    };
+  }, [id]);
+  return { job: job?.id === id ? job : undefined, error: error?.id === id ? error : undefined, refresh: () => refresh.current() };
+}
+
+function jobStatus(job?: ClipJob) {
+  if (!job) return "Checking analysis status…";
+  if (job.status === "queued") return "Waiting to analyze";
+  if (job.status === "running") return "Analyzing your clip";
+  if (job.status === "succeeded") return "Analysis ready.";
+  if (job.failureCode === "CONSENT_REVOKED") return "Analysis stopped because your consent was revoked.";
+  if (job.status === "expired" || job.failureCode === "DEADLINE_EXCEEDED") return "Analysis took too long.";
+  return "We couldn't analyze this clip.";
+}
+
+function submissionNotice(error: unknown, starting: boolean): Notice {
+  const code = error instanceof AuthError ? error.code : undefined;
+  const retry = error instanceof AuthError ? retryAt(error.retryAfter) : undefined;
+  if (code === "CONSENT_VERSION_MISMATCH") return { code, message: consentMismatchMessage };
+  if (isMinorCode(code) || needsConsent(code) || code === "ENTITLEMENT_REQUIRED") return { code };
+  if (code === "AI_COACH_QUOTA_EXHAUSTED") return { code, message: "You've used your analyses for this period.", retryAt: retry };
+  if (code === "AI_COACH_USER_SPEND_CAP") return { code, message: "You've reached your AI Coach spend limit for this period.", retryAt: retry };
+  if (code === "AI_COACH_CAPACITY_UNAVAILABLE") return { code, message: "Analysis is unavailable right now. Try again later.", retryAt: retry, retry: true };
+  if (code === "CLIP_INVALID") return { code, message: "Choose a supported video file." };
+  if (code === "CLIP_UPLOAD_EXPIRED") return { code, message: "Your clip upload expired. Upload the clip again.", retry: true };
+  return { code, message: starting ? "We couldn't start your analysis." : "We couldn't upload your clip.", retryAt: retry, retry: true };
+}
+
+const actionInfo = {
+  revoke: ["Revoke AI Coach consent?", "Revoke consent", "This stops AI Coach processing and playback for clips covered by this consent. It does not delete your clips.", "Consent revoked."],
+  deleteClip: ["Delete this clip?", "Delete clip", "This deletes the source clip and its analysis and feedback.", "Clip deleted."],
+  deleteJob: ["Delete this analysis?", "Delete analysis", "This deletes the analysis and feedback, but does not delete the source clip.", "Analysis deleted."],
+} as const;
+
+export function AiCoach({ policy }: { policy: ClipPolicy | null }) {
+  const account = useAccount();
+  return <AiCoachSession key={account?.id} accountId={account?.id} isMinor={!!account?.isMinor} policy={policy} />;
+}
+
+function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; isMinor: boolean; policy: ClipPolicy | null }) {
+  const storageKey = `courtside:ai-coach:${accountId}`;
+  const [current, setCurrent] = useState<Current>(() => accountId ? storedCurrent(storageKey) : {});
+  const [selection, setSelection] = useState<Selection>();
+  const [work, setWork] = useState<Work>(null);
+  const [percent, setPercent] = useState<number>();
+  const [notice, setNotice] = useState<Notice>(current.limit ?? {});
+  const [announcement, announce] = useState("");
+  const [cooldown, setCooldown] = useState(() => current.limit?.retryAt && current.limit.retryAt > Date.now() ? current.limit.retryAt : undefined);
+  const [feedback, setFeedback] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [consent, setConsent] = useState({ video: false, health: false });
+  const [action, setAction] = useState<Action>();
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string>();
+  const [pendingUploadId, setPendingUploadId] = useState<string>();
+  const attempt = useRef<Attempt>(null);
+  const consentKey = useRef<string>(null);
+  const actionKey = useRef<string>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const metadata = useRef<AbortController>(null);
+  const transfer = useRef<AbortController>(null);
+  const { job, error: statusError, refresh } = useClipJob(isMinor ? undefined : current.jobId);
+  const minor = isMinor || isMinorCode(notice.code);
+  const locked = notice.code === "ENTITLEMENT_REQUIRED";
+  const consentRequired = needsConsent(notice.code);
+  const uploadId = job?.uploadId ?? pendingUploadId ?? current.uploadId;
+  const awaitingAdmission = !!current.pending;
+
+  useEffect(() => () => {
+    metadata.current?.abort();
+    transfer.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!cooldown) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function waitForCooldown() {
+      const remaining = cooldown! - Date.now();
+      if (remaining <= 0) setCooldown(undefined);
+      else timer = setTimeout(waitForCooldown, Math.min(2_147_483_647, remaining));
+    }
+    timer = setTimeout(waitForCooldown, Math.min(2_147_483_647, Math.max(0, cooldown - Date.now())));
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  function remember(next: Current) {
+    setCurrent(next);
+    if (accountId) {
+      try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch {}
+    }
+  }
+
+  async function selectClip(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !policy) return;
+    metadata.current?.abort();
+    attempt.current = { uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() };
+    setPendingUploadId(undefined);
+    setNotice({});
+    announce("");
+    const error = validateClip(file, null, policy);
+    setSelection({ file, durationMs: null, error, checking: !error });
+    if (error) return;
+    const reader = new AbortController();
+    metadata.current = reader;
+    const durationMs = await readClipDuration(file, reader.signal).catch(() => null);
+    if (!reader.signal.aborted) setSelection({ file, durationMs, error: validateClip(file, durationMs, policy) });
+  }
+
+  async function submit() {
+    const submission = attempt.current;
+    let pending = current.pending;
+    if (work || transfer.current || cooldown || (!pending && (!selection || !submission || selection.error || selection.checking))) return;
+    setNotice({});
+    setPercent(undefined);
+    const controller = new AbortController();
+    transfer.current = controller;
+    try {
+      if (!pending && selection && submission) {
+        setWork("upload");
+        announce("Uploading clip…");
+        if (submission.upload && Date.parse(submission.upload.expiresAt) <= Date.now()) {
+          submission.upload = undefined;
+          submission.uploadKey = crypto.randomUUID();
+          setPendingUploadId(undefined);
+        }
+        submission.upload ??= await api.createAiCoachClipUpload({ contentType: selection.file.type, sizeBytes: selection.file.size }, submission.uploadKey);
+        setPendingUploadId(submission.upload.id);
+        await uploadAiCoachClip(submission.upload, selection.file, controller.signal, setPercent);
+        controller.signal.throwIfAborted();
+        pending = { uploadId: submission.upload.id, jobKey: submission.jobKey };
+        remember({ uploadId: pending.uploadId, pending });
+      }
+      if (!pending) return;
+      setWork("admit");
+      announce("Starting analysis…");
+      const admitted = await api.createAiCoachClipJob({ uploadId: pending.uploadId }, pending.jobKey);
+      remember({ jobId: admitted.jobId, uploadId: pending.uploadId });
+      attempt.current = null;
+      setSelection(undefined);
+      setPendingUploadId(undefined);
+      setRevoked(false);
+      announce("Clip uploaded. Analysis started.");
+    } catch (failure) {
+      if (controller.signal.aborted) announce("Upload canceled.");
+      else {
+        const next = submissionNotice(failure, !!pending);
+        if (next.code === "CLIP_UPLOAD_EXPIRED") {
+          if (submission) Object.assign(submission, { upload: undefined, uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() });
+          remember({ uploadId: pending?.uploadId });
+          setPendingUploadId(undefined);
+        } else if (next.code === "CLIP_INVALID") {
+          remember({ uploadId: pending?.uploadId });
+        }
+        setNotice(next);
+        if (next.retryAt) {
+          setCooldown(next.retryAt);
+          if (pending) remember({ uploadId: pending.uploadId, pending, limit: next });
+        }
+        announce("");
+      }
+    } finally {
+      transfer.current = null;
+      setWork(null);
+    }
+  }
+
+  async function grant() {
+    if (!policy || !consent.video || !consent.health || work) return;
+    setWork("consent");
+    try {
+      await api.grantAiCoachConsent({ policyVersion: policy.consentVersion, video: true, health: true }, consentKey.current ??= crypto.randomUUID());
+      consentKey.current = null;
+      setConsent({ video: false, health: false });
+      setNotice({});
+      announce("AI Coach consent saved. You can continue with your clip.");
+    } catch (failure) {
+      const code = failure instanceof AuthError ? failure.code : undefined;
+      setNotice({ code: isMinorCode(code) || needsConsent(code) ? code : "CONSENT_REQUIRED",
+        message: code === "CONSENT_VERSION_MISMATCH" ? consentMismatchMessage : "We couldn't save your consent. Try again." });
+    } finally { setWork(null); }
+  }
+
+  function openAction(next: Action) {
+    actionKey.current = crypto.randomUUID();
+    setActionError(undefined);
+    setAction(next);
+  }
+
+  async function confirmAction() {
+    if (!action || actionBusy || !actionKey.current) return;
+    setActionBusy(true);
+    setActionError(undefined);
+    try {
+      if (action === "revoke") {
+        await api.revokeAiCoachConsent(actionKey.current);
+        setFeedback(false);
+        setRevoked(true);
+        setNotice({ code: "CONSENT_REQUIRED" });
+        setConsent({ video: false, health: false });
+        consentKey.current = null;
+        if (current.pending) {
+          remember({ uploadId: current.pending.uploadId });
+          attempt.current = null;
+          setSelection(undefined);
+        }
+        refresh();
+      } else if (action === "deleteClip" && uploadId) {
+        await api.deleteAiCoachClip(uploadId, actionKey.current);
+        remember({});
+        attempt.current = null;
+        setSelection(undefined);
+        setPendingUploadId(undefined);
+        setNotice({});
+        setFeedback(false);
+      } else if (action === "deleteJob" && current.jobId) {
+        await api.deleteAiCoachClipJob(current.jobId, actionKey.current);
+        remember({ uploadId });
+        setFeedback(false);
+      }
+      announce(actionInfo[action][3]);
+      setAction(undefined);
+    } catch {
+      setActionError(action === "revoke" ? "We couldn't revoke your consent. Try again." : "We couldn't delete this. Try again.");
+    } finally { setActionBusy(false); }
+  }
+
+  function startOver() {
+    setFeedback(false);
+    setNotice(revoked ? { code: "CONSENT_REQUIRED" } : {});
+    remember({});
+  }
+
+  const showProgress = !!current.jobId || (!selection && !awaitingAdmission && !minor && !locked && !consentRequired);
+  return <>
+    <Text variant="display">AI Coach</Text>
+    <Feedback status={announcement || undefined} />
+    {feedback && current.jobId && !minor ? <AiCoachFeedback jobId={current.jobId} onBack={() => setFeedback(false)} /> :
+      !current.jobId && <Panel>
+        <StepTitle>Analyze a clip</StepTitle>
+        {minor ? <Text>{minorMessage}</Text> : locked ? <Locked name="AI Coach" plan={null} message="Your current plan doesn't include clip analysis." /> :
+          !policy && !awaitingAdmission ? <Text>Clip limits are unavailable right now.</Text> : consentRequired && policy ?
+            <div className="cs-stack">
+              <h3>AI Coach consent</h3>
+              <Text>Allow Courtside to process your video and health data for AI Coach clip analysis only. You can revoke consent at any time.</Text>
+              <label className="cs-row cs-check"><input type="checkbox" checked={consent.video} onChange={(event) => setConsent({ ...consent, video: event.target.checked })} /> I agree to video processing.</label>
+              <label className="cs-row cs-check"><input type="checkbox" checked={consent.health} onChange={(event) => setConsent({ ...consent, health: event.target.checked })} /> I agree to health data processing.</label>
+              <Feedback error={notice.message} />
+              <div><Button loading={work === "consent"} disabled={!consent.video || !consent.health || notice.code === "CONSENT_VERSION_MISMATCH"} onPress={grant}>Grant consent</Button></div>
+            </div> :
+            <>
+              {policy && <Text>Accepted formats: {policy.contentTypes.join(", ")}. Up to {clipSize(policy.maxBytes)}. Up to {clipDuration(policy.maxDurationMs)}.</Text>}
+              {policy && <input ref={fileInput} type="file" aria-label="Choose video file" accept={policy.contentTypes.join(",")} hidden onChange={selectClip} />}
+              {awaitingAdmission && !selection && <Text>Your clip was uploaded. Check whether analysis started before uploading again.</Text>}
+              {selection && <dl className="cs-stack">
+                <div><dt>File</dt><dd>{selection.file.name}</dd></div>
+                <div><dt>Size</dt><dd>{clipSize(selection.file.size)}</dd></div>
+                <div><dt>Duration</dt><dd>{selection.checking ? "Checking duration…" : selection.durationMs === null ? "Unavailable" : clipDuration(selection.durationMs)}</dd></div>
+              </dl>}
+              <div className="cs-row cs-cta">
+                {policy && <Button variant={selection ? "secondary" : undefined} disabled={!!work || awaitingAdmission} onPress={() => fileInput.current?.click()}>
+                  {selection ? "Choose another clip" : "Choose a clip"}
+                </Button>}
+                {(selection || awaitingAdmission) && !work && !selection?.error && <Button disabled={selection?.checking || !!cooldown || notice.code === "CLIP_INVALID" || (consentRequired && !policy)} onPress={submit}>
+                  {notice.retry ? "Try again" : awaitingAdmission ? "Start analysis" : "Upload clip"}
+                </Button>}
+                {work === "upload" && <Button variant="secondary" onPress={() => transfer.current?.abort()}>Cancel</Button>}
+              </div>
+              {work === "upload" && percent !== undefined && <progress className="cs-clip-progress" max={100} value={percent} aria-label={`Uploading clip, ${percent}%`} />}
+              <Feedback error={selection?.error ?? notice.message} />
+              {notice.code === "AI_COACH_QUOTA_EXHAUSTED" && notice.retryAt && <Text>Resets {new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeZone: "UTC" }).format(notice.retryAt)}.</Text>}
+            </>}
+      </Panel>}
+    {(!feedback || minor) && showProgress && <Panel>
+      {current.jobId ? <StepTitle>Clip analysis</StepTitle> : <h2 className="cs-step-title">Clip analysis</h2>}
+      {minor ? <Text>{minorMessage}</Text> : !current.jobId ? <><Text>Choose a clip to start.</Text><div><Button variant="secondary" disabled={!policy} onPress={() => fileInput.current?.click()}>Analyze a clip</Button></div></> :
+        <>
+          <Feedback status={!statusError ? jobStatus(job) : undefined} error={statusError ? isMinorCode(statusError.code) ? minorMessage :
+            statusError.code === "AI_COACH_JOB_NOT_FOUND" ? "This analysis is no longer available." : pollError : undefined} />
+          <div className="cs-row cs-cta">
+            {!isMinorCode(statusError?.code) && statusError?.code !== "AI_COACH_JOB_NOT_FOUND" && activeJob(job) && <Button variant="secondary" onPress={refresh}>Check status</Button>}
+            {job?.status === "succeeded" && !revoked && <Button onPress={() => setFeedback(true)}>View feedback</Button>}
+            {job?.status === "succeeded" && revoked && <Text>Feedback is no longer available because your consent was revoked.</Text>}
+            {(job && !activeJob(job) || statusError?.code === "AI_COACH_JOB_NOT_FOUND") && !minor && <Button variant="secondary" onPress={startOver}>Analyze another clip</Button>}
+          </div>
+        </>}
+    </Panel>}
+    <Panel>
+      <h2 className="cs-step-title">AI Coach privacy</h2>
+      <div className="cs-row cs-cta">
+        <Button variant="secondary" disabled={!!work} onPress={() => openAction("revoke")}>Revoke consent</Button>
+        {uploadId && <Button variant="secondary" disabled={!!work} onPress={() => openAction("deleteClip")}>Delete clip</Button>}
+        {current.jobId && <Button variant="secondary" onPress={() => openAction("deleteJob")}>Delete analysis</Button>}
+      </div>
+    </Panel>
+    {action && <Confirm title={actionInfo[action][0]} confirm={actionInfo[action][1]} busy={actionBusy} busyLabel="Saving…" onConfirm={confirmAction} onClose={() => setAction(undefined)}>
+      <Text>{actionInfo[action][2]}</Text>
+      <Feedback error={actionError} />
+    </Confirm>}
+  </>;
+}

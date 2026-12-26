@@ -19,8 +19,15 @@ export interface ClipUploadGrant {
   expiresAt: number;
 }
 
+export interface ClipUpload {
+  id: string;
+  uploadUrl: string;
+  contentType: ClipUploadRequest['contentType'];
+  expiresAt: string;
+}
+
 const grantSchema = z.strictObject({
-  uploadId: z.string().min(1).max(200),
+  uploadId: z.uuid(),
   method: z.literal('PUT'),
   url: z.string().max(8_192),
   headers: z.strictObject({
@@ -48,5 +55,5 @@ export function validateClipUploadGrant(
 /** The signer must bind PUT, object, MIME, byte length and expiry to the same capability. */
 export interface ClipUploads {
   presign(ownerUserId: string, request: ClipUploadRequest, now: number): Promise<ClipUploadGrant>;
-  upload(uploadId: string): Promise<UploadRecord | undefined>;
+  upload(uploadId: string): Promise<UploadRecord | { uploadId: string; ownerUserId: string; pending: true } | undefined>;
 }

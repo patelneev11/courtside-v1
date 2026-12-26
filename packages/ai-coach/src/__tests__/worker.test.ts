@@ -413,9 +413,11 @@ describe('worker', () => {
     const api = createClipApi({
       store: context.store, uploads: new InMemoryClipUploads(1_000), subjects: { subject: () => adult }, termsFor: () => terms(),
     });
-    const { body } = await api.poll({ userId: 'user-1' }, 'job-1');
-    expect(body).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
-    expect(body).not.toHaveProperty('result');
+    const status = await api.poll({ userId: 'user-1' }, 'job-1');
+    expect(status).toMatchObject({ ok: true, value: { status: 'failed', failureCode: 'ANALYSIS_FAILED' } });
+    expect(await api.feedback({ userId: 'user-1' }, 'job-1'))
+      .toEqual({ ok: false, code: 'AI_COACH_FEEDBACK_UNAVAILABLE' });
+    expect((await job(context)).result).toBeUndefined();
   });
 
   it('rejects a valid HUD padded past the UTF-8 byte limit before parsing', async () => {
@@ -569,7 +571,7 @@ describe('worker', () => {
 
     expect(await context.store.getForUser('job-1', 'user-1')).toBeUndefined();
     expect(await context.store.claim('job-1', 'worker-2', Date.now(), 1_000)).toEqual({ kind: 'done' });
-    expect(await context.store.admit('user-1', request({ idempotencyKey: 'key-2' }), allowance, NOW)).toEqual({
+    expect(await context.store.admit('user-1', request({ idempotencyKey: 'key-2', uploadId: 'upload-3' }), allowance, NOW)).toEqual({
       ok: false,
       reason: 'quota_exhausted',
     });
@@ -690,7 +692,7 @@ describe('worker', () => {
   it('releases the unused reservation once a job finishes', async () => {
     const tight = terms({}, { monthlySpendCapMicroUsd: 240 });
     const context = await admitted(mock, tight);
-    const next = () => context.store.admit('user-1', request({ idempotencyKey: 'key-2' }), tight, Date.now());
+    const next = () => context.store.admit('user-1', request({ idempotencyKey: 'key-2', uploadId: 'upload-3' }), tight, Date.now());
 
     expect(await next()).toEqual({ ok: false, reason: 'user_spend_cap' });
     await deliver(context);

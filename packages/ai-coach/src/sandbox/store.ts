@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import {
   checkCapacity,
   checkConsent,
@@ -21,12 +22,13 @@ export class InMemoryJobStore implements JobStore {
   private readonly jobs = new Map<string, ClipAnalysisJob>();
   private readonly outbox = new Set<string>();
   private readonly ledger = new ReservationLedger();
-  private sequence = 0;
+  private readonly idempotency = new Map<string, string>();
+  private readonly analyzedUploads = new Map<string, string>();
 
   /** The sandbox reads mutable consent synchronously so no callback can interleave before committing. */
   constructor(private readonly records: Omit<AdmissionRecords, 'subject'> & {
     subject: (userId: string) => Record<string, unknown> | null | undefined;
-  }) {}
+  }, private readonly newJobId: () => string = randomUUID) {}
 
   async admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
     const validated = validateRequest(input, terms);
@@ -38,10 +40,17 @@ export class InMemoryJobStore implements JobStore {
     const consent = checkConsent(subject);
     if (!consent.ok) return consent;
 
-    const existing = [...this.jobs.values()].find(
-      (job) => job.userId === userId && job.idempotencyKey === request.idempotencyKey,
-    );
-    if (existing) return { ok: true, job: structuredClone(existing), duplicate: true };
+    const key = JSON.stringify([userId, request.idempotencyKey]);
+    const uploadKey = createHash('sha256').update(JSON.stringify([userId, uploadId])).digest('hex');
+    const replayId = this.idempotency.get(key);
+    const existingId = this.analyzedUploads.get(uploadKey);
+    if (replayId !== undefined && replayId !== existingId) return { ok: false, reason: 'idempotency_conflict' };
+    if (existingId !== undefined) {
+      const existing = this.require(existingId);
+      if (existing.erasedAt !== undefined) return { ok: false, reason: 'upload_not_found' };
+      this.idempotency.set(key, existingId);
+      return { ok: true, job: structuredClone(existing), duplicate: true };
+    }
 
     const checked = checkUpload(upload, userId, uploadId, terms, now);
     if (!checked.ok) return checked;
@@ -54,7 +63,7 @@ export class InMemoryJobStore implements JobStore {
       userId,
       clip: checked.clip,
       consentVersion: consent.consentVersion,
-      id: `job-${++this.sequence}`,
+      id: this.newJobId(),
       status: 'queued',
       admittedAt: now,
       deadlineAt: now + CLIP_DEADLINE_MS,
@@ -66,6 +75,8 @@ export class InMemoryJobStore implements JobStore {
       committedMicroUsd: 0,
     };
     this.jobs.set(job.id, job);
+    this.idempotency.set(key, job.id);
+    this.analyzedUploads.set(uploadKey, job.id);
     this.outbox.add(job.id);
     return { ok: true, job: structuredClone(job), duplicate: false };
   }
@@ -159,6 +170,9 @@ export class InMemoryJobStore implements JobStore {
         job.finishedAt = now;
       }
       job.erasedAt = now;
+      for (const [key, id] of this.idempotency) {
+        if (id === job.id) this.idempotency.delete(key);
+      }
       job.idempotencyKey = '';
       job.consentVersion = '';
       job.statedInjuries = [];

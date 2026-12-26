@@ -8,8 +8,6 @@ import {
   createClipApi,
   processDelivery,
   publishOutbox,
-  type ClipJobView,
-  type ClipUploadGrant,
 } from '../../packages/ai-coach/src/index.js';
 import { mockProvider, config } from './sandbox.js';
 
@@ -28,14 +26,14 @@ it.each([
   const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
   const session = { userId: 'bench-user' };
   const file = { contentType: 'video/mp4', sizeBytes: 1_000 };
-  const { body: grant } = await api.presign(session, file);
-  const { url, uploadId } = grant as ClipUploadGrant;
-  expect(uploads.complete(url, { ...file, method: 'PUT', durationMs: 2_000 }, Date.now())).toBe(true);
-  const admission = await api.admit(session, { idempotencyKey: 'benchmark', uploadId, statedInjuries: [] });
-  expect(admission.status).toBe(202);
-  const { jobId, admittedAt } = admission.body as ClipJobView;
+  const grant = await api.presign(session, file, 'benchmark-upload');
+  if (!grant.ok) throw new Error(grant.code);
+  expect(uploads.complete(grant.value.uploadUrl, { ...file, method: 'PUT', durationMs: 2_000 }, Date.now())).toBe(true);
+  const admission = await api.admit(session, { uploadId: grant.value.id }, 'benchmark');
+  if (!admission.ok) throw new Error(admission.code);
+  const { jobId } = admission.value;
   const first = await api.poll(session, jobId);
-  expect(first.body).toMatchObject({ status: 'queued' });
+  expect(first).toMatchObject({ ok: true, value: { status: 'queued' } });
   await publishOutbox(store, queue);
   await vi.advanceTimersByTimeAsync(queueMs);
   const backoffMs = 9_000;
@@ -64,16 +62,19 @@ it.each([
     await runDelivery(callMs);
   }
   const poll = await api.poll(session, jobId);
-  const finished = poll.body as ClipJobView;
-  const latency = finished.finishedAt! - admittedAt;
+  if (!poll.ok) throw new Error(poll.code);
+  const finished = poll.value;
+  const latency = Date.parse(finished.finishedAt!) - Date.parse(finished.admittedAt);
   console.log(`SLA benchmark (simulated): ${name}: ${latency} ms (${finished.status})`);
   expect(finished.status).toBe(status);
   expect(latency).toBe(expectedMs);
   if (status === 'succeeded') {
     expect(latency).toBeLessThan(CLIP_DEADLINE_MS);
-    expect(finished.result?.strokes).not.toHaveLength(0);
+    const feedback = await api.feedback(session, jobId);
+    if (!feedback.ok) throw new Error(feedback.code);
+    expect(feedback.value.result.strokes.length).toBeGreaterThan(0);
   } else {
-    expect(finished.failureReason).toBe('deadline_exceeded');
-    expect(finished.result).toBeUndefined();
+    expect(finished.failureCode).toBe('DEADLINE_EXCEEDED');
+    expect(await api.feedback(session, jobId)).toEqual({ ok: false, code: 'AI_COACH_FEEDBACK_UNAVAILABLE' });
   }
 });

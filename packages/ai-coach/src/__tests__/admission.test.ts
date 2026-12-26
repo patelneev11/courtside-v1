@@ -100,7 +100,7 @@ describe('admission', () => {
     const store = newStore();
     await store.admit('user-1', request(), capped, NOW);
 
-    expect(await store.admit('user-1', request({ idempotencyKey: 'key-2' }), capped, NOW)).toEqual({ ok: false, reason });
+    expect(await store.admit('user-1', request({ idempotencyKey: 'key-2', uploadId: 'upload-3' }), capped, NOW)).toEqual({ ok: false, reason });
   });
 
   it('allows only one of two concurrent admissions into the last slot', async () => {
@@ -108,7 +108,7 @@ describe('admission', () => {
     const last = terms({}, { monthlyAnalyses: 1 });
     const outcomes = await Promise.all([
       store.admit('user-1', request(), last, NOW),
-      store.admit('user-1', request({ idempotencyKey: 'key-2' }), last, NOW),
+      store.admit('user-1', request({ idempotencyKey: 'key-2', uploadId: 'upload-3' }), last, NOW),
     ]);
 
     expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
@@ -119,8 +119,8 @@ describe('admission', () => {
     const capped = terms({ globalDailyCapMicroUsd: 200 }, { monthlyAnalyses: 2 });
     await store.admit('user-1', request(), capped, NOW);
 
-    expect(await store.admit('user-1', request({ idempotencyKey: 'k2' }), capped, NOW + 86_400_000)).toMatchObject({ ok: true });
-    expect(await store.admit('user-1', request({ idempotencyKey: 'k3' }), capped, Date.UTC(2030, 1, 1))).toMatchObject({ ok: true });
+    expect(await store.admit('user-1', request({ idempotencyKey: 'k2', uploadId: 'upload-3' }), capped, NOW + 86_400_000)).toMatchObject({ ok: true });
+    expect(await store.admit('user-1', request({ idempotencyKey: 'k3', uploadId: 'upload-4' }), capped, Date.UTC(2030, 1, 1))).toMatchObject({ ok: true });
   });
 
   it.each([
@@ -135,7 +135,7 @@ describe('admission', () => {
     await store.startAttempt('job-1', 'worker-1', midnight);
     await store.settleCall('job-1', 'worker-1', 1, 80, midnight);
     await store.finish('job-1', 'worker-1', { status: 'failed', reason: 'provider_error' }, midnight);
-    const next = request({ idempotencyKey: 'key-2' });
+    const next = request({ idempotencyKey: 'key-2', uploadId: 'upload-3' });
 
     expect(await store.admit('user-1', next, capped, midnight + 1)).toEqual({ ok: false, reason });
   });
@@ -145,7 +145,7 @@ describe('admission', () => {
     const capped = terms({ globalDailyCapMicroUsd: 399 });
     const midnight = Date.UTC(2030, 0, 16);
     await store.admit('user-1', request(), capped, midnight - 1_000);
-    const next = request({ idempotencyKey: 'key-2' });
+    const next = request({ idempotencyKey: 'key-2', uploadId: 'upload-3' });
 
     expect(await store.admit('user-1', next, capped, midnight)).toEqual({ ok: false, reason: 'global_daily_cap' });
     expect(await store.admit('user-1', next, capped, midnight + 120_000)).toMatchObject({ ok: true });

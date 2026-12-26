@@ -35,6 +35,7 @@ export type RejectionReason =
   | 'clip_too_large'
   | 'clip_too_long'
   | 'input_too_long'
+  | 'idempotency_conflict'
   | 'quota_exhausted'
   | 'user_spend_cap'
   | 'global_daily_cap'
@@ -82,6 +83,7 @@ export function checkUpload(
 ): { ok: true; clip: Clip } | { ok: false; reason: RejectionReason } {
   const owner = record as { ownerUserId?: unknown; uploadId?: unknown } | undefined;
   if (owner?.ownerUserId !== userId || owner.uploadId !== uploadId) return { ok: false, reason: 'upload_not_found' };
+  if ((record as { pending?: unknown }).pending === true) return { ok: false, reason: 'upload_incomplete' };
   const parsed = uploadRecordSchema.safeParse(record);
   if (!parsed.success) return { ok: false, reason: 'invalid_upload' };
   const { ownerUserId: _, ...clip } = parsed.data;

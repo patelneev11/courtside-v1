@@ -3,7 +3,7 @@ import { createClipApi } from '../api.js';
 import { InMemoryJobStore } from '../sandbox/store.js';
 import { InMemoryClipUploads } from '../sandbox/uploads.js';
 import type { ClipUploadGrant } from '../upload.js';
-import { adult, NOW, request, terms } from './helpers.js';
+import { adult, NOW, terms } from './helpers.js';
 
 const owner = { userId: 'user-1' };
 const other = { userId: 'user-2' };
@@ -26,37 +26,60 @@ afterEach(() => vi.useRealTimers());
 describe('sandbox clip API', () => {
   it('issues an expiring PUT contract and admits only completed, owned uploads', async () => {
     const { api, uploads, store } = setup();
-    const response = await api.presign(owner, file);
-    expect(response).toMatchObject({
-      status: 201,
-      body: {
-        method: 'PUT', url: expect.stringMatching(/^https:\/\/sandbox-uploads\.invalid\//),
-        headers: { 'Content-Type': 'video/mp4', 'Content-Length': '5000' }, expiresAt: NOW + ttl,
-      },
+    const response = await api.presign(owner, file, 'upload');
+    if (!response.ok) throw new Error(response.code);
+    const { id, uploadUrl } = response.value;
+    expect(response.value).toEqual({
+      id: expect.stringMatching(/^[a-f0-9-]{36}$/), uploadUrl: expect.stringMatching(/^https:\/\/sandbox-uploads\.invalid\//),
+      contentType: 'video/mp4', expiresAt: new Date(NOW + ttl).toISOString(),
     });
-    const grant = response.body as ClipUploadGrant;
-    const input = request({ uploadId: grant.uploadId });
+    const input = { uploadId: id };
+    expect(await api.admit(owner, input, 'job')).toEqual({ ok: false, code: 'CLIP_UPLOAD_INCOMPLETE' });
+    expect(uploads.complete(uploadUrl.split('?')[0]!, measured, NOW)).toBe(false);
+    expect(uploads.complete(uploadUrl, { ...measured, method: 'POST' }, NOW)).toBe(false);
+    expect(uploads.complete(uploadUrl, { ...measured, sizeBytes: 1 }, NOW)).toBe(false);
+    expect(uploads.complete(uploadUrl, { ...measured, contentType: 'video/webm' }, NOW)).toBe(false);
+    expect(uploads.complete(uploadUrl, measured, NOW)).toBe(true);
+    expect(uploads.complete(uploadUrl, measured, NOW)).toBe(false);
+    expect(await api.admit(other, input, 'job')).toEqual({ ok: false, code: 'CLIP_UPLOAD_NOT_FOUND' });
+    expect(await api.admit(owner, { ...input, idempotencyKey: 'body' }, 'job')).toEqual({ ok: false, code: 'VALIDATION_ERROR' });
+    expect(await api.admit(owner, { ...input, statedInjuries: [] }, 'job')).toEqual({ ok: false, code: 'VALIDATION_ERROR' });
 
-    expect(await api.admit(owner, input)).toMatchObject({ status: 404, body: { reason: 'upload_not_found' } });
-    expect(uploads.complete(grant.url.split('?')[0]!, measured, NOW)).toBe(false);
-    expect(uploads.complete(grant.url, { ...measured, method: 'POST' }, NOW)).toBe(false);
-    expect(uploads.complete(grant.url, { ...measured, sizeBytes: 1 }, NOW)).toBe(false);
-    expect(uploads.complete(grant.url, { ...measured, contentType: 'video/webm' }, NOW)).toBe(false);
-    expect(uploads.complete(grant.url, measured, NOW)).toBe(true);
-    expect(uploads.complete(grant.url, measured, NOW)).toBe(false);
-    expect(await api.admit(other, input)).toEqual({ status: 404, body: { reason: 'upload_not_found' } });
-
-    const admitted = await api.admit(owner, input);
-    const body = { jobId: 'job-1', status: 'queued', admittedAt: NOW, deadlineAt: NOW + 120_000 };
-    expect(admitted).toEqual({ status: 202, body });
-    expect(await api.admit(owner, input)).toEqual({ status: 200, body });
-    expect(await api.admit(owner, { ...input, idempotencyKey: 'different' }))
-      .toEqual({ status: 429, body: { reason: 'quota_exhausted' } });
-    expect(await api.poll(owner, body.jobId)).toEqual({ status: 200, body });
-    expect(await api.poll(other, body.jobId)).toEqual(await api.poll(other, 'missing'));
-    expect(await store.pendingOutbox()).toEqual([body.jobId]);
+    const admitted = await api.admit(owner, input, 'job');
+    if (!admitted.ok) throw new Error(admitted.code);
+    const { jobId } = admitted.value;
+    expect(admitted).toEqual({ ok: true, value: { jobId: expect.stringMatching(/^[a-f0-9-]{36}$/) }, location: `/ai-coach/jobs/${jobId}` });
+    expect(await api.admit(owner, input, 'job')).toEqual(admitted);
+    expect(await api.admit(owner, input, 'different')).toEqual(admitted);
+    expect(await api.poll(owner, jobId)).toEqual({ ok: true, value: {
+      id: jobId, uploadId: id, status: 'queued', admittedAt: new Date(NOW).toISOString(),
+      deadlineAt: new Date(NOW + 120_000).toISOString(), finishedAt: null, failureCode: null,
+    } });
+    expect(await api.feedback(owner, jobId)).toEqual({ ok: false, code: 'AI_COACH_FEEDBACK_UNAVAILABLE' });
+    expect(await api.poll(other, jobId)).toEqual(await api.poll(other, 'missing'));
+    expect(await api.feedback(other, jobId)).toEqual({ ok: false, code: 'AI_COACH_JOB_NOT_FOUND' });
+    expect(await store.pendingOutbox()).toEqual([jobId]);
+    const next = await api.presign(owner, file, 'next');
+    if (!next.ok) throw new Error(next.code);
+    expect(await api.admit(owner, { uploadId: next.value.id }, 'different')).toEqual({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+    expect(uploads.complete(next.value.uploadUrl, measured, NOW)).toBe(true);
+    expect(await api.admit(owner, { uploadId: next.value.id }, 'next-job')).toEqual({ ok: false, code: 'AI_COACH_CAPACITY_UNAVAILABLE' });
     await store.deleteUserData(owner.userId, NOW);
-    expect(await api.poll(owner, body.jobId)).toEqual({ status: 404, body: { reason: 'job_not_found' } });
+    expect(await api.poll(owner, jobId)).toEqual({ ok: false, code: 'AI_COACH_JOB_NOT_FOUND' });
+  });
+
+  it('reuses an upload grant only for the same account, key, and input before expiry', async () => {
+    const { api, uploads } = setup();
+    const presign = vi.spyOn(uploads, 'presign');
+    const [first, retry] = await Promise.all([api.presign(owner, file, 'key'), api.presign(owner, file, 'key')]);
+    expect(first.ok).toBe(true);
+    expect(retry).toEqual(first);
+    expect(presign).toHaveBeenCalledTimes(1);
+    expect(await api.presign(other, file, 'key')).not.toEqual(first);
+    expect(await api.presign(owner, { ...file, sizeBytes: 1 }, 'key')).toEqual({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+    vi.setSystemTime(NOW + ttl);
+    expect(await api.presign(owner, file, 'key')).toEqual({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+    expect((await api.presign(owner, file, 'new-key')).ok).toBe(true);
   });
 
   it.each([
@@ -73,21 +96,24 @@ describe('sandbox clip API', () => {
     vi.spyOn(uploads, 'presign').mockImplementation(async (...args) => ({
       ...await presign(...args), ...override,
     }) as ClipUploadGrant);
-    expect(await api.presign(owner, file)).toEqual({ status: 502, body: { reason: 'invalid_upload_grant' } });
+    expect(await api.presign(owner, file, 'key')).toEqual({ ok: false, code: 'CLIP_UPLOAD_UNAVAILABLE' });
   });
 
   it('rejects unauthenticated, invalid, over-limit, expired and unconsented requests', async () => {
     const { api, uploads, subject } = setup();
-    expect(await api.presign(null, file)).toMatchObject({ status: 401 });
-    expect(await api.admit(null, request())).toMatchObject({ status: 401 });
-    expect(await api.poll(null, 'job-1')).toMatchObject({ status: 401 });
-    expect(await api.presign(owner, { ...file, ownerUserId: other.userId })).toMatchObject({ status: 400 });
-    expect(await api.presign(owner, { ...file, contentType: 'text/plain' })).toMatchObject({ status: 400 });
-    expect(await api.presign(owner, { ...file, sizeBytes: 10_001 })).toMatchObject({ status: 413 });
-    const { body } = await api.presign(owner, file);
-    const { url, expiresAt } = body as ClipUploadGrant;
-    expect(uploads.complete(url, measured, expiresAt)).toBe(false);
+    const auth = { ok: false, code: 'UNAUTHENTICATED' };
+    expect(await api.presign(null, file, 'key')).toEqual(auth);
+    expect(await api.admit(null, {}, 'key')).toEqual(auth);
+    expect(await api.poll(null, 'job-1')).toEqual(auth);
+    expect(await api.presign(owner, { ...file, ownerUserId: other.userId }, 'key')).toEqual({ ok: false, code: 'VALIDATION_ERROR' });
+    expect(await api.presign(owner, { ...file, contentType: 'text/plain' }, 'key')).toEqual({ ok: false, code: 'VALIDATION_ERROR' });
+    expect(await api.presign(owner, { ...file, sizeBytes: 10_001 }, 'key')).toEqual({ ok: false, code: 'CLIP_UPLOAD_UNAVAILABLE' });
+    const grant = await api.presign(owner, file, 'key');
+    if (!grant.ok) throw new Error(grant.code);
+    expect(uploads.complete(grant.value.uploadUrl, measured, Date.parse(grant.value.expiresAt))).toBe(false);
+    expect(uploads.complete(grant.value.uploadUrl, { ...measured, durationMs: 10_001 }, NOW)).toBe(true);
+    expect(await api.admit(owner, { uploadId: grant.value.id }, 'key')).toEqual({ ok: false, code: 'CLIP_INVALID' });
     subject.consent.healthData = false;
-    expect(await api.presign(owner, file)).toEqual({ status: 403, body: { reason: 'consent_required' } });
+    expect(await api.presign(owner, file, 'key')).toEqual({ ok: false, code: 'FORBIDDEN' });
   });
 });

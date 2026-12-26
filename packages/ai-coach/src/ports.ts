@@ -15,7 +15,8 @@ export type JobOutcome =
 export interface JobStore {
   /**
    * Atomically records the idempotency key, quota and spend reservation, job and outbox entry.
-   * A repeated (userId, idempotencyKey) returns the existing job without charging again.
+   * A repeated key for the same upload, or the same owned upload under a new key, returns the existing
+   * job without charging again. Reusing a key for another upload conflicts.
    * `userId` comes from the authenticated session, never the request. Consent, age, upload ownership
    * and clip metadata are read from server records, and consent is checked on replays too.
    */

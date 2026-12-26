@@ -4,6 +4,9 @@ import { MAX_HUD_STROKES, MAX_SWING_POINTS_PER_STROKE } from './limits.js';
 const id = z.string().min(1).max(200);
 const epochMs = z.number().int().nonnegative();
 
+export const idempotencyKeySchema = z.string().min(1).max(255);
+export const createClipJobInputSchema = z.strictObject({ uploadId: z.uuid() });
+
 export const clipSchema = z.strictObject({
   uploadId: id,
   sizeBytes: z.number().int().positive(),
@@ -12,7 +15,7 @@ export const clipSchema = z.strictObject({
 });
 
 export const clipAnalysisRequestSchema = z.strictObject({
-  idempotencyKey: id,
+  idempotencyKey: idempotencyKeySchema,
   uploadId: id,
   /** Untrusted user text. */
   statedInjuries: z.array(z.string().min(1).max(500)).max(10),

@@ -49,6 +49,9 @@ export class InMemoryClipUploads implements ClipUploads {
   }
 
   async upload(uploadId: string) {
-    return structuredClone(this.completed.get(uploadId));
+    const completed = this.completed.get(uploadId);
+    if (completed) return structuredClone(completed);
+    const pending = this.pending.get(uploadId);
+    if (pending) return { uploadId, ownerUserId: pending.ownerUserId, pending: true as const };
   }
 }

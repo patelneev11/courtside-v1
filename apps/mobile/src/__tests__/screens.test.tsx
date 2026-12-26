@@ -321,7 +321,7 @@ describe("mobile authentication", () => {
     fetchMock.mockResolvedValueOnce(apiError("AGE_INELIGIBLE", 403));
     fireEvent.click(button("Create account"));
     expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 13 to create a Courtside account.");
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign-up unavailable" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign-up unavailable" })));
     expect(screen.queryByLabelText("Month, required")).toBeNull();
     expect(screen.queryByLabelText("Password, required")).toBeNull();
     expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
@@ -457,6 +457,53 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
+  it("offers coaches their classes and earnings tabs, not AI Coach", async () => {
+    restoreAccount({ roles: ["coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(coachProfile));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
+      .toEqual(["Book", "Schedule", "Earnings", "Profile"]);
+  });
+
+  it("gives an account that is both player and coach every tab, four to a row", async () => {
+    restoreAccount({ roles: ["player", "coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
+      .toEqual(["Book", "Play", "Feed", "AI Coach", "Schedule", "Earnings", "Profile"]);
+    expect(getComputedStyle(tab("Earnings")).flexBasis).toBe("22%");
+  });
+
+  it("keeps focus in the tablist during arrow-key navigation and focuses the heading on activation", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    fetchMock.mockImplementation(async (input) => new URL(String(input)).pathname.endsWith("/play")
+      ? Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" })
+      : Response.json({ items: [], nextCursor: null }));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    tab("Book").focus();
+    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    await screen.findByRole("heading", { name: "Play" });
+    expect(document.activeElement).toBe(tab("Play"));
+    fireEvent.keyDown(tab("Play"), { key: "ArrowRight" });
+    await screen.findByText("No posts yet.");
+    expect(document.activeElement).toBe(tab("Feed"));
+    fireEvent.keyDown(tab("Feed"), { key: "ArrowRight" });
+    await screen.findByRole("heading", { name: "Analyze a clip" });
+    await act(async () => {});
+    expect(document.activeElement).toBe(tab("AI Coach"));
+
+    fireEvent.keyDown(tab("AI Coach"), { key: "ArrowLeft" });
+    await act(async () => {});
+    expect(document.activeElement).toBe(tab("Feed"));
+
+    fireEvent.click(tab("AI Coach"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Analyze a clip" })));
+  });
+
   it("updates the mounted player card after a confirmed result and when rating history reads a newer rating", async () => {
     restoreAccount();
     let confirmed = false;
@@ -508,13 +555,13 @@ describe("authenticated mobile shell and profile", () => {
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Play", "Feed", "Profile"]);
+      .toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    expect(screen.queryByRole("tab", { name: "AI Coach" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Earnings" })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/play"))).toBe(false);
     fetchMock.mockImplementation(async (input) => {
@@ -535,6 +582,7 @@ describe("authenticated mobile shell and profile", () => {
     await screen.findByText("Masters");
     fireEvent.keyDown(tab("Profile"), { key: "Home" });
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("Book"));
     fireEvent.click(button("Night Session"));
     expect(button("Day Session")).toBeTruthy();
   });
@@ -709,8 +757,8 @@ describe("authenticated mobile shell and profile", () => {
     fetchMock.mockResolvedValueOnce(Response.json(coachProfile)).mockResolvedValueOnce(Response.json(entitlements));
     render(<App />);
     const navigation = await screen.findByRole("tablist", { name: "Main navigation" });
-    expect(within(navigation).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Book", "Profile"]);
-    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    expect(within(navigation).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Book", "Schedule", "Earnings", "Profile"]);
+    fireEvent.keyDown(tab("Book"), { key: "End" });
     expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
     await screen.findByRole("heading", { name: "Coach card" });
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);

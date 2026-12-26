@@ -38,3 +38,13 @@ PaymentSheet, rebuild the Expo development client after installing the SDK.
 If the iOS project already exists, run `npx expo prebuild --platform ios`
 before rebuilding to apply the Stripe Xcode 26.6 header fix.
 Free bookings and club-site bookings do not require a publishable key.
+
+AI Coach playback on iOS and Android uses the bundled native clip player.
+Rebuild the development client with `npx expo run:ios` or `npx expo run:android`;
+Expo Go doesn't include this module.
+
+Set `EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL` to the HTTPS address of the
+approved public AI Coach consent notice JSON (`version` and `text` strings).
+The app fetches both fields together without credentials before offering consent.
+If the API rejects the version, the app reloads the notice and requires fresh
+affirmative choices. Consent stays blocked if the approved notice can't be loaded.

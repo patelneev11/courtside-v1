@@ -1,5 +1,7 @@
 import type { Account, BearerLogin, Session } from "../api/auth";
 
+export const dateOfBirth = "1996-02-29";
+
 export const account: Account = {
   id: "b2f03a21-e86c-4d3d-9087-f021fd7b00f4",
   name: "Casey Lee",

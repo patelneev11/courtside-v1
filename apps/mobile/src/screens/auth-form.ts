@@ -1,14 +1,29 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "../api/auth";
 
-type Field = "name" | "email" | "password" | "role";
+type Field = "name" | "email" | "password" | "dateOfBirth" | "role";
 type FieldErrors = Partial<Record<Field, string>>;
-const orderedFields: Field[] = ["name", "email", "password", "role"];
+const orderedFields: Field[] = ["name", "email", "password", "dateOfBirth", "role"];
 const invalidEmail = "Enter an email address, like name@example.com.";
 
-export const passwordHelp = "Enter a password. It can't be blank.";
+export const passwordHelp = "Use 12–128 characters.";
+export const birthDateHelp = "Use YYYY-MM-DD. We use this to check age eligibility.";
 export const nameError = (value: string) => value.trim() ? undefined : "Enter your name.";
-export const passwordError = (value: string) => value ? undefined : "Enter your password.";
+export function passwordError(value: string, form: "signup" | "login") {
+  if (!value) return "Enter your password.";
+  const length = [...value].length;
+  if (form === "signup" && (length < 12 || length > 128)) return passwordHelp;
+  if (length > 128) return "Use at most 128 characters.";
+}
+
+export function birthDateError(value: string) {
+  if (!value) return "Enter your date of birth.";
+  if (/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(value + "T00:00:00Z");
+    if (!Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value) return;
+  }
+  return "Enter a valid date in YYYY-MM-DD format.";
+}
 export function emailError(email: string, form: "signup" | "login") {
   if (!email.trim()) return form === "login" ? "Enter your email." : invalidEmail;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return invalidEmail;
@@ -21,6 +36,10 @@ export function authErrorMessage(error: unknown) {
         return "We couldn't create an account with that email. Try signing in or use another email.";
       case "INVALID_CREDENTIALS":
         return "Email or password is incorrect.";
+      case "AGE_INELIGIBLE":
+        return "You must be at least 13 to create a Courtside account.";
+      case "ROLE_INELIGIBLE":
+        return "You must be at least 18 to create a coach account.";
       case "RATE_LIMITED":
         return "Too many attempts. Wait a few minutes and try again.";
       case "NETWORK_ERROR":
@@ -42,6 +61,7 @@ function validationFields(error: unknown, activeFields: Field[]): FieldErrors {
     name: "Check your name and try again.",
     email: invalidEmail,
     password: "Check your password and try again.",
+    dateOfBirth: "Check your date of birth and try again.",
     role: "Choose player or coach.",
   };
   return Object.fromEntries(activeFields.filter((key) => Object.hasOwn(values, key)).map((key) => [key, messages[key]]));

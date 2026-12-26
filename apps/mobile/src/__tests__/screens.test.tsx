@@ -3,7 +3,7 @@ import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
-import { account, apiError, login, session } from "./auth-fixtures";
+import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
 vi.mock("../api/session-storage", () => ({
   readAccessToken: vi.fn(), storeAccessToken: vi.fn(), clearAccessToken: vi.fn(),
@@ -62,9 +62,10 @@ describe("mobile authentication", () => {
 
   it("restores a saved bearer session", async () => {
     vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
-    fetchMock.mockResolvedValueOnce(Response.json(session));
+    fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, roles: ["player"] } }));
     render(<App />);
     expect(await screen.findByText(account.email)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Player Setup" }));
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/session$/), expect.objectContaining({
       headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     }));
@@ -107,6 +108,7 @@ describe("mobile authentication", () => {
     expect(screen.getByText("Enter your name.")).toBeTruthy();
     expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
     expect(screen.getByText("Enter your password.")).toBeTruthy();
+    expect(screen.getByText("Enter your date of birth.")).toBeTruthy();
     expect(screen.getByText("Choose player or coach.")).toBeTruthy();
     expect(screen.queryByLabelText(/confirm password/i)).toBeNull();
     expect(document.activeElement).toBe(field("Name"));
@@ -122,16 +124,20 @@ describe("mobile authentication", () => {
     expect(field("Password").getAttribute("autocomplete")).toBe("new-password");
     expect(field("Name").getAttribute("enterkeyhint")).toBe("next");
     expect(field("Email").getAttribute("enterkeyhint")).toBe("next");
-    expect(field("Password").getAttribute("enterkeyhint")).toBe("done");
+    expect(field("Password").getAttribute("enterkeyhint")).toBe("next");
+    expect(field("Date of birth").getAttribute("enterkeyhint")).toBe("done");
     pressEnter("Name");
     expect(document.activeElement).toBe(field("Email"));
     pressEnter("Email");
     expect(document.activeElement).toBe(field("Password"));
+    pressEnter("Password");
+    expect(document.activeElement).toBe(field("Date of birth"));
 
     fill("Name", account.name ?? "");
     fill("Email", account.email);
     fill("Password", password);
-    pressEnter("Password");
+    fill("Date of birth", dateOfBirth);
+    pressEnter("Date of birth");
     const player = role(/I'm a player/);
     const coach = role(/I'm a coach/);
     expect(document.activeElement).toBe(player);
@@ -163,18 +169,19 @@ describe("mobile authentication", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("submits the selected role, maps account errors and moves to sign-in after signup", async () => {
+  it("submits the selected role, maps account errors and opens setup after signup", async () => {
     const response = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(response.promise);
     await openForm("Create account");
     fill("Name", ` ${account.name} `);
     fill("Email", account.email);
     fill("Password", password);
+    fill("Date of birth", dateOfBirth);
     fireEvent.click(role(/I'm a coach/));
     fireEvent.click(button("Create account"));
     expect(button("Creating account").getAttribute("aria-disabled")).toBe("true");
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
-      body: JSON.stringify({ name: account.name, email: account.email, password, role: "coach" }),
+      body: JSON.stringify({ name: account.name, email: account.email, password, role: "coach", dateOfBirth }),
     }));
     response.resolve(apiError("EMAIL_IN_USE", 409));
     expect((await screen.findByRole("alert")).textContent).toBe("We couldn't create an account with that email. Try signing in or use another email.");
@@ -190,17 +197,55 @@ describe("mobile authentication", () => {
 
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, email: "new@example.com" }, { status: 201 }));
     fireEvent.click(button("Create account"));
-    expect(await screen.findByText("Account created. Sign in to continue.")).toBeTruthy();
-    expect(field("Email").value).toBe("new@example.com");
+    const setup = await screen.findByRole("heading", { name: "Coach Setup" });
+    expect(document.activeElement).toBe(setup);
+    expect(screen.getByText("Account created. Sign in to continue setting up your profile.")).toBeTruthy();
+    expect(screen.getByText("new@example.com")).toBeTruthy();
     expect(storeAccessToken).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    fireEvent.click(button("Back to Welcome"));
+    expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("switches between the two forms", async () => {
     await openForm("Create account");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Create your account" }));
     fireEvent.click(button("Already have an account? Sign in"));
-    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign in" }));
     fireEvent.click(button("New to Courtside? Create account"));
     expect(screen.getByText("Create your account")).toBeTruthy();
+  });
+
+  it("validates signup password bounds and birth date before submitting", async () => {
+    await openForm("Create account");
+    fill("Name", account.name ?? "");
+    fill("Email", account.email);
+    fill("Date of birth", "2001-02-29");
+    fireEvent.click(role(/I'm a player/));
+    for (const length of [11, 129]) {
+      fill("Password", "a".repeat(length));
+      fireEvent.click(button("Create account"));
+      expect(document.activeElement).toBe(field("Password"));
+    }
+    fill("Password", "a".repeat(12));
+    fireEvent.click(button("Create account"));
+    expect(document.activeElement).toBe(field("Date of birth"));
+    expect(screen.getByText("Enter a valid date in YYYY-MM-DD format.")).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fill("Password", "a".repeat(128));
+    fill("Date of birth", dateOfBirth);
+    fetchMock.mockResolvedValueOnce(apiError("AGE_INELIGIBLE", 403));
+    fireEvent.click(button("Create account"));
+    expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 13 to create a Courtside account.");
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
+    fireEvent.click(button("Create account"));
+    expect(await screen.findByRole("heading", { name: "Player Setup" })).toBeTruthy();
+    fireEvent.click(button("Sign in to continue"));
+    expect(field("Email").value).toBe(account.email);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign in" }));
   });
 
   it("validates sign-in, clears and focuses the rejected password, then signs in and out", async () => {
@@ -237,6 +282,7 @@ describe("mobile authentication", () => {
     expect(await screen.findByText(account.name ?? "")).toBeTruthy();
     expect(screen.getByText(account.email)).toBeTruthy();
     expect(screen.getByText("Coach")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
     expect(storeAccessToken).toHaveBeenCalledWith(login.accessToken);
 
     fetchMock.mockResolvedValueOnce(Response.json({ status: "ok" }));

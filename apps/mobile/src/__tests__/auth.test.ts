@@ -1,12 +1,12 @@
 import { Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, getSession, signIn, signOut, signUp } from "../api/auth";
-import { account, apiError, login, session } from "./auth-fixtures";
+import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 
 const credentials = { email: "casey@example.com", password: "tennis-password" };
-const details = { ...credentials, name: account.name ?? "", role: "coach" } as const;
+const details = { ...credentials, name: account.name ?? "", role: "coach", dateOfBirth } as const;
 const fetchMock = vi.fn<typeof fetch>();
 
 beforeEach(() => {

@@ -5,21 +5,22 @@ import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold } from "@e
 import { StatusBar } from "expo-status-bar";
 import { Button, ScreenContainer, Text, ThemeProvider } from "@courtside/ui/native";
 import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
-import { ApiError, getSession, type BearerLogin } from "./src/api/auth";
+import { ApiError, getSession, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { SignInScreen } from "./src/screens/SignInScreen";
 import { SignUpScreen } from "./src/screens/SignUpScreen";
-import { AccountScreen, WelcomeScreen } from "./src/screens/WelcomeScreen";
+import { SetupScreen } from "./src/screens/SetupScreen";
+import { WelcomeScreen } from "./src/screens/WelcomeScreen";
 
 export default function App() {
   const systemMode = useColorScheme();
   const [override, setOverride] = useState<ThemeMode>();
-  const [screen, setScreen] = useState<"welcome" | "sign-up" | "sign-in">("welcome");
+  const [screen, setScreen] = useState<"welcome" | "sign-up" | "sign-in" | "setup">("welcome");
   const [session, setSession] = useState<BearerLogin>();
   const [checkingSession, setCheckingSession] = useState(true);
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionCheck, setSessionCheck] = useState(0);
-  const [createdEmail, setCreatedEmail] = useState("");
+  const [registration, setRegistration] = useState<{ account: Account; role: SignUpRole }>();
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -53,6 +54,11 @@ export default function App() {
 
   if (!fontsLoaded && !fontError) return null;
 
+  const setupAccount = session?.session.account ?? (screen === "setup" ? registration?.account : undefined);
+  const setupRole = session
+    ? (["coach", "player"] as const).find((role) => session.session.account.roles.includes(role))
+    : registration?.role;
+
   return (
     <SafeAreaProvider>
       <ThemeProvider mode={mode}>
@@ -67,30 +73,35 @@ export default function App() {
                     {nextMode === "dark" ? "Night Session" : "Day Session"}
                   </Button>
                 </View>
-                {session ? (
-                  <AccountScreen
-                    login={session}
+                {setupAccount ? (
+                  <SetupScreen
+                    key={session ? "authenticated" : "registered"}
+                    account={setupAccount}
+                    role={setupRole}
+                    accessToken={session?.accessToken}
+                    onSignIn={() => setScreen("sign-in")}
                     onSignedOut={async () => {
-                      await clearAccessToken();
+                      if (session) await clearAccessToken();
                       setSession(undefined);
-                      setCreatedEmail("");
+                      setRegistration(undefined);
                       setScreen("welcome");
                     }}
                   />
                 ) : screen === "sign-up" ? (
                   <SignUpScreen
-                    onCreated={(email) => { setCreatedEmail(email); setScreen("sign-in"); }}
+                    onCreated={(account, role) => { setRegistration({ account, role }); setScreen("setup"); }}
                     onSwitch={() => setScreen("sign-in")}
                   />
                 ) : screen === "sign-in" ? (
                   <SignInScreen
-                    initialEmail={createdEmail}
-                    accountCreated={!!createdEmail}
+                    initialEmail={registration?.account.email ?? ""}
+                    accountCreated={!!registration}
                     onAuthenticated={async (login) => {
                       await storeAccessToken(login.accessToken);
+                      setRegistration(undefined);
                       setSession(login);
                     }}
-                    onSwitch={() => { setCreatedEmail(""); setScreen("sign-up"); }}
+                    onSwitch={() => { setRegistration(undefined); setScreen("sign-up"); }}
                   />
                 ) : (
                   <WelcomeScreen

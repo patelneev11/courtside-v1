@@ -2,28 +2,32 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { findNodeHandle, AccessibilityInfo, Platform, Pressable, View, type TextInput } from "react-native";
 import { Alert, Button, Card, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
-import { signUp, type SignUpRole } from "../api/auth";
+import { signUp, type Account, type SignUpRole } from "../api/auth";
 import { AuthInput } from "./AuthInput";
-import { emailError, nameError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
+import { RouteHeading } from "./RouteHeading";
+import { birthDateError, birthDateHelp, emailError, nameError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
 
 const roles = [
   { value: "player", label: "I'm a player", description: "Book courts, lessons and classes." },
   { value: "coach", label: "I'm a coach", description: "Set up your profile to teach on Courtside." },
 ] as const;
+const roleBorderWidths = { selected: 2, unselected: 1 };
 
-export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (email: string) => void; onSwitch: () => void }) {
+export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (account: Account, role: SignUpRole) => void; onSwitch: () => void }) {
   const theme = useTheme();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
   const [role, setRole] = useState<SignUpRole>();
   const nameInput = useRef<TextInput>(null);
   const emailInput = useRef<TextInput>(null);
   const passwordInput = useRef<TextInput>(null);
+  const birthDateInput = useRef<TextInput>(null);
   const roleInput = useRef<View>(null);
   const coachInput = useRef<View>(null);
   const { loading, error, fields, editField, submit } = useAuthForm((field) => {
-    const target = { name: nameInput, email: emailInput, password: passwordInput, role: roleInput }[field].current;
+    const target = { name: nameInput, email: emailInput, password: passwordInput, dateOfBirth: birthDateInput, role: roleInput }[field].current;
     if (field === "role" && Platform.OS !== "web") {
       const handle = findNodeHandle(role === "coach" ? coachInput.current : roleInput.current);
       if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
@@ -56,18 +60,21 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (email: strin
 
   function createAccount() {
     void submit(
-      { name: nameError(name), email: emailError(email, "signup"), password: passwordError(password), role: role ? undefined : "Choose player or coach." },
+      {
+        name: nameError(name), email: emailError(email, "signup"), password: passwordError(password, "signup"),
+        dateOfBirth: birthDateError(dateOfBirth), role: role ? undefined : "Choose player or coach.",
+      },
       async () => {
         if (!role) return;
-        const account = await signUp({ name: name.trim(), email: email.trim(), password, role });
-        onCreated(account.email);
+        const account = await signUp({ name: name.trim(), email: email.trim(), password, role, dateOfBirth });
+        onCreated(account, role);
       },
     );
   }
 
   return (
     <View style={{ gap: spacing.lg }}>
-      <Text variant="display">Create your account</Text>
+      <RouteHeading>Create your account</RouteHeading>
       {error && <Alert variant="error">{error}</Alert>}
       <Card>
         <View style={{ gap: spacing.md }}>
@@ -83,8 +90,16 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (email: strin
           />
           <AuthInput
             ref={passwordInput} label="Password" placeholder="Enter a password" type="password" required disabled={loading}
-            autoComplete="new-password" returnKeyType="done" onSubmitEditing={createAccount} helperText={passwordHelp}
-            value={password} error={fields.password} onChangeText={(value) => { setPassword(value); editField("password", passwordError(value)); }}
+            autoComplete="new-password" returnKeyType="next" submitBehavior="submit"
+            onSubmitEditing={() => birthDateInput.current?.focus()} helperText={passwordHelp}
+            value={password} error={fields.password} onChangeText={(value) => { setPassword(value); editField("password", passwordError(value, "signup")); }}
+          />
+          <AuthInput
+            ref={birthDateInput} label="Date of birth" placeholder="YYYY-MM-DD" required disabled={loading}
+            autoComplete="birthdate-full" returnKeyType="done" submitBehavior="submit"
+            onSubmitEditing={createAccount} helperText={birthDateHelp}
+            value={dateOfBirth} error={fields.dateOfBirth}
+            onChangeText={(value) => { setDateOfBirth(value); editField("dateOfBirth", birthDateError(value)); }}
           />
           <View style={{ gap: spacing.xs }}>
             <Text variant="label">How will you use Courtside?</Text>
@@ -106,7 +121,7 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (email: strin
                   style={{
                     minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center",
                     paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
-                    borderRadius: radii.control, borderWidth: role === value ? 2 : 1,
+                    borderRadius: radii.control, borderWidth: roleBorderWidths[role === value ? "selected" : "unselected"],
                     borderColor: role === value ? theme.primary : theme.border, backgroundColor: theme.background,
                   }}
                 >

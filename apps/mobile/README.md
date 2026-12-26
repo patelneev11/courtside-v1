@@ -20,8 +20,10 @@ is allowed only for local development hosts. If unset, the API defaults to
 `EXPO_PUBLIC_*` value.
 
 The auth adapter follows [the Foundation OpenAPI contract](https://github.com/patelneev11/courtside-v1/pull/11):
-`POST /api/v1/auth/signup` creates the account without a session; then
-`POST /api/v1/auth/login` requests a bearer session. The app restores saved
+`POST /api/v1/auth/signup` sends the required birth date for server-side age
+screening and creates the account without a session. The role setup screen
+offers sign-in to continue; `POST /api/v1/auth/login` requests a bearer session.
+Profile editing is outside this scaffold. The app restores saved
 native sessions with `GET /api/v1/auth/session` and revokes them with
 `POST /api/v1/auth/logout`. Expo SecureStore holds the native credential;
 the Expo web preview keeps it in memory only. Tests mock HTTP; they do not

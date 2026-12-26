@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { View, type TextInput } from "react-native";
-import { Alert, Button, Card, Text } from "@courtside/ui/native";
+import { Alert, Button, Card } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import { signIn, type BearerLogin } from "../api/auth";
 import { AuthInput } from "./AuthInput";
+import { RouteHeading } from "./RouteHeading";
 import { emailError, passwordError, useAuthForm } from "./auth-form";
 
 type Props = {
@@ -24,7 +25,7 @@ export function SignInScreen({ initialEmail, accountCreated, onAuthenticated, on
 
   function enterAccount() {
     void submit(
-      { email: emailError(email, "login"), password: passwordError(password) },
+      { email: emailError(email, "login"), password: passwordError(password, "login") },
       async () => onAuthenticated(await signIn({ email: email.trim(), password })),
       () => setPassword(""),
     );
@@ -32,7 +33,7 @@ export function SignInScreen({ initialEmail, accountCreated, onAuthenticated, on
 
   return (
     <View style={{ gap: spacing.lg }}>
-      <Text variant="display">Sign in</Text>
+      <RouteHeading>Sign in</RouteHeading>
       {error ? <Alert variant="error">{error}</Alert> : accountCreated && (
         <Alert variant="success">Account created. Sign in to continue.</Alert>
       )}
@@ -46,7 +47,7 @@ export function SignInScreen({ initialEmail, accountCreated, onAuthenticated, on
           <AuthInput
             ref={passwordInput} label="Password" placeholder="Enter your password" type="password" required disabled={loading}
             autoComplete="current-password" returnKeyType="done" submitBehavior="submit" onSubmitEditing={enterAccount}
-            value={password} error={fields.password} onChangeText={(value) => { setPassword(value); editField("password", passwordError(value)); }}
+            value={password} error={fields.password} onChangeText={(value) => { setPassword(value); editField("password", passwordError(value, "login")); }}
           />
           <Button size="lg" loading={loading} onPress={enterAccount}>{loading ? "Signing in" : "Sign in"}</Button>
         </View>

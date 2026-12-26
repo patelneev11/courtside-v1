@@ -18,7 +18,7 @@ export type Account = {
 export type Session = { account: Account; expiresAt: string };
 export type BearerLogin = { transport: "bearer"; session: Session; accessToken: string };
 export type SignInInput = { email: string; password: string };
-export type SignUpInput = SignInInput & { name?: string; role: SignUpRole };
+export type SignUpInput = SignInInput & { name?: string; role: SignUpRole; dateOfBirth: string };
 
 export class ApiError extends Error {
   constructor(

@@ -56,7 +56,7 @@ export type Booking = BookingTime & {
   updatedAt: string;
 };
 
-function withQuery(path: string, query: Record<string, string | number | undefined>) {
+export function withQuery(path: string, query: Record<string, string | number | undefined>) {
   const entries = Object.entries(query).flatMap(([key, value]) =>
     value === undefined ? [] : [`${encodeURIComponent(key)}=${encodeURIComponent(value)}`]);
   return entries.length ? `${path}?${entries.join("&")}` : path;

@@ -10,6 +10,7 @@ export type ButtonProps = ContentProps & {
   size?: "md" | "lg";
   loading?: boolean;
   disabled?: boolean;
+  accessibilityLabel?: string;
   onPress?: () => void;
 };
 

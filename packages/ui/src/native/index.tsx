@@ -1,5 +1,6 @@
-import { createContext, useContext } from "react";
-import { ActivityIndicator, Pressable, Text as NativeText, TextInput, View } from "react-native";
+import { Children, createContext, isValidElement, useContext, useEffect, useRef } from "react";
+import type { ReactNode } from "react";
+import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, Text as NativeText, TextInput, View } from "react-native";
 import { getTheme, minTouchTarget, radii, spacing } from "../tokens/index.js";
 import type { Theme } from "../tokens/index.js";
 import { alertColors, badgeColors, buttonColors, typography } from "../styles.js";
@@ -8,6 +9,7 @@ import type { AlertProps, BadgeProps, ButtonProps, ContentProps, InputProps, Tex
 export type * from "../types.js";
 
 const ThemeContext = createContext<Theme>(getTheme("light"));
+const ForegroundContext = createContext<string | undefined>(undefined);
 
 export function ThemeProvider({ mode, children }: ThemeProviderProps) {
   return <ThemeContext.Provider value={getTheme(mode)}>{children}</ThemeContext.Provider>;
@@ -20,6 +22,23 @@ export function useTheme() {
 function textStyle(variant: NonNullable<TextProps["variant"]>) {
   const { fontFamily, ...style } = typography(variant);
   return { ...style, fontFamily: fontFamily[0] };
+}
+
+function useVoiceOverAnnouncement(message?: string) {
+  const previousMessage = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (Platform.OS === "ios" && message && message !== previousMessage.current) {
+      AccessibilityInfo.announceForAccessibility(message);
+    }
+    previousMessage.current = message;
+  }, [message]);
+}
+
+function alertMessage(children: ReactNode): string {
+  return Children.toArray(children).map((child) => {
+    if (typeof child === "string" || typeof child === "number") return String(child).trim();
+    return isValidElement<ContentProps>(child) ? alertMessage(child.props.children) : "";
+  }).filter(Boolean).join(" ");
 }
 
 export function ScreenContainer({ children }: ContentProps) {
@@ -38,20 +57,24 @@ export function Card({ children }: ContentProps) {
 
 export function Text({ variant = "body", children }: TextProps) {
   const theme = useTheme();
+  const color = useContext(ForegroundContext) ?? theme.text;
   const heading = variant === "display" || variant === "heading" || variant === "subheading";
   return (
-    <NativeText accessibilityRole={heading ? "header" : undefined} style={{ ...textStyle(variant), color: theme.text }}>
+    <NativeText accessibilityRole={heading ? "header" : undefined} style={{ ...textStyle(variant), color }}>
       {children}
     </NativeText>
   );
 }
 
-export function Button({ variant = "primary", size = "md", loading = false, disabled = false, onPress, children }: ButtonProps) {
+export function Button({
+  variant = "primary", size = "md", loading = false, disabled = false, accessibilityLabel, onPress, children,
+}: ButtonProps) {
   const theme = useTheme();
   const { color, backgroundColor } = buttonColors(theme, variant);
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: disabled || loading, busy: loading }}
       disabled={disabled || loading}
       onPress={onPress}
@@ -65,7 +88,9 @@ export function Button({ variant = "primary", size = "md", loading = false, disa
       })}
     >
       {loading && <ActivityIndicator color={color} accessible={false} />}
-      <NativeText style={{ ...textStyle("label"), color }}>{children}</NativeText>
+      <NativeText style={{ ...textStyle("label"), color }}>
+        <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
+      </NativeText>
     </Pressable>
   );
 }
@@ -77,6 +102,7 @@ export function Input({
 }: InputProps) {
   const theme = useTheme();
   const keyboard = type in keyboardType ? keyboardType[type as keyof typeof keyboardType] : "default";
+  useVoiceOverAnnouncement(error);
   return (
     <View style={{ gap: spacing.xs }}>
       <NativeText style={{ ...textStyle("label"), color: theme.text }}>{label}{required && " *"}</NativeText>
@@ -94,7 +120,8 @@ export function Input({
         defaultValue={defaultValue}
         onChangeText={onChangeText}
         style={{
-          ...textStyle("body"), color: theme.text, backgroundColor: theme.background, minHeight: minTouchTarget,
+          ...textStyle("body"), color: theme.text, backgroundColor: theme.background,
+          minHeight: minTouchTarget, minWidth: minTouchTarget,
           paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderWidth: 1,
           borderColor: error ? theme.error : theme.border, borderRadius: radii.control, opacity: disabled ? 0.65 : 1,
         }}
@@ -110,7 +137,9 @@ export function Badge({ variant = "neutral", children }: BadgeProps) {
   const { backgroundColor, color } = badgeColors(theme, variant);
   return (
     <View style={{ alignSelf: "flex-start", backgroundColor, borderRadius: radii.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-      <NativeText style={{ ...textStyle("label"), color }}>{children}</NativeText>
+      <NativeText style={{ ...textStyle("label"), color }}>
+        <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
+      </NativeText>
     </View>
   );
 }
@@ -119,6 +148,7 @@ export function Alert({ variant = "info", children }: AlertProps) {
   const theme = useTheme();
   const { backgroundColor, color, borderColor } = alertColors(theme, variant);
   const urgent = variant === "error" || variant === "warning";
+  useVoiceOverAnnouncement(alertMessage(children));
   return (
     <View
       accessible
@@ -126,7 +156,9 @@ export function Alert({ variant = "info", children }: AlertProps) {
       accessibilityLiveRegion={urgent ? "assertive" : "polite"}
       style={{ backgroundColor, borderColor, borderStartWidth: 3, borderRadius: radii.control, padding: spacing.md }}
     >
-      <NativeText style={{ ...textStyle("body"), color }}>{children}</NativeText>
+      <NativeText style={{ ...textStyle("body"), color }}>
+        <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
+      </NativeText>
     </View>
   );
 }

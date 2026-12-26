@@ -80,6 +80,38 @@ describe.each(["light", "dark"] as const)("%s web components", (mode) => {
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 
+  it("preserves semantic foregrounds for nested text", () => {
+    const { onPrimary, onAccent } = getTheme(mode);
+    render(
+      <ThemeProvider mode={mode}>
+        <Button><Text>Primary action</Text></Button>
+        <Button variant="secondary"><Text>Secondary action</Text></Button>
+        <Badge variant="primary"><Text>Primary badge</Text></Badge>
+        <Badge variant="accent"><Text>Accent badge</Text></Badge>
+        <Alert variant="success"><Text>Profile saved.</Text></Alert>
+      </ThemeProvider>,
+    );
+
+    for (const label of ["Primary action", "Primary badge"]) {
+      expect(screen.getByText(label)).toHaveStyle({ color: onPrimary });
+    }
+    for (const label of ["Secondary action", "Accent badge", "Profile saved."]) {
+      expect(screen.getByText(label)).toHaveStyle({ color: onAccent });
+    }
+  });
+
+  it("forwards explicit accessible names, preferring the shared prop", () => {
+    render(
+      <ThemeProvider mode={mode}>
+        <Button aria-label="Dismiss"><span aria-hidden="true">×</span></Button>
+        <Button accessibilityLabel="Account settings" aria-label="Settings">⚙</Button>
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Dismiss" })).toHaveAttribute("aria-label", "Dismiss");
+    expect(screen.getByRole("button", { name: "Account settings" })).toHaveAttribute("aria-label", "Account settings");
+  });
+
   it("includes named inputs in native form data", () => {
     render(
       <ThemeProvider mode={mode}>
@@ -118,7 +150,7 @@ describe.each(["light", "dark"] as const)("%s web components", (mode) => {
     expect(email).toHaveAttribute("placeholder", "you@example.com");
     expect(email).not.toHaveAttribute("aria-invalid");
     expect(email).not.toHaveAttribute("aria-describedby");
-    expect(email).toHaveStyle({ minHeight: "44px" });
+    expect(email).toHaveStyle({ minHeight: "44px", minWidth: "44px" });
     fireEvent.change(email, { target: { value: "ace@example.com" } });
     expect(onChangeText).toHaveBeenCalledWith("ace@example.com");
     expect(password).toHaveAttribute("type", "password");

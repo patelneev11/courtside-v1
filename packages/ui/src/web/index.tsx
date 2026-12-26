@@ -10,6 +10,7 @@ import type { AlertProps, BadgeProps, ButtonProps, ContentProps, InputProps, Tex
 export type * from "../types.js";
 
 const ThemeContext = createContext<Theme>(getTheme("light"));
+const ForegroundContext = createContext<string | undefined>(undefined);
 
 export function ThemeProvider({ mode, children }: ThemeProviderProps) {
   return (
@@ -56,24 +57,31 @@ export function Card({ children }: ContentProps) {
 
 export function Text({ variant = "body", children }: TextProps) {
   const theme = useTheme();
+  const color = useContext(ForegroundContext) ?? theme.text;
   const Tag = variant === "display" ? "h1" : variant === "heading" ? "h2" : variant === "subheading" ? "h3" : "span";
-  return <Tag style={{ ...textStyle(variant), color: theme.text, margin: 0 }}>{children}</Tag>;
+  return <Tag style={{ ...textStyle(variant), color, margin: 0 }}>{children}</Tag>;
 }
 
-export type WebButtonProps = ButtonProps & { type?: "button" | "submit" | "reset" };
+export type WebButtonProps = ButtonProps & {
+  type?: "button" | "submit" | "reset";
+  "aria-label"?: string;
+};
 
 export function Button({
-  variant = "primary", size = "md", loading = false, disabled = false, type = "button", onPress, children,
+  variant = "primary", size = "md", loading = false, disabled = false, type = "button",
+  accessibilityLabel, "aria-label": ariaLabel, onPress, children,
 }: WebButtonProps) {
   const theme = useTheme();
+  const colors = buttonColors(theme, variant);
   return (
     <button
       type={type}
       onClick={onPress}
       disabled={disabled || loading}
+      aria-label={accessibilityLabel ?? ariaLabel}
       aria-busy={loading || undefined}
       style={{
-        ...textStyle("label"), ...buttonColors(theme, variant),
+        ...textStyle("label"), ...colors,
         minHeight: size === "lg" ? minTouchTarget + spacing.sm : minTouchTarget,
         minWidth: minTouchTarget, padding: `${spacing.sm}px ${spacing.lg}px`,
         border: `1px solid ${variant === "secondary" ? theme.border : "transparent"}`,
@@ -81,7 +89,8 @@ export function Button({
         opacity: disabled ? 0.65 : 1, cursor: disabled || loading ? "default" : "pointer",
       }}
     >
-      {children}{loading && "…"}
+      <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
+      {loading && "…"}
     </button>
   );
 }
@@ -110,7 +119,7 @@ export function Input({
         aria-describedby={description || undefined}
         style={{
           ...textStyle("body"), backgroundColor: theme.background, color: theme.text, colorScheme: theme === getTheme("dark") ? "dark" : "light",
-          minHeight: minTouchTarget, minWidth: 0, boxSizing: "border-box", padding: `${spacing.sm}px ${spacing.md}px`,
+          minHeight: minTouchTarget, minWidth: minTouchTarget, boxSizing: "border-box", padding: `${spacing.sm}px ${spacing.md}px`,
           border: `1px solid ${error ? theme.error : theme.border}`, borderRadius: radii.control,
           outlineColor: theme.text, opacity: disabled ? 0.65 : 1, "--cs-placeholder-color": theme.textSecondary,
         } as CSSProperties}
@@ -123,12 +132,13 @@ export function Input({
 
 export function Badge({ variant = "neutral", children }: BadgeProps) {
   const theme = useTheme();
+  const colors = badgeColors(theme, variant);
   return (
     <span style={{
-      ...textStyle("label"), ...badgeColors(theme, variant), display: "inline-block",
+      ...textStyle("label"), ...colors, display: "inline-block",
       borderRadius: radii.pill, padding: `${spacing.xs}px ${spacing.md}px`,
     }}>
-      {children}
+      <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
     </span>
   );
 }
@@ -141,7 +151,7 @@ export function Alert({ variant = "info", children }: AlertProps) {
       ...textStyle("body"), ...colors, borderInlineStart: `3px solid ${borderColor}`,
       borderRadius: radii.control, padding: spacing.md,
     }}>
-      {children}
+      <ForegroundContext.Provider value={colors.color}>{children}</ForegroundContext.Provider>
     </div>
   );
 }

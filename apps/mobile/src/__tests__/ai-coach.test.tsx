@@ -370,6 +370,24 @@ describe("AI Coach job status", () => {
     expect(button("Delete clip")).toBeTruthy();
   });
 
+  it("keeps the last analysis until a replacement clip is chosen", async () => {
+    sessionStorage.setItem("courtside.clip.user-1", JSON.stringify({ uploadId: "upload-1", jobId: "job-1" }));
+    view();
+    await screen.findByText("Analysis ready");
+    click("Analyze another clip");
+    await consent();
+    vi.mocked(pickClip).mockResolvedValueOnce(null);
+    click("Choose a clip");
+    await act(async () => {});
+    expect(sessionStorage.getItem("courtside.clip.user-1")).toContain("job-1");
+    expect(button("View feedback")).toBeTruthy();
+    expect(button("Delete analysis")).toBeTruthy();
+    await choose();
+    expect(sessionStorage.getItem("courtside.clip.user-1")).not.toContain("job-1");
+    expect(screen.queryByRole("button", { name: /View feedback|Delete analysis/ })).toBeNull();
+    expect(button("Delete clip")).toBeTruthy();
+  });
+
   it("does not claim a clip was deleted when deletion is unavailable", async () => {
     routes["DELETE /ai-coach/clips/upload-1"] = [apiError("AI_COACH_DELETION_UNAVAILABLE", 503), empty];
     view();

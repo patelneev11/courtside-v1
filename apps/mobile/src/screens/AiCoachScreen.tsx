@@ -83,6 +83,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const [pollRevision, setPollRevision] = useState(0);
   const [feedback, setFeedback] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const [action, setAction] = useState<Action>();
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
@@ -190,9 +191,11 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       setClip(picked);
       setNotice(undefined);
       setAnnouncement(undefined);
-      setClipError(!policy.contentTypes.includes(picked.type) || picked.size < 1 || picked.size > policy.maxBytes
-        ? refusals.CLIP_INVALID : undefined);
-      if (record?.jobKey) remember({ uploadId: record.uploadId });
+      const invalid = !policy.contentTypes.includes(picked.type) || picked.size < 1 || picked.size > policy.maxBytes;
+      setClipError(invalid ? refusals.CLIP_INVALID : undefined);
+      // The last job stays recorded until there is a usable clip to replace it.
+      if (record?.jobKey || (record?.jobId && !invalid)) remember({ uploadId: record.uploadId });
+      if (!invalid) setReplacing(false);
     } catch {
       setClipError("We couldn't open that file. Choose another clip.");
     }
@@ -209,6 +212,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       setJob(undefined);
       setPollError(undefined);
       setFeedback(false);
+      setReplacing(false);
       remember({ uploadId, jobId: accepted.jobId });
     } catch (cause) {
       const code = errorCode(cause);
@@ -346,11 +350,9 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   }
 
   function startOver() {
-    setJob(undefined);
-    setPollError(undefined);
-    setFeedback(false);
     setNotice(undefined);
-    remember({ uploadId: record?.uploadId });
+    setClipError(undefined);
+    setReplacing(true);
   }
 
   const closeFeedback = useCallback(() => setFeedback(false), []);
@@ -364,6 +366,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     setWithdrawn(true);
   }, []);
 
+  const choosing = !jobId || replacing;
   const awaitingStart = !!record?.uploadId && !!record.jobKey;
   const busyText = work === "preparing" ? "Preparing upload…" : work === "uploading" ? "Uploading clip…"
     : work === "starting" ? "Starting analysis…" : work === "consent" ? "Saving consent…" : undefined;
@@ -373,13 +376,13 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
 
   return (
     <View style={{ gap: spacing.lg }}>
-      <RouteHeading key={feedback ? "feedback" : jobId ? "job" : "upload"}>
-        {feedback ? "Clip feedback" : jobId ? "Clip analysis" : "Analyze a clip"}
+      <RouteHeading key={feedback ? "feedback" : choosing ? "upload" : "job"}>
+        {feedback ? "Clip feedback" : choosing ? "Analyze a clip" : "Clip analysis"}
       </RouteHeading>
       <Status message={announcement} />
       {blocked ? <Alert variant="info">{clipRestriction(restricted ?? "MINOR_AI_COACH_RESTRICTED")}</Alert> : feedback && jobId ? (
         <ClipFeedbackView token={token} jobId={jobId} onBack={closeFeedback} onConsentLost={loseConsent} onRestricted={restrict} />
-      ) : !record ? <Text>Loading AI Coach…</Text> : !jobId && (
+      ) : !record ? <Text>Loading AI Coach…</Text> : choosing && (
         <>
           {!consented && !locked && policy && (
             <Card>
@@ -442,8 +445,8 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
               {pollWaiting && pollError?.retryAt && <Text>You can check again after {clockTime(pollError.retryAt)}.</Text>}
               {currentJob?.status === "succeeded" && (withdrawn
                 ? <Text>Feedback isn't available without your consent.</Text>
-                : <Button onPress={() => { setAnnouncement(undefined); setFeedback(true); }}>View feedback</Button>)}
-              {(terminal || missingJob) && <Button variant="secondary" onPress={startOver}>Analyze another clip</Button>}
+                : <Button variant={replacing ? "secondary" : "primary"} onPress={() => { setAnnouncement(undefined); setFeedback(true); }}>View feedback</Button>)}
+              {(terminal || missingJob) && !replacing && <Button variant="secondary" onPress={startOver}>Analyze another clip</Button>}
           </View>
         </Card>
       )}

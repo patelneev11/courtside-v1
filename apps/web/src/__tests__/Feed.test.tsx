@@ -31,8 +31,8 @@ const tab = (name: string) => screen.getByRole("tab", { name });
 const submit = (name: string) => fireEvent.click(button(name));
 const writeKey = (options?: RequestInit) => new Headers(options?.headers).get("Idempotency-Key");
 
-function mount(routes: Record<string, (init?: RequestInit) => unknown> = {}, isMinor = false) {
-  const defaults = { "/me": { ...account, isMinor }, "/feed": page(), "/sessions": page(), "/auth/session": { csrfToken: "token" } };
+function mount(routes: Record<string, (init?: RequestInit) => unknown> = {}, isMinor = false, roles = account.roles) {
+  const defaults = { "/me": { ...account, isMinor, roles }, "/feed": page(), "/sessions": page(), "/auth/session": { csrfToken: "token" } };
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     const path = input.slice("/api/v1".length);
     const route = routes[`${init?.method ?? "GET"} ${path}`] ?? routes[path];
@@ -43,6 +43,15 @@ function mount(routes: Record<string, (init?: RequestInit) => unknown> = {}, isM
   render(<AppShell><Feed /></AppShell>);
   return fetch;
 }
+
+it("shows a player-only notice to coach-only accounts without fetching posts or sessions", async () => {
+  const fetch = mount({}, false, ["coach"]);
+  expect(await screen.findByText("Feed and session logging are available for player accounts.")).toBeTruthy();
+  expect(within(screen.getByRole("navigation")).queryByRole("link", { name: "Feed" })).toBeNull();
+  expect(screen.getAllByRole("link", { name: "Coach Dashboard" }).map((link) => link.getAttribute("href"))).toEqual(["/coach", "/coach"]);
+  expect(screen.queryByRole("button", { name: /Log a session|New post/ })).toBeNull();
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/v1/me"]);
+});
 
 it("displays Feed in the navigation and announces the loading then empty activity and sessions states", async () => {
   let resolveFeed!: (value: unknown) => void;

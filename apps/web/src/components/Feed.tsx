@@ -1,6 +1,7 @@
 "use client";
 
 import { Badge, Button, Card, EmptyState, Pill, Tabs, Text } from "@courtside/ui/web";
+import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, type ActivitySession, type FeedComment, type FeedPost, type FeedVisibility } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
@@ -206,7 +207,17 @@ const tabs = [{ id: "activity", label: "Activity feed" }, { id: "sessions", labe
 
 export function Feed() {
   const account = useAccount();
-  const isMinor = account?.isMinor ?? true;
+  if (!account?.roles.includes("player")) return <>
+    <Text variant="display">Feed</Text>
+    <Panel>
+      <Text>Feed and session logging are available for player accounts.</Text>
+      <div><Link className="cs-link cs-action" href="/coach">Coach Dashboard</Link></div>
+    </Panel>
+  </>;
+  return <PlayerFeed isMinor={account.isMinor} />;
+}
+
+function PlayerFeed({ isMinor }: { isMinor: boolean }) {
   const prefix = useId();
   const [tab, setTab] = useState("activity");
   const [sessionsVisited, setSessionsVisited] = useState(false);

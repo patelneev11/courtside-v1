@@ -7,8 +7,7 @@ import { api, uploadAiCoachClip, type ClipFeedback, type ClipJob } from "@/lib/a
 import { AuthError } from "@/lib/auth";
 
 const account = vi.hoisted(() => ({ id: "adult", isMinor: false }));
-const router = vi.hoisted(() => ({ refresh: vi.fn() }));
-vi.mock("next/navigation", () => ({ usePathname: () => "/ai-coach", useRouter: () => router }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/ai-coach" }));
 vi.mock("@/components/AppShell", async (original) => ({
   ...await original<typeof import("@/components/AppShell")>(), useAccount: () => account,
 }));
@@ -19,7 +18,11 @@ vi.mock("@/lib/ai-coach", async (original) => ({
   ...await original<typeof import("@/lib/ai-coach")>(), readClipDuration: vi.fn(),
 }));
 
-const policy = { maxBytes: 100, maxDurationMs: 5_000, contentTypes: ["video/mp4"], consentVersion: "sandbox" };
+const policy = { maxBytes: 100, maxDurationMs: 5_000, contentTypes: ["video/mp4"] };
+const noticeUrl = "https://notices.example.test/ai-coach.json";
+const published = { version: "sandbox", text: "Approved notice." };
+const respond = (body: unknown) => new Response(JSON.stringify(body));
+const noticeFetch = vi.fn();
 const grant = { id: "upload", uploadUrl: "https://storage.example.test/put", contentType: "video/mp4", expiresAt: "2099-01-01T00:00:00Z" };
 const running: ClipJob = {
   id: "job", uploadId: "upload", status: "running", admittedAt: "2026-01-01T00:00:00Z", deadlineAt: "2026-01-01T00:02:00Z", finishedAt: null, failureCode: null,
@@ -48,6 +51,9 @@ const disabled = (name: string) => (button(name) as HTMLButtonElement).disabled;
 
 beforeEach(() => {
   account.isMinor = false;
+  vi.stubEnv("NEXT_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", noticeUrl);
+  noticeFetch.mockReset().mockImplementation(async () => respond(published));
+  vi.stubGlobal("fetch", noticeFetch);
   vi.mocked(readClipDuration).mockReset().mockResolvedValue(2_000);
   vi.mocked(uploadAiCoachClip).mockReset().mockResolvedValue(undefined);
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -65,6 +71,8 @@ afterEach(() => {
   cleanup();
   sessionStorage.clear();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -281,8 +289,9 @@ it("does not grant stale consent after a policy version mismatch", async () => {
   fireEvent.click(screen.getByRole("checkbox", { name: "I agree to health data processing." }));
   click("Grant consent");
   expect(await screen.findByText(/consent notice has changed/)).toBeTruthy();
-  expect(disabled("Grant consent")).toBe(true);
-  expect(screen.getAllByRole<HTMLInputElement>("checkbox").every((checkbox) => !checkbox.checked)).toBe(true);
+  expect(await screen.findByText(/approved consent notice isn.t available yet/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Grant consent" })).toBeNull();
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
 });
 
 it("requests a fresh upload grant after canceling and re-granting revoked consent", async () => {
@@ -500,28 +509,75 @@ it("lets an incomplete upload be replaced with a new file, upload key and admiss
   expect(vi.mocked(api.createAiCoachClipJob).mock.calls[1]![1]).not.toBe("old-key");
 });
 
-it.each(["grant", "admission"])("reloads the notice and asks again after a %s consent version mismatch", async (source) => {
-  router.refresh.mockClear();
-  const mismatch = new AuthError("CONSENT_VERSION_MISMATCH", 409);
-  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(source === "grant" ? new AuthError("CONSENT_REQUIRED", 403) : mismatch);
-  const consent = vi.spyOn(api, "grantAiCoachConsent").mockResolvedValue(undefined as never);
-  if (source === "grant") consent.mockRejectedValueOnce(mismatch);
+const askForConsent = async () => {
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CONSENT_REQUIRED", 403));
   render(<AiCoach policy={policy} />);
   select();
   await screen.findByText("2 seconds");
   click("Upload clip");
-  await screen.findByRole("button", { name: "Grant consent" });
-  const agree = () => screen.getAllByRole("checkbox").forEach((box) => fireEvent.click(box));
-  if (source === "grant") { agree(); click("Grant consent"); }
+  await screen.findByRole("heading", { name: "AI Coach consent" });
+};
+const agree = () => screen.getAllByRole("checkbox").forEach((box) => fireEvent.click(box));
+
+it("never resubmits a stale version and offers consent again only with the updated notice", async () => {
+  const consent = vi.spyOn(api, "grantAiCoachConsent").mockResolvedValue(undefined as never)
+    .mockRejectedValueOnce(new AuthError("CONSENT_VERSION_MISMATCH", 409));
+  await askForConsent();
+  expect(await screen.findByText("Approved notice.")).toBeTruthy();
+  expect(noticeFetch).toHaveBeenCalledWith(noticeUrl, expect.objectContaining({ credentials: "omit", cache: "no-store" }));
+  agree();
+  click("Grant consent");
   const message = await screen.findByText(/consent notice has changed/);
   await waitFor(() => expect(document.activeElement?.contains(message)).toBe(true));
-  expect(router.refresh).toHaveBeenCalledOnce();
+  expect(await screen.findByText(/approved consent notice isn't available yet/)).toBeTruthy();
+  expect(screen.queryByText("Approved notice.")).toBeNull();
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "Grant consent" })).toBeNull();
+
+  noticeFetch.mockImplementation(async () => respond({ version: "sandbox-2", text: "Updated notice." }));
+  click("Reload consent notice");
+  expect(await screen.findByText("Updated notice.")).toBeTruthy();
+  expect(screen.getByText("Notice version sandbox-2")).toBeTruthy();
   expect(disabled("Grant consent")).toBe(true);
   agree();
-  expect(disabled("Grant consent")).toBe(false);
   click("Grant consent");
   expect(await screen.findByText(/AI Coach consent saved/)).toBeTruthy();
-  if (source === "grant") expect(consent.mock.calls[1]![1]).not.toBe(consent.mock.calls[0]![1]);
+  expect(consent.mock.calls.map(([input]) => input.policyVersion)).toEqual(["sandbox", "sandbox-2"]);
+  expect(consent.mock.calls[1]![1]).not.toBe(consent.mock.calls[0]![1]);
+});
+
+it("reloads the notice when admission rejects the version that was granted", async () => {
+  const consent = vi.spyOn(api, "grantAiCoachConsent").mockResolvedValue(undefined as never);
+  await askForConsent();
+  await screen.findByText("Approved notice.");
+  agree();
+  click("Grant consent");
+  await screen.findByText(/AI Coach consent saved/);
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CONSENT_VERSION_MISMATCH", 409));
+  noticeFetch.mockImplementation(async () => respond({ version: "sandbox-2", text: "Updated notice." }));
+  click(/Upload clip|Start analysis/);
+  expect(await screen.findByText("Updated notice.")).toBeTruthy();
+  expect(screen.getByText(/consent notice has changed/)).toBeTruthy();
+  expect(disabled("Grant consent")).toBe(true);
+  agree();
+  click("Grant consent");
+  await screen.findByText(/AI Coach consent saved/);
+  expect(consent.mock.calls[1]![0].policyVersion).toBe("sandbox-2");
+});
+
+it.each([
+  ["no URL is configured", () => vi.stubEnv("NEXT_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", "")],
+  ["the URL is not HTTPS", () => vi.stubEnv("NEXT_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", "http://notices.example.test/n.json")],
+  ["the request fails", () => noticeFetch.mockRejectedValue(new Error("offline"))],
+  ["the response is an error", () => noticeFetch.mockImplementation(async () => new Response("", { status: 503 }))],
+  ["the text is missing", () => noticeFetch.mockImplementation(async () => respond({ version: "v1" }))],
+  ["the version is too long", () => noticeFetch.mockImplementation(async () => respond({ version: "v".repeat(65), text: "Notice." }))],
+])("blocks consent when %s", async (_reason, arrange) => {
+  arrange();
+  await askForConsent();
+  expect(await screen.findByText(/approved consent notice isn't available yet/)).toBeTruthy();
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "Grant consent" })).toBeNull();
 });
 
 async function openFeedback() {

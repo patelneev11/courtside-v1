@@ -160,8 +160,7 @@ CREATE TABLE app.class_rosters (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (status <> 'enrolled' OR enrolled_at IS NOT NULL),
-  CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL)),
-  UNIQUE (class_id, player_id)
+  CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL))
 );
 
 CREATE TABLE app.class_waitlists (
@@ -271,8 +270,7 @@ CREATE TABLE app.coach_reviews (
   CHECK (NOT is_public OR is_verified),
   FOREIGN KEY (lesson_id, coach_id, player_id) REFERENCES app.coach_lessons(id, coach_id, player_id)
     ON DELETE CASCADE,
-  FOREIGN KEY (class_id, coach_id) REFERENCES app.coach_classes(id, coach_id) ON DELETE CASCADE,
-  FOREIGN KEY (class_id, player_id) REFERENCES app.class_rosters(class_id, player_id) ON DELETE CASCADE
+  FOREIGN KEY (class_id, coach_id) REFERENCES app.coach_classes(id, coach_id) ON DELETE CASCADE
 );
 
 CREATE TABLE app.player_bag_items (
@@ -305,6 +303,8 @@ CREATE INDEX coach_lessons_coach_time_idx ON app.coach_lessons (coach_id, starts
 CREATE INDEX coach_lessons_player_time_idx ON app.coach_lessons (player_id, starts_at);
 CREATE INDEX coach_classes_coach_time_idx ON app.coach_classes (coach_id, starts_at);
 CREATE INDEX coach_classes_club_time_idx ON app.coach_classes (club_id, starts_at);
+CREATE UNIQUE INDEX class_rosters_active_player_idx ON app.class_rosters (class_id, player_id)
+  WHERE status <> 'cancelled';
 CREATE INDEX class_rosters_player_class_idx ON app.class_rosters (player_id, class_id);
 CREATE INDEX class_waitlists_player_class_idx ON app.class_waitlists (player_id, class_id);
 CREATE INDEX subscriptions_user_status_idx ON app.subscriptions (user_id, status);

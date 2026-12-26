@@ -249,9 +249,22 @@ BEGIN
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.class_rosters SET status = ''cancelled'', cancelled_at = now()
      WHERE class_id = %L AND player_id = %L', public_class, player), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.class_rosters (class_id, player_id) VALUES (%L, %L)', public_class, player), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.class_rosters WHERE class_id = %L AND status = ''cancelled''', public_class), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.class_rosters WHERE class_id = %L AND status = ''pending''', public_class), 1);
+  BEGIN
+    INSERT INTO app.class_rosters (class_id, player_id) VALUES (public_class, player);
+    RAISE EXCEPTION 'A class may only have one live roster row per player';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
   PERFORM pg_temp.expect_rows('UPDATE app.class_waitlists SET status = ''offered''', 0);
 END;
 $$;
+\echo 'PASS: a player can re-request enrollment after cancelling, with only one live request'
 
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
 
@@ -283,7 +296,7 @@ BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET title = ''New Clinic'' WHERE title = ''New Draft''', 1);
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.coach_classes SET title = ''Other Coach'' WHERE id = %L', other_class), 0);
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_rosters', 3);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_rosters', 4);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_waitlists', 2);
   PERFORM pg_temp.expect_rows('UPDATE app.class_waitlists SET status = ''offered'', offered_at = now(),
     expires_at = now() + interval ''1 day'' WHERE position = 1', 1);
@@ -342,7 +355,7 @@ BEGIN
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_bookings WHERE hold_id IS NOT NULL', 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_lessons', 3);
   PERFORM pg_temp.expect_rows('SELECT class_code FROM app.coach_classes', 4);
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_rosters', 3);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_rosters', 4);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_waitlists', 2);
   PERFORM pg_temp.expect_rows('SELECT stripe_subscription_id FROM app.subscriptions', 3);
   PERFORM pg_temp.expect_rows('SELECT stripe_payment_intent_id FROM app.payments', 2);

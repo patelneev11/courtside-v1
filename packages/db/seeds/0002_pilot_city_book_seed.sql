@@ -97,11 +97,11 @@ INSERT INTO app.coach_classes (id, coach_id, club_id, court_id, title, class_cod
     NULL, 6, 2500, 'published', false)
 ON CONFLICT DO NOTHING;
 
-INSERT INTO app.class_rosters (class_id, player_id, status, enrolled_at) VALUES
-  ('25000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001',
-    'enrolled', '2030-06-01 09:00-05'),
-  ('25000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000002',
-    'enrolled', '2030-06-01 10:00-05')
+INSERT INTO app.class_rosters (id, class_id, player_id, status, enrolled_at) VALUES
+  ('25100000-0000-4000-8000-000000000001', '25000000-0000-4000-8000-000000000001',
+    '00000000-0000-4000-8000-000000000001', 'enrolled', '2030-06-01 09:00-05'),
+  ('25100000-0000-4000-8000-000000000002', '25000000-0000-4000-8000-000000000003',
+    '00000000-0000-4000-8000-000000000002', 'enrolled', '2030-06-01 10:00-05')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.class_waitlists (class_id, player_id, position) VALUES

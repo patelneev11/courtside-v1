@@ -377,7 +377,7 @@ describe("AI Coach job status", () => {
     await screen.findByText("Analysis ready");
     click("Analyze another clip");
     await consent();
-    vi.mocked(pickClip).mockResolvedValueOnce(null);
+    vi.mocked(pickClip).mockResolvedValueOnce(undefined);
     click("Choose a clip");
     await act(async () => {});
     expect(sessionStorage.getItem("courtside.clip.user-1")).toContain("job-1");

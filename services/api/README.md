@@ -1,7 +1,7 @@
 # Courtside standalone API
 
 Run on Node.js 24. Install dependencies from the workspace root. The API's
-typecheck builds `@courtside/integrations`; run it before testing or building
+typecheck builds `@courtside/integrations` and `@courtside/ai-coach`; run it before testing or building
 the API on a clean checkout. In `services/api`:
 
 ```sh
@@ -14,7 +14,8 @@ npm start
 ```
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
-the PostgreSQL tests, apply both the core and Book & Profile migrations to a disposable local database
+the PostgreSQL tests against the combined schema, apply migrations
+`0001`–`0003` from `packages/db/migrations/` to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
 credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 `courtside_service`. PostgreSQL mode requires both migrations. Runtime configuration:

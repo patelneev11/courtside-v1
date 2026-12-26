@@ -25,7 +25,9 @@ const MEDICAL_TOPIC = new RegExp(
     String.raw`\b(ibuprofen|advils?|motrin|naproxen|aleve|acetaminophen|paracetamol|tylenol|aspirin|diclofenac)\b`,
     String.raw`\b(voltaren|celecoxib|nsaids?|opioids?|oxycodone|tramadol|codeine|cortisone|steroids?|lidocaine)\b`,
     String.raw`\b(anti-?inflammator\w*|analgesics?|pills?|tablets?|capsules?|dos(e|es|age|ing))\b`,
-    String.raw`\b(\d+\s?)?(mg|mcg|milligrams?|grams?)\b`,
+    String.raw`\b(\d+\s?)?(mg|mcg|milligrams?|ml|millilit(er|re)s?)\b`,
+    // Grams, except after a racket weight (200 to 399)
+    String.raw`(?<![a-z])(?<!\b[23]\d\d[\s-]?)grams?\b`,
   ].join('|'),
   'i',
 );

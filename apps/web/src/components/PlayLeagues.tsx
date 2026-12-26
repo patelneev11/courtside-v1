@@ -148,7 +148,8 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
         </Button></div>}
       </li>)}</ul>}
     </Panel>
-    {!account?.isMinor && divisionId && <Standings leagueId={league.id} divisionId={divisionId} />}
+    {!account?.isMinor && divisionId && <Standings leagueId={league.id} divisionId={divisionId}
+      confirmedEnrollmentId={entry?.status === "confirmed" && entry.divisionId === divisionId ? entry.id : undefined} />}
   </div>;
 }
 
@@ -203,8 +204,11 @@ function EnrollmentStatus({ entry, checkedEntry, league, checking, onCheck }: {
   </Panel>;
 }
 
-function Standings({ leagueId, divisionId }: { leagueId: string; divisionId: string }) {
-  const standings = useResource(() => collect((cursor) => api.divisionStandings(leagueId, divisionId, { cursor })), `${leagueId}:${divisionId}`);
+function Standings({ leagueId, divisionId, confirmedEnrollmentId }: {
+  leagueId: string; divisionId: string; confirmedEnrollmentId?: string;
+}) {
+  const standings = useResource(() => collect((cursor) => api.divisionStandings(leagueId, divisionId, { cursor })),
+    JSON.stringify([leagueId, divisionId, confirmedEnrollmentId]));
   const code = errorCode(standings.error);
   const restricted = code === "FORBIDDEN" || competitionRefused(code);
   return <Panel>

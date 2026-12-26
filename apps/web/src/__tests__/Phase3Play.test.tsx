@@ -171,6 +171,24 @@ it("opens division standings without a stored enrollment and respects the server
   expect(fetch.mock.calls.some(([url]) => url.includes("/enrollments"))).toBe(false);
 });
 
+it("reloads previously denied standings when enrollment in that division is confirmed", async () => {
+  let enrolled = false;
+  const read = vi.fn(() => enrolled ? page({ rank: 1, displayName: "Sam", wins: 3, losses: 0 }) : fail("FORBIDDEN", 403));
+  backend({
+    "POST /leagues/league/enrollments": () => { enrolled = true; return confirmedEntry; },
+    "/leagues/league/divisions/division/standings": read,
+  });
+  openPlay();
+  await selectLeague();
+  await userEvent.click(await screen.findByRole("button", { name: "View standings for Division A" }));
+  await screen.findByText("Standings are only available to eligible division members.");
+  expect(read).toHaveBeenCalledOnce();
+  await userEvent.click(screen.getByRole("button", { name: "Join league" }));
+  expect(within(await screen.findByRole("table", { name: "Division standings" })).getByText("Sam")).toBeTruthy();
+  expect(screen.queryByText("Standings are only available to eligible division members.")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it("reviews the quoted league fee, then waits for server confirmation without offering another payment", async () => {
   const payment = { ...confirmedEntry, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "test-client-secret" },
     pricing: { currency: "USD", totalCents: 2400, subtotalCents: 2200, feeCents: 200 } };

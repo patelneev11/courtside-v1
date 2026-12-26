@@ -464,6 +464,25 @@ describe("authenticated mobile shell and profile", () => {
       .toEqual(["Book", "Schedule", "Earnings", "Profile"]);
   });
 
+  it("keeps focus in the tablist during arrow-key navigation and focuses the heading on activation", async () => {
+    restoreAccount();
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    tab("Book").focus();
+    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    await screen.findByRole("heading", { name: "Analyze a clip" });
+    await act(async () => {});
+    expect(document.activeElement).toBe(tab("AI Coach"));
+
+    fireEvent.keyDown(tab("AI Coach"), { key: "ArrowLeft" });
+    await act(async () => {});
+    expect(document.activeElement).toBe(tab("Book"));
+
+    fireEvent.click(tab("AI Coach"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Analyze a clip" })));
+  });
+
   it("starts on Book for a completed profile and navigates the player tabs", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
@@ -484,7 +503,7 @@ describe("authenticated mobile shell and profile", () => {
     await screen.findByText("Masters");
     fireEvent.keyDown(tab("Profile"), { key: "Home" });
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Book" }));
+    expect(document.activeElement).toBe(tab("Book"));
     fireEvent.click(button("Night Session"));
     expect(button("Day Session")).toBeTruthy();
   });

@@ -80,11 +80,17 @@ export interface CompeteTransaction {
 export type EnrollmentPayment = {
   paymentState: "requires_action" | "processing" | "succeeded" | "failed" | "canceled";
   paymentAction: { clientSecret: string } | null;
-  failureReason: "provider_rejected" | null; retryable: boolean;
+  failureReason: "provider_rejected" | "payment_declined" | "card_expired" | null; retryable: boolean;
 };
 export interface SandboxEnrollmentPayments {
   state(paymentIntentId: string): Promise<EnrollmentPayment>;
   start(enrollmentId: string, currency: string, amountCents: number): Promise<EnrollmentPayment & { paymentIntentId: string }>;
+}
+
+export function pendingEnrollmentStatus(payment: EnrollmentPayment): Enrollment["status"] {
+  if (payment.paymentState === "succeeded") return "confirmed";
+  if (payment.paymentState === "failed" && !payment.retryable) return "failed";
+  return payment.paymentState === "canceled" ? "cancelled" : "pending";
 }
 
 type ErrorCode = ConstructorParameters<typeof ApiError>[0];
@@ -251,7 +257,9 @@ export async function dispatch(
   const enrollmentBody = async (row: Enrollment, feeCents: number, currency: string, create = false) => {
     let payment: EnrollmentPayment | { paymentState: "not_required"; paymentAction: null; failureReason: null; retryable: false } =
       { paymentState: "not_required", paymentAction: null, failureReason: null, retryable: false };
-    if (feeCents) {
+    if (feeCents && !create && !paymentIntentId && row.status === "confirmed") {
+      payment = { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false };
+    } else if (feeCents) {
       if (!payments) fail("BOOKING_PROVIDER_UNAVAILABLE");
       try {
         if (create) {
@@ -263,9 +271,7 @@ export async function dispatch(
           payment = await payments.state(paymentIntentId);
         }
       } catch { fail("BOOKING_PROVIDER_UNAVAILABLE"); }
-      const status = row.status !== "pending" ? row.status : payment.paymentState === "succeeded" ? "confirmed"
-        : payment.paymentState === "failed" && !payment.retryable ? "failed"
-          : payment.paymentState === "canceled" ? "cancelled" : row.status;
+      const status = row.status === "pending" ? pendingEnrollmentStatus(payment) : row.status;
       if (status !== row.status) {
         await tx.updateEnrollment(row.id, actor, status);
         row = { ...row, status };

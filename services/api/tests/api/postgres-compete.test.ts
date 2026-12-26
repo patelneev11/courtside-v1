@@ -166,6 +166,11 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0004", () 
       paymentIntentId: `pi_${item.id}` });
     paid.set(`pi_${item.id}`, { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false });
     expect(await request(`${endpoint}/${item.id}`, a, 200)).toMatchObject({ status: "confirmed", paymentState: "succeeded" });
+    await setup.query("UPDATE app.idempotency_keys SET response_body=response_body - 'paymentIntentId' WHERE key=$1", [key]);
+    paid.delete(`pi_${item.id}`);
+    const legacy = { id: item.id, status: "confirmed", paymentState: "succeeded", paymentAction: null, retryable: false };
+    expect(await request(`${endpoint}/${item.id}`, a, 200)).toMatchObject(legacy);
+    expect(await request(endpoint, a, 201, "POST", undefined, key)).toMatchObject(legacy);
   });
 
   it("reads persisted history for only the actor on the app pool without the mutation lock", async () => {
@@ -279,6 +284,25 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0004", () 
     expect(next).toMatchObject({ divisionId: paidDivision, status: "pending" });
     expect(next.id).not.toBe(first.id);
     expect((await setup.query("SELECT status FROM app.enrollments WHERE id=$1", [first.id])).rows).toEqual([{ status: "failed" }]);
+  });
+
+  it("includes a settled paid player in weekly pairings without a status request", async () => {
+    const [a, b] = players;
+    const { rows: [pending] } = await setup.query("SELECT id FROM app.enrollments WHERE division_id=$1 AND player_id=$2 AND status='pending'",
+      [paidDivision, b]);
+    await setup.query("UPDATE app.seasons SET status='active' WHERE league_id=$1 AND status='enrolling'", [paidLeague]);
+    await expect(PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1)).rejects
+      .toMatchObject({ code: "BOOKING_PROVIDER_UNAVAILABLE" });
+    await expect(PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1, {
+      async state() { throw new Error("provider unavailable"); },
+    })).rejects.toMatchObject({ code: "BOOKING_PROVIDER_UNAVAILABLE" });
+    expect(await PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1, sandbox)).toBe(0);
+    paid.set(`pi_${pending.id}`, { paymentState: "succeeded", paymentAction: null, failureReason: null, retryable: false });
+    expect(await PostgresCompeteStore.generateWeeklyPairings(service, paidDivision, 1, sandbox)).toBe(1);
+    const { rows: [pairing] } = await setup.query(
+      "SELECT player_a_id,player_b_id FROM app.weekly_pairings WHERE division_id=$1 AND week_number=1", [paidDivision]);
+    expect([pairing.player_a_id, pairing.player_b_id].sort()).toEqual([a, b].sort());
+    expect((await setup.query("SELECT status FROM app.enrollments WHERE id=$1", [pending.id])).rows).toEqual([{ status: "confirmed" }]);
   });
 
   it("records stable block context across keys and allows confidential reports without opening hidden reads", async () => {

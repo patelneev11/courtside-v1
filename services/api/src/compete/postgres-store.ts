@@ -3,7 +3,7 @@ import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { AccountRecord } from "../db/types.js";
 import { ApiError } from "../schemas/auth.js";
 import {
-  authorizeReplay, dispatch, eligible, type Block, type CompeteTransaction, type Division,
+  authorizeReplay, dispatch, eligible, pendingEnrollmentStatus, type Block, type CompeteTransaction, type Division,
   type Enrollment, type League, type Match, type Player, type Proposal, type RatedMatch, type Run,
   type RatingEntry, type SandboxEnrollmentPayments, type Score, type Standing,
 } from "./domain.js";
@@ -29,19 +29,30 @@ const pilotAlgorithmVersion = "elo-v1";
 export class PostgresCompeteStore implements CompeteStore {
   constructor(private readonly appPool: Pool, private readonly servicePool: Pool, private readonly payments?: SandboxEnrollmentPayments) {}
 
-  static async generateWeeklyPairings(servicePool: Pool, divisionId: string, week: number) {
+  static async generateWeeklyPairings(servicePool: Pool, divisionId: string, week: number, payments?: Pick<SandboxEnrollmentPayments, "state">) {
     if (!Number.isInteger(week) || week < 1 || week > 8) throw new ApiError("VALIDATION_ERROR");
     const client = await servicePool.connect();
     try {
       await client.query("BEGIN");
       await client.query(`SELECT pg_advisory_xact_lock(${mutationLock})`);
-      const { rows: [window] } = await client.query<{ starts: Date; ends: Date }>(`
-        SELECT (s.starts_on+($2::int-1)*7)::timestamp AT TIME ZONE 'UTC' starts,
+      const { rows: [window] } = await client.query<{ starts: Date; ends: Date; leagueId: string }>(`
+        SELECT s.league_id "leagueId", (s.starts_on+($2::int-1)*7)::timestamp AT TIME ZONE 'UTC' starts,
           least(s.ends_on,s.starts_on+$2::int*7)::timestamp AT TIME ZONE 'UTC' ends
         FROM app.divisions d JOIN app.seasons s ON s.id=d.season_id
         WHERE d.id=$1 AND d.format='singles' AND NOT d.is_junior AND s.status='active'
           AND s.starts_on+($2::int-1)*7<s.ends_on`, [divisionId, week]);
       if (!window) throw new ApiError("DIVISION_NOT_FOUND");
+      const { rows: pending } = await client.query<{ id: string; intentId: string }>(`
+        SELECT e.id, r.response_body->>'paymentIntentId' "intentId" FROM app.enrollments e
+        JOIN app.idempotency_keys r ON r.user_id=e.player_id AND r.response_body->'body'->>'id'=e.id::text
+        WHERE e.division_id=$1 AND e.status='pending' AND r.operation=$2
+          AND r.response_body->>'paymentIntentId' IS NOT NULL`, [divisionId, `${namespace}enroll:${window.leagueId}`]);
+      for (const { id, intentId } of pending) {
+        if (!payments) throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE");
+        const payment = await payments.state(intentId).catch(() => { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); });
+        const status = pendingEnrollmentStatus(payment);
+        if (status !== "pending") await client.query("UPDATE app.enrollments SET status=$2 WHERE id=$1 AND status='pending'", [id, status]);
+      }
       const { rows: eligible } = await client.query<{ playerId: string; paired: boolean }>(`
         SELECT e.player_id "playerId", EXISTS (SELECT FROM app.weekly_pairings p WHERE p.division_id=e.division_id
            AND p.week_number=$2 AND e.player_id IN (p.player_a_id,p.player_b_id)) paired

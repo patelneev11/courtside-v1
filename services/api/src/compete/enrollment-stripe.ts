@@ -1,7 +1,10 @@
 import { assertTestModeKey } from "@courtside/integrations";
 import type { EnrollmentPayment, SandboxEnrollmentPayments } from "./domain.js";
 
-type StripeIntent = { id: string; status: string; client_secret?: string | null; livemode: boolean };
+type StripeIntent = {
+  id: string; status: string; client_secret?: string | null; livemode: boolean;
+  last_payment_error?: { code?: string; type?: string } | null;
+};
 
 function paymentState(intent: StripeIntent): EnrollmentPayment {
   const empty = { paymentAction: null, failureReason: null, retryable: false };
@@ -13,7 +16,11 @@ function paymentState(intent: StripeIntent): EnrollmentPayment {
     case "requires_confirmation":
     case "requires_action":
       if (typeof intent.client_secret === "string" && intent.client_secret.startsWith(`${intent.id}_secret_`)) {
-        return { ...empty, paymentState: "requires_action", paymentAction: { clientSecret: intent.client_secret } };
+        const error = intent.status === "requires_payment_method" ? intent.last_payment_error : null;
+        const failureReason = !error ? null : error.code === "expired_card" ? "card_expired"
+          : error.type === "card_error" ? "payment_declined" : "provider_rejected";
+        return { paymentState: "requires_action", paymentAction: { clientSecret: intent.client_secret },
+          failureReason, retryable: failureReason !== null };
       }
   }
   throw new Error("Unexpected Stripe enrollment payment state.");

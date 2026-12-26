@@ -41,7 +41,10 @@ against concurrent blocks and assignments.
 
 Run `node dist/compete/generate-week.js <division-uuid> <week-number>` from
 `services/api` with `SERVICE_DATABASE_URL` to generate weekly matches for an active
-adult singles division. Set the three restricted test login URLs described above and
+adult singles division. When the division has pending Stripe payments, supply the same
+test-mode `STRIPE_SECRET_KEY` used for enrollment. Pairing checks those payments before
+selecting players and aborts if their status cannot be checked.
+Set the three restricted test login URLs described above and
 `TEST_COMPETE_SETUP_DATABASE_URL` to the owner of a disposable database to enable
 competition integration tests.
 

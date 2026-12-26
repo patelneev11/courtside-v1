@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
+import { BackHandler, Platform } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GauntletRun, LeagueEnrollment as Enrollment, SinglesMatch } from "../api/play";
 import { BlockedPlayers } from "../screens/BlockedPlayers";
@@ -9,7 +10,11 @@ import { PlayScreen } from "../screens/PlayScreen";
 import { RatingHistory } from "../screens/RatingHistory";
 import { account, apiError } from "./auth-fixtures";
 
-vi.mock("expo-secure-store", () => ({}));
+vi.mock("react-native", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react-native")>(),
+  findNodeHandle: () => null,
+}));
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 vi.mock("../screens/SandboxPayment", () => ({
   SandboxPayment: ({ onComplete }: { onComplete: () => Promise<void> }) =>
     <button onClick={() => { void onComplete(); }}>Complete sandbox payment</button>,
@@ -73,6 +78,18 @@ it("retries only the failed overview read and keeps matches independently availa
   expect(requested().filter(([path]) => path.startsWith("/matches"))).toHaveLength(1);
 });
 
+it.each(["scheduled", "unscheduled"] as const)("shows a %s fixture before older disputed or unconfirmed scores", async (status) => {
+  routes((path) => path === "/play" ? overview() : page([
+    { ...match, status: "disputed", scheduledStartsAt: time },
+    { ...match, id: "m2", status: "awaiting_confirmation", scheduledStartsAt: time },
+    { ...match, id: "m3", status, scheduledStartsAt: status === "scheduled" ? "2099-01-01T12:00:00Z" : null,
+      playerB: { userId: "p3", displayName: "Upcoming opponent" } },
+  ]));
+  play();
+  expect(await screen.findByRole("button", { name: "View match with Upcoming opponent" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View match with Player two" })).toBeNull();
+});
+
 it.each([true, false])("keeps discovery and league filters without private controls (minor: %s)", async (minor) => {
   routes((path) => path === "/play" ? overview() : path.startsWith("/matches") ? apiError("AGE_INELIGIBLE", 403)
     : path.endsWith("/divisions") ? page([{ id: "d1", name: "First division" }]) : page([league]));
@@ -111,10 +128,41 @@ it("keeps independent competition controls available after a transient match-lis
   expect(screen.queryByText(/Only screened adults/)).toBeNull();
 });
 
+it("pops one league screen per Android hardware Back press", async () => {
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>();
+  const platform = Platform.OS;
+  Platform.OS = "android";
+  const subscription = vi.spyOn(BackHandler, "addEventListener").mockImplementation((_event, listener) => {
+    listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } };
+  });
+  try {
+    routes((path) => path === "/play" ? overview()
+      : path.startsWith("/matches") ? page()
+        : path.endsWith("/divisions") ? page([{ id: "d1", name: "First division" }])
+          : path.endsWith("/standings") ? page() : page([league]));
+    play();
+    await screen.findByText("No matches yet.");
+    press("Leagues");
+    await waitPress(/View league/);
+    await waitPress(/View standings/);
+    for (const heading of ["Division standings", "League details", "Leagues"]) {
+      await screen.findByRole("heading", { name: heading });
+      expect(listeners.size).toBe(1);
+      act(() => { expect([...listeners][0]?.()).toBe(true); });
+    }
+    await screen.findByRole("heading", { name: "Play" });
+    expect(listeners.size).toBe(0);
+  } finally {
+    subscription.mockRestore();
+    Platform.OS = platform;
+  }
+});
+
 it("recovers a paid league entry through the owner GET and never pays again while processing", async () => {
   let reads = 0;
   routes((_path, method) => method === "POST" ? Response.json(enrollment, { status: 201 })
-    : Response.json(++reads === 1 ? { ...enrollment, paymentState: "processing", paymentAction: null }
+    : Response.json(++reads === 1 ? enrollment : reads === 2 ? { ...enrollment, paymentState: "processing", paymentAction: null }
       : { ...enrollment, status: "confirmed", paymentState: "succeeded", paymentAction: null, divisionId: "d1" }));
   const ui = <ThemeProvider mode="light"><LeagueEnrollment token="token" userId={account.id} leagueId="l1"
     divisions={[{ id: "d1", name: "First division" }]} onRestricted={noop} /></ThemeProvider>;
@@ -129,7 +177,24 @@ it("recovers a paid league entry through the owner GET and never pays again whil
   expect(screen.getByText(/Assigned division: First division/)).toBeTruthy();
   expect(requested().map(([path, req]) => [path, req?.method])).toEqual([
     ["/leagues/l1/enrollments", "POST"], ["/leagues/l1/enrollments/e1", "GET"], ["/leagues/l1/enrollments/e1", "GET"],
+    ["/leagues/l1/enrollments/e1", "GET"],
   ]);
+});
+
+it("does not show a stale payment action after replaying a lost join response", async () => {
+  let joins = 0;
+  routes((_path, method) => method === "POST"
+    ? ++joins === 1 ? Promise.reject(new Error("interrupted")) : Response.json(enrollment)
+    : Response.json({ ...enrollment, status: "cancelled", paymentState: "cancelled", paymentAction: null }));
+  render(<ThemeProvider mode="light"><LeagueEnrollment token="token" userId={account.id} leagueId="l1"
+    divisions={[]} onRestricted={noop} /></ThemeProvider>);
+  await waitPress("Join league");
+  await waitPress("Check status");
+  await screen.findByText("League entry canceled.");
+  expect(screen.queryByRole("button", { name: "Complete sandbox payment" })).toBeNull();
+  const [first, second, read] = requested();
+  expect(first?.[1]?.headers).toHaveProperty("Idempotency-Key", (second?.[1]?.headers as Record<string, string>)["Idempotency-Key"]);
+  expect(read?.[0]).toBe("/leagues/l1/enrollments/e1");
 });
 
 it("recovers a lost enrollment response with the same key, then does not retry a full league automatically", async () => {

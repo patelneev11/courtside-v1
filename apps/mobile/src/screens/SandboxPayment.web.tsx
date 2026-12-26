@@ -27,6 +27,10 @@ function StripeForm({ total, onComplete, onInterrupted }: SandboxPaymentProps) {
         redirect: "if_required",
       });
       if (result.error) {
+        if (result.error.type === "validation_error" || (result.error.type === "card_error" && !result.error.payment_intent)) {
+          setError(result.error.message ?? "Check your card details and try again.");
+          return;
+        }
         if (onInterrupted) { await onInterrupted(); return; }
         setError(stripeFailure(result.error.code));
         return;

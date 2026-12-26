@@ -82,7 +82,7 @@ export function LeagueEnrollment({ token, userId, leagueId, divisions, onRestric
     setPhase(mode === "check" ? "checking" : "joining");
     if (mode === "check") setChecking(true);
     try {
-      const replay = mode === "check" && !current.current?.id;
+      const replay = mode !== "new" && !!current.current;
       if (mode === "new" || !current.current) {
         const attempt = { key: bookingKey(), startedAt: Date.now() };
         await saveAttempt(storageKey, attempt);
@@ -100,7 +100,7 @@ export function LeagueEnrollment({ token, userId, leagueId, divisions, onRestric
         const { enrollment: result, enrollmentId } = await joinLeague(token, leagueId, attempt.key);
         current.current = { ...attempt, id: enrollmentId };
         await saveAttempt(storageKey, current.current);
-        setEnrollment(replay ? await getEnrollment(token, leagueId, enrollmentId) : result);
+        setEnrollment(replay || result.status === "pending" ? await getEnrollment(token, leagueId, enrollmentId) : result);
       }
       setChecking(false);
     } catch (cause) {

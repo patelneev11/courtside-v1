@@ -4,6 +4,7 @@ import { Alert, Badge, Button, Card, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import type { Account, SignUpRole } from "../api/auth";
 import { getEntitlements, type Entitlements } from "../api/profiles";
+import type { RatingConfidence } from "../api/ratings";
 import { authErrorMessage } from "./auth-form";
 import { BlockedPlayers } from "./BlockedPlayers";
 import { ProfileForm } from "./ProfileForm";
@@ -29,7 +30,8 @@ function ProfileCard({ account, role, token, initialProfile, onSaved, onHistory 
   account: Account; role: SignUpRole; token: string; initialProfile?: OwnerProfile | null;
   onSaved: (profile: OwnerProfile) => void; onHistory: () => void;
 }) {
-  const [profile, setProfile] = useState(initialProfile);
+  const [localProfile, setLocalProfile] = useState<OwnerProfile | null>();
+  const profile = initialProfile === undefined ? localProfile : initialProfile;
   const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -42,7 +44,7 @@ function ProfileCard({ account, role, token, initialProfile, onSaved, onHistory 
     if (initialProfile !== undefined) return;
     let active = true;
     loadProfile(token, role).then(
-      (result) => { if (active) setProfile(result); },
+      (result) => { if (active) setLocalProfile(result); },
       () => { if (active) setLoadError(true); },
     );
     return () => { active = false; };
@@ -61,7 +63,7 @@ function ProfileCard({ account, role, token, initialProfile, onSaved, onHistory 
         ) : profile === undefined ? <Text>Loading…</Text> : editing ? (
           <ProfileForm account={account} role={role} token={token} profile={profile}
             onCancel={() => setEditing(false)} onSaved={(result) => {
-              setProfile(result); onSaved(result); setEditing(false); setSaved(true);
+              setLocalProfile(result); onSaved(result); setEditing(false); setSaved(true);
             }} />
         ) : (
           <>
@@ -134,10 +136,11 @@ function Membership({ token, coachOnly }: { token: string; coachOnly: boolean })
   );
 }
 
-export function ProfileScreen({ account, role, token, profile, onSaved, onSignedOut, active = true, safetyRevision = 0, onUnblocked = () => undefined }: {
+export function ProfileScreen({ account, role, token, profile, onSaved, onSignedOut, active = true, safetyRevision = 0, onUnblocked = () => undefined, onRatingRead }: {
   account: Account; role?: SignUpRole; token: string; profile?: OwnerProfile | null;
   onSaved: (profile: OwnerProfile) => void; onSignedOut: () => Promise<void>;
   active?: boolean; safetyRevision?: number; onUnblocked?: () => void;
+  onRatingRead?: (rating: { courtsideRating: number; ratingConfidence: RatingConfidence }) => void;
 }) {
   const [history, setHistory] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -156,7 +159,7 @@ export function ProfileScreen({ account, role, token, profile, onSaved, onSigned
   }
 
   return (<>
-    {history && <RatingHistory token={token} active={active} onBack={() => setHistory(false)} />}
+    {history && active && <RatingHistory token={token} active={active} onBack={() => setHistory(false)} onRatingRead={onRatingRead} />}
     <View style={{ gap: spacing.lg, display: history ? "none" : "flex" }}>
       <RouteHeading active={active && !history}>Profile</RouteHeading>
       {role && <ProfileCard account={account} role={role} token={token} initialProfile={profile} onSaved={onSaved} onHistory={() => setHistory(true)} />}

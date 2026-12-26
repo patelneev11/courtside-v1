@@ -457,6 +457,51 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
+  it("updates the mounted player card after a confirmed result and when rating history reads a newer rating", async () => {
+    restoreAccount();
+    let confirmed = false;
+    const time = "2025-01-01T12:00:00Z";
+    const sets = [{ playerAGames: 6, playerBGames: 4 }];
+    const match = { id: "m1", source: "league",
+      playerA: { userId: account.id, displayName: "Court Player" }, playerB: { userId: "p2", displayName: "Opponent" },
+      status: "awaiting_confirmation", scheduledStartsAt: time, scheduledEndsAt: time, scheduleProposal: null,
+      scoreReports: [{ reportedByUserId: "p2", reportedAt: time, sets }], result: null };
+    fetchMock.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/rating-history")) return Response.json({ items: [], nextCursor: null, courtsideRating: 1540, ratingConfidence: "established" });
+      if (path.endsWith("/profiles/player/me")) return Response.json(confirmed
+        ? { ...playerProfile, courtsideRating: 1520, ratingConfidence: "established" } : playerProfile);
+      if (path.endsWith("/me/entitlements")) return Response.json(entitlements);
+      if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
+      if (path.endsWith("/matches")) return Response.json({ items: [match], nextCursor: null });
+      if (path.endsWith("/score-reports")) {
+        confirmed = true;
+        return Response.json({ ...match, status: "confirmed", result: { winnerUserId: account.id, sets, resolution: "dual_confirmation", resolvedAt: time } });
+      }
+      return Response.json(match);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    await screen.findByText("1500");
+    expect(screen.getByText("Provisional until five rated matches")).toBeTruthy();
+    fireEvent.click(tab("Play"));
+    fireEvent.click(await screen.findByRole("button", { name: "View match with Opponent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Match result" }));
+    fireEvent.change(screen.getByLabelText(/Set 1: Court Player/), { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText(/Set 1: Opponent/), { target: { value: "4" } });
+    fireEvent.click(button("Review score"));
+    fireEvent.click(button("Submit score"));
+    await waitFor(() => expect(confirmed).toBe(true));
+    fireEvent.click(tab("Profile"));
+    await screen.findByText("1520");
+    expect(screen.getByText("Established")).toBeTruthy();
+    fireEvent.click(button("View rating history"));
+    await screen.findByText("1540");
+    fireEvent.click(button("Back to Profile"));
+    expect(screen.getByText("1540")).toBeTruthy();
+    expect(screen.getByText("Established")).toBeTruthy();
+  });
+
   it("starts on Book for a completed profile and navigates the shipped tabs", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));

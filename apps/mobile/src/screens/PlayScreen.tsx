@@ -14,6 +14,8 @@ import { RouteHeading } from "./RouteHeading";
 
 type Route = { name: "Play" | "Leagues" | "Matches" | "Gauntlet" | "Leaderboards" } | { name: "Run" | "Match"; id: string };
 
+const isUpcoming = (match: SinglesMatch) => match.status === "scheduled" || match.status === "unscheduled";
+
 function MatchCard({ match, userId, onOpen }: { match: SinglesMatch; userId: string; onOpen: () => void }) {
   const name = opponent(match, userId);
   return <Card><PlayColumn>
@@ -24,8 +26,8 @@ function MatchCard({ match, userId, onOpen }: { match: SinglesMatch; userId: str
   </PlayColumn></Card>;
 }
 
-export function PlayScreen({ token, account, active, safetyRevision, onBlocked }: {
-  token: string; account: Account; active: boolean; safetyRevision: number; onBlocked: () => void;
+export function PlayScreen({ token, account, active, safetyRevision, onBlocked, onRatingChanged }: {
+  token: string; account: Account; active: boolean; safetyRevision: number; onBlocked: () => void; onRatingChanged?: () => void;
 }) {
   const [routes, setRoutes] = useState<Route[]>([{ name: "Play" }]);
   const [leaguesOpened, setLeaguesOpened] = useState(false);
@@ -47,7 +49,10 @@ export function PlayScreen({ token, account, active, safetyRevision, onBlocked }
     if (!denied && !matches.loading) setAuthorized(true);
   }, [denied, matches.loading, serverDenied]);
   const restrict = useCallback(() => setRestricted(true), []);
-  const refreshMatches = () => setMatchRevision((value) => value + 1);
+  const refreshMatches = (match?: SinglesMatch) => {
+    setMatchRevision((value) => value + 1);
+    if (match?.status === "confirmed" && match.result) onRatingChanged?.();
+  };
   const back = useCallback(() => setRoutes((current) => current.length > 1 ? current.slice(0, -1) : current), []);
   const go = (next: Route) => {
     if (next.name === "Leagues") setLeaguesOpened(true);
@@ -55,13 +60,14 @@ export function PlayScreen({ token, account, active, safetyRevision, onBlocked }
   };
 
   useEffect(() => {
-    if (!active || routes.length < 2 || Platform.OS === "web") return;
+    if (!active || routes.length < 2 || route.name === "Leagues" || Platform.OS === "web") return;
     const listener = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
     return () => listener.remove();
-  }, [active, routes.length, back]);
+  }, [active, routes.length, route.name, back]);
 
   const next = matches.data?.items.filter((item) => item.status !== "confirmed" && item.status !== "forfeited")
-    .sort((a, b) => (a.scheduledStartsAt ? Date.parse(a.scheduledStartsAt) : Number.MAX_VALUE) -
+    .sort((a, b) => Number(isUpcoming(b)) - Number(isUpcoming(a)) ||
+      (a.scheduledStartsAt ? Date.parse(a.scheduledStartsAt) : Number.MAX_VALUE) -
       (b.scheduledStartsAt ? Date.parse(b.scheduledStartsAt) : Number.MAX_VALUE))[0];
   const matchesError = matches.error && !denied;
   const openMatch = (id: string) => go({ name: "Match", id });

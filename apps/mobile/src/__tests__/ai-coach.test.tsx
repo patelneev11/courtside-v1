@@ -323,6 +323,7 @@ describe("AI Coach consent and upload", () => {
     await choose();
     click("Upload clip");
     await screen.findByText("Plan required");
+    await act(async () => {});
     click("View current plan");
     expect(onSeePlans).toHaveBeenCalled();
     expect(button("Delete clip")).toBeTruthy();

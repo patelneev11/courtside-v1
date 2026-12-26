@@ -11,12 +11,12 @@ const file = { contentType: 'video/mp4', sizeBytes: 5_000 };
 const measured = { ...file, method: 'PUT', durationMs: 3_000 };
 const ttl = 1_000;
 
-function setup() {
+function setup(admissionTerms = terms({}, { monthlyAnalyses: 1 })) {
   const subject = structuredClone(adult);
   const uploads = new InMemoryClipUploads(ttl);
   const subjects = { subject: () => subject };
   const store = new InMemoryJobStore({ ...subjects, upload: uploads.upload.bind(uploads) });
-  const api = createClipApi({ store, subjects, uploads, termsFor: () => terms({}, { monthlyAnalyses: 1 }) });
+  const api = createClipApi({ store, subjects, uploads, termsFor: () => admissionTerms });
   return { api, uploads, store, subject };
 }
 
@@ -63,9 +63,21 @@ describe('sandbox clip API', () => {
     if (!next.ok) throw new Error(next.code);
     expect(await api.admit(owner, { uploadId: next.value.id }, 'different')).toEqual({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
     expect(uploads.complete(next.value.uploadUrl, measured, NOW)).toBe(true);
-    expect(await api.admit(owner, { uploadId: next.value.id }, 'next-job')).toEqual({ ok: false, code: 'AI_COACH_CAPACITY_UNAVAILABLE' });
+    expect(await api.admit(owner, { uploadId: next.value.id }, 'next-job')).toEqual({ ok: false, code: 'RATE_LIMITED' });
     await store.deleteUserData(owner.userId, NOW);
     expect(await api.poll(owner, jobId)).toEqual({ ok: false, code: 'AI_COACH_JOB_NOT_FOUND' });
+  });
+
+  it.each([
+    [terms({}, { monthlySpendCapMicroUsd: 199 }), 'RATE_LIMITED'],
+    [terms({ globalDailyCapMicroUsd: 199 }), 'AI_COACH_CAPACITY_UNAVAILABLE'],
+    [terms({ globalMonthlyCapMicroUsd: 199 }), 'AI_COACH_CAPACITY_UNAVAILABLE'],
+  ] as const)('maps spend limits for admission to %s / %s', async (admissionTerms, code) => {
+    const { api, uploads } = setup(admissionTerms);
+    const grant = await api.presign(owner, file, 'upload');
+    if (!grant.ok) throw new Error(grant.code);
+    expect(uploads.complete(grant.value.uploadUrl, measured, NOW)).toBe(true);
+    expect(await api.admit(owner, { uploadId: grant.value.id }, 'job')).toEqual({ ok: false, code });
   });
 
   it('reuses an upload grant only for the same account, key, and input before expiry', async () => {

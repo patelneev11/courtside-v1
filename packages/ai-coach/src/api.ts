@@ -40,7 +40,10 @@ function reject(reason: RejectionReason) {
     case 'clip_too_large':
     case 'clip_too_long':
     case 'input_too_long': return fail('CLIP_INVALID');
-    default: return fail('AI_COACH_CAPACITY_UNAVAILABLE');
+    case 'quota_exhausted':
+    case 'user_spend_cap': return fail('RATE_LIMITED');
+    case 'global_daily_cap':
+    case 'global_monthly_cap': return fail('AI_COACH_CAPACITY_UNAVAILABLE');
   }
 }
 

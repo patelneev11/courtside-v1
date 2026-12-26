@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { AccessibilityInfo, findNodeHandle, Platform, Text } from "react-native";
 import { useTheme } from "@courtside/ui/native";
 import { typeScale } from "@courtside/ui/tokens";
@@ -7,14 +7,17 @@ export const RouteFocusContext = createContext(true);
 /** True while the current tab was reached with arrow keys, so focus should stay in the tablist. */
 export const ArrowNavigationContext = createContext({ current: false });
 
-export function RouteHeading({ children }: { children: ReactNode }) {
-  const heading = useRef<Text>(null);
+export function RouteHeading({ children, active = true, focusRef, variant = "display" }: {
+  children: ReactNode; active?: boolean; focusRef?: RefObject<Text | null>; variant?: "display" | "subheading";
+}) {
+  const localRef = useRef<Text>(null);
+  const heading = focusRef ?? localRef;
   const theme = useTheme();
-  const active = useContext(RouteFocusContext);
+  const tabActive = useContext(RouteFocusContext);
   const arrowed = useContext(ArrowNavigationContext);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !tabActive) return;
     if (Platform.OS === "web") {
       if (arrowed.current && document.activeElement?.closest('[role="tablist"]')) return;
       heading.current?.focus();
@@ -22,14 +25,14 @@ export function RouteHeading({ children }: { children: ReactNode }) {
       const handle = findNodeHandle(heading.current);
       if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
     }
-  }, [active, arrowed]);
+  }, [active, tabActive, arrowed, heading]);
 
   return (
     <Text
       ref={heading}
       accessibilityRole="header"
       {...(Platform.OS === "web" ? { tabIndex: -1 } : { accessible: true })}
-      style={{ ...typeScale.display, fontFamily: "Inter", color: theme.text }}
+      style={{ ...typeScale[variant], fontFamily: "Inter", color: theme.text }}
     >
       {children}
     </Text>

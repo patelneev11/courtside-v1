@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
-import { loadStripe } from "@stripe/stripe-js";
+import { loadStripe } from "@stripe/stripe-js/pure";
 import { Alert, Button, Text, useTheme } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import type { SandboxPaymentProps } from "./SandboxPayment";
@@ -10,7 +10,7 @@ import { stripeFailure } from "./stripe-result";
 const key = process.env.EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 const stripePromise = key?.startsWith("pk_test_") ? loadStripe(key) : null;
 
-function StripeForm({ total, onComplete }: SandboxPaymentProps) {
+function StripeForm({ total, onComplete, onInterrupted }: SandboxPaymentProps) {
   const stripe = useStripe();
   const elements = useElements();
   const [busy, setBusy] = useState(false);
@@ -27,12 +27,18 @@ function StripeForm({ total, onComplete }: SandboxPaymentProps) {
         redirect: "if_required",
       });
       if (result.error) {
+        if (result.error.type === "validation_error" || (result.error.type === "card_error" && !result.error.payment_intent)) {
+          setError(result.error.message ?? "Check your card details and try again.");
+          return;
+        }
+        if (onInterrupted) { await onInterrupted(); return; }
         setError(stripeFailure(result.error.code));
         return;
       }
       await onComplete();
     } catch {
-      setError("We couldn't complete your payment. Check your booking status before retrying.");
+      if (onInterrupted) await onInterrupted();
+      else setError("We couldn't complete your payment. Check your booking status before retrying.");
     } finally {
       setBusy(false);
     }

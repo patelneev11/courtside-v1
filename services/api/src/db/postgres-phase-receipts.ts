@@ -1,0 +1,51 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Pool, PoolClient } from "pg";
+import { ApiError } from "../schemas/auth.js";
+import type { PhaseReceipts, Receipt, Reply } from "./activity-store.js";
+import { phaseTransaction } from "./postgres-phase-transaction.js";
+import { serviceTransaction } from "./service-transaction.js";
+
+export class PostgresPhaseReceipts implements PhaseReceipts {
+  private readonly transaction = new AsyncLocalStorage<{ ownerId: string; operation: string; client: PoolClient }>();
+
+  constructor(private readonly servicePool: Pool) {}
+
+  atomic<T>(ownerId: string, operation: string, scope: string, work: () => Promise<T>) {
+    return phaseTransaction(this.servicePool, async (client) => {
+      const { rows: [row] } = await client.query<{ locked: boolean }>(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked", [`phase-receipt:${scope}`],
+      );
+      if (!row.locked) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
+      return this.transaction.run({ ownerId, operation, client },
+        () => serviceTransaction.run({ pool: this.servicePool, client }, work));
+    });
+  }
+
+  async receipt(key: string) {
+    const { client, ownerId, operation } = this.transaction.getStore()!;
+    if (operation !== "phase:PUT:/api/v1/ai-coach/consent") await client.query(
+      `DELETE FROM app.idempotency_keys WHERE user_id = $1 AND operation = $2 AND key = $3
+        AND completed_at <= statement_timestamp() - interval '24 hours'`, [ownerId, operation, key],
+    );
+    const { rows: [row] } = await client.query<{ request_fingerprint: string; response_body: Reply | null }>(
+      `SELECT request_fingerprint, response_body FROM app.idempotency_keys
+        WHERE user_id = $1 AND operation = $2 AND key = $3`, [ownerId, operation, key],
+    );
+    if (row) return { fingerprint: row.request_fingerprint, response: row.response_body ?? undefined, expiresAt: Infinity };
+  }
+
+  async saveReceipt(key: string, receipt: Receipt) {
+    const { client, ownerId, operation } = this.transaction.getStore()!;
+    if (!receipt.response) {
+      await client.query(`INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
+        VALUES ($1, $2, $3, $4)`, [ownerId, operation, key, receipt.fingerprint]);
+    } else {
+      await client.query(`UPDATE app.idempotency_keys
+        SET completed_at = clock_timestamp(), response_status = $4, response_body = $5
+        WHERE user_id = $1 AND operation = $2 AND key = $3`,
+      [ownerId, operation, key, receipt.response.status, JSON.stringify(receipt.response)]);
+    }
+  }
+
+  clearReceipt() {}
+}

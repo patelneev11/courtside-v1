@@ -6,7 +6,7 @@ import { spacing } from "@courtside/ui/tokens";
 import type { SandboxPaymentProps } from "./SandboxPayment";
 import { stripeFailure } from "./stripe-result";
 
-function PaymentSheet({ clientSecret, total, onComplete }: SandboxPaymentProps) {
+function PaymentSheet({ clientSecret, total, onComplete, onInterrupted }: SandboxPaymentProps) {
   const { initPaymentSheet, presentPaymentSheet, handleURLCallback } = useStripe();
   const theme = useTheme();
   const [busy, setBusy] = useState(false);
@@ -40,6 +40,7 @@ function PaymentSheet({ clientSecret, total, onComplete }: SandboxPaymentProps) 
       }
       const result = await presentPaymentSheet();
       if (result.error) {
+        if (onInterrupted) { await onInterrupted(); return; }
         if (result.error.code !== "Canceled") {
           setError(stripeFailure(result.error.stripeErrorCode));
         }
@@ -47,7 +48,8 @@ function PaymentSheet({ clientSecret, total, onComplete }: SandboxPaymentProps) 
       }
       await onComplete();
     } catch {
-      setError("We couldn't complete your payment. Check your booking status before retrying.");
+      if (onInterrupted) await onInterrupted();
+      else setError("We couldn't complete your payment. Check your booking status before retrying.");
     } finally {
       setBusy(false);
     }

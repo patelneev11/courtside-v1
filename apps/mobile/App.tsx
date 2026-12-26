@@ -7,6 +7,7 @@ import { Button, ScreenContainer, Text, ThemeProvider } from "@courtside/ui/nati
 import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
+import { getPlayerProfile, type PlayerProfile } from "./src/api/profiles";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { AiCoachScreen } from "./src/screens/AiCoachScreen";
 import { AppShell } from "./src/screens/AppShell";
@@ -15,6 +16,7 @@ import { ChooseRoleScreen } from "./src/screens/ChooseRoleScreen";
 import { CoachClassesScreen } from "./src/screens/CoachClassesScreen";
 import { EarningsScreen } from "./src/screens/EarningsScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
+import { PlayScreen } from "./src/screens/PlayScreen";
 import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
 import { SignInScreen } from "./src/screens/SignInScreen";
 import { SignupAgeNotice, SignUpScreen } from "./src/screens/SignUpScreen";
@@ -42,6 +44,8 @@ export default function App() {
   const [profileCheck, setProfileCheck] = useState(0);
   const [skippedSetup, setSkippedSetup] = useState(false);
   const [justSetUp, setJustSetUp] = useState(false);
+  const [safetyRevision, setSafetyRevision] = useState(0);
+  const refreshSafety = useCallback(() => setSafetyRevision((revision) => revision + 1), []);
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -55,6 +59,20 @@ export default function App() {
     ? (["coach", "player"] as const).find((role) => session.session.account.roles.includes(role))
     : registration?.role;
   const accessToken = session?.accessToken;
+  const ratingRevision = useRef(0);
+  const syncRating = useCallback(({ courtsideRating, ratingConfidence }: Pick<PlayerProfile, "courtsideRating" | "ratingConfidence">) => {
+    if (!session || currentSession.current !== session) return;
+    ratingRevision.current += 1;
+    setOwnerProfile((profile) => profile && "courtsideRating" in profile && profile.userId === session.session.account.id
+      ? { ...profile, courtsideRating, ratingConfidence } : profile);
+  }, [session]);
+  const refreshRating = useCallback(() => {
+    if (!accessToken || setupRole !== "player") return;
+    const revision = ++ratingRevision.current;
+    getPlayerProfile(accessToken).then((profile) => {
+      if (revision === ratingRevision.current) syncRating(profile);
+    }, () => undefined);
+  }, [accessToken, setupRole, syncRating]);
 
   useEffect(() => {
     let active = true;
@@ -150,8 +168,12 @@ export default function App() {
               ]}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
-              profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
-                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} />}
+              play={session.session.account.roles.includes("player") ? (active) => <PlayScreen token={session.accessToken}
+                account={session.session.account} active={active} safetyRevision={safetyRevision} onBlocked={refreshSafety}
+                onRatingChanged={refreshRating} /> : undefined}
+              profile={(active) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
+                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} active={active}
+                safetyRevision={safetyRevision} onUnblocked={refreshSafety} onRatingRead={syncRating} />}
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>

@@ -1,5 +1,11 @@
 BEGIN;
 
+UPDATE app.users SET age_screened_at = '2024-06-01 00:00+00'
+WHERE age_screened_at IS NULL AND id IN (
+  '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
+  '00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004'
+);
+
 INSERT INTO app.clubs (id, name, external_provider, external_club_id, address, city, state, zip,
   latitude, longitude, timezone, is_public) VALUES
   ('20000000-0000-4000-8000-000000000001', 'Arlington Pilot Tennis', 'pilot', 'arlington',
@@ -82,19 +88,19 @@ INSERT INTO app.coach_lessons (id, coach_id, player_id, club_id, court_id, start
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.coach_classes (id, coach_id, club_id, court_id, title, class_code, starts_at,
-  ends_at, recurrence_rule, max_players, price_cents, status, is_public) VALUES
+  ends_at, recurrence_rule, max_players, age_eligibility, price_cents, status, is_public) VALUES
   ('25000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003',
     '20000000-0000-4000-8000-000000000001', '21000000-0000-4000-8000-000000000001',
     'Saturday Rally Clinic', 'pilot-rally', '2030-06-15 13:00-05', '2030-06-15 14:00-05',
-    'FREQ=WEEKLY;BYDAY=SA', 6, 3000, 'published', true),
+    'FREQ=WEEKLY;BYDAY=SA', 6, 'all_ages', 3000, 'published', true),
   ('25000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000004',
     '20000000-0000-4000-8000-000000000002', '21000000-0000-4000-8000-000000000002',
     'Doubles Clinic Draft', 'pilot-doubles', '2030-06-15 13:00-05', '2030-06-15 14:00-05',
-    NULL, 8, 2800, 'draft', true),
+    NULL, 8, 'adult', 2800, 'draft', true),
   ('25000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000003',
     '20000000-0000-4000-8000-000000000003', '21000000-0000-4000-8000-000000000003',
-    'Invite-only Junior Clinic', 'pilot-invite', '2030-06-15 13:00-05', '2030-06-15 14:00-05',
-    NULL, 6, 2500, 'published', false)
+    'Invite-only Junior Clinic', 'pilot-invite', '2030-06-15 14:00-05', '2030-06-15 15:00-05',
+    NULL, 6, 'all_ages', 2500, 'published', false)
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.class_rosters (id, class_id, player_id, status, enrolled_at) VALUES
@@ -156,6 +162,14 @@ VALUES
   ('28100000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000004',
     '00000000-0000-4000-8000-000000000002', '24000000-0000-4000-8000-000000000002',
     4, 'Good doubles practice.', false)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint) VALUES
+  ('00000000-0000-4000-8000-000000000001', 'booking:create', 'pilot-booking-key', 'pilot-booking-fingerprint')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.payment_events (stripe_event_id, event_type, payment_id) VALUES
+  ('evt_test_taylor', 'payment_intent.succeeded', '27000000-0000-4000-8000-000000000001')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.player_bag_items (id, user_id, item_type, brand, model, string_setup,

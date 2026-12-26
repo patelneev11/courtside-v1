@@ -4,7 +4,8 @@ Migration 0001 creates the `app` schema on PostgreSQL (including local Supabase)
 Migration 0002 adds venues, slot holds and bookings, coaching, verified reviews, payments,
 refunds, memberships and the virtual bag.
 Run these commands from `packages/db` against a disposable sandbox database only.
-The connection applying the migration needs permission to create roles and schema objects;
+The connection applying the migration needs permission to create roles and schema objects
+and to install the trusted `btree_gist` extension if it is absent;
 fixture loading needs a local administrative role that can bypass forced RLS.
 
 ```sh
@@ -70,15 +71,23 @@ participants. Reviews never expose player or lesson/class IDs to the request rol
 precise player home location or card data belongs in these tables. The Auth.js role has no direct
 Phase 2 table access.
 
-The request role can submit pending bookings, lesson requests and public class enrollment
-requests, but cannot confirm a booking or change fees, entitlements, payments or payouts.
-Use `courtside_service` for provider inventory, Stripe updates and refunds, class-code verification,
-invite-only enrollment and review moderation. To create, release or convert a hold, lock the
-availability row, check for any live booking, and update both the slot status and hold in the
-same transaction. On conversion, link the booking to the hold. Expiry workers must release
-expired inventory, and the billing workflow must reconcile the total refunded against the payment.
-The service role can access provider and Stripe IDs, but not the player's virtual bag.
+Only `courtside_service` creates court bookings; pending bookings require an expiry before the
+slot starts. To convert a hold, set it to `converted` and link the new booking to it in the same
+transaction. Reservations serialize across the same court or coach, and replacement writes expire
+stale holds and pending court bookings. Request-role cancellations before a reservation starts
+receive a database timestamp.
 
-Players can submit verified review drafts after completing a lesson or an enrolled public class.
+The service role manages provider and Stripe IDs, invite-code admissions, age eligibility and
+review moderation, but cannot read the player's virtual bag or edit settled amounts. Account
+deletion must anonymize identities referenced by retained financial records rather than deleting
+them. Persist only a sanitized retry outcome in `idempotency_keys`; never include payment-action
+secrets. Scope cancellation keys to the booking and keep completed outcomes for at least 24
+hours. Store only verified Stripe event identifiers/metadata in `payment_events`. Confirmation
+writes enqueue push and email rows separately; workers must deduplicate delivery per row.
+
+Auth.js sets `age_screened_at` and `is_minor` together at signup. A null marker is unscreened;
+never backfill from a default `is_minor = false`. One-on-one lessons and non-draft coaching
+require screened adults. Classes may admit screened adults, screened juniors, or both.
+Players can submit verified review drafts after completing a lesson or attending an enrolled class.
 The service checks attendance for invite-only classes, moderates comments and approves publication;
 players can edit drafts but cannot edit a published review until it is unpublished.

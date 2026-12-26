@@ -23,6 +23,18 @@ EXCEPTION WHEN insufficient_privilege THEN
 END;
 $$;
 
+CREATE FUNCTION pg_temp.expect_error(statement text, expected text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE statement;
+  RAISE EXCEPTION 'Expected SQLSTATE %: %', expected, statement;
+EXCEPTION WHEN OTHERS THEN
+  IF SQLSTATE <> expected THEN
+    RAISE;
+  END IF;
+END;
+$$;
+
 DO $$
 DECLARE
   relation text;
@@ -45,7 +57,7 @@ BEGIN
       OR (relation <> 'player_bag_items' AND NOT (
         has_table_privilege('courtside_service', 'app.' || relation, 'SELECT')
         AND has_table_privilege('courtside_service', 'app.' || relation, 'INSERT')
-        AND has_table_privilege('courtside_service', 'app.' || relation, 'UPDATE')
+        AND has_any_column_privilege('courtside_service', 'app.' || relation, 'UPDATE')
       )) THEN
       RAISE EXCEPTION 'Unexpected service privileges on %', relation;
     END IF;
@@ -67,7 +79,18 @@ BEGIN
   END LOOP;
 END;
 $$;
-\echo 'PASS: all fifteen Phase 2 tables force RLS; pilot fixture counts and sensitive grants'
+
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = ''app'' AND c.relrowsecurity AND c.relforcerowsecurity AND c.relname IN
+    (''reservation_guards'', ''idempotency_keys'', ''payment_events'', ''booking_confirmation_outbox'')', 4);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.idempotency_keys', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.payment_events', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.booking_confirmation_outbox', 4);
+END;
+$$;
+\echo 'PASS: all nineteen Phase 2 tables force RLS; pilot fixture counts and sensitive grants'
 
 UPDATE app.users SET is_minor = true WHERE id = '00000000-0000-4000-8000-000000000002';
 
@@ -96,7 +119,7 @@ BEGIN
      VALUES (%L, %L, now(), now() + interval ''1 hour'')', player, coach));
   PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.class_rosters (player_id, class_id) VALUES (%L, %L)', player, class));
-  PERFORM pg_temp.expect_rows('UPDATE app.court_bookings SET status = ''cancelled'', cancelled_at = now()', 0);
+  PERFORM pg_temp.expect_rows('UPDATE app.court_bookings SET status = ''cancelled''', 0);
   PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET title = ''Anonymous''', 0);
   PERFORM pg_temp.expect_rows('DELETE FROM app.player_bag_items', 0);
 END;
@@ -158,15 +181,11 @@ BEGIN
     'INSERT INTO app.court_bookings (player_id, club_id, court_id, availability_id, starts_at, ends_at)
      VALUES (%L, ''20000000-0000-4000-8000-000000000003'', ''21000000-0000-4000-8000-000000000003'',
        %L, ''2030-06-15 09:00-05'', ''2030-06-15 10:00-05'')', player, private_slot));
-  PERFORM pg_temp.expect_rows(format(book_slot, player, open_slot), 1);
-  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_availability WHERE id = %L', open_slot), 0);
+  PERFORM pg_temp.expect_denied(format(book_slot, player, open_slot));
   PERFORM pg_temp.expect_denied('UPDATE app.court_bookings SET status = ''confirmed''');
-  PERFORM pg_temp.expect_rows(format(
-    'UPDATE app.court_bookings SET status = ''cancelled'', cancelled_at = now(),
-       cancellation_reason = ''Schedule change'' WHERE availability_id = %L', open_slot), 1);
   PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_availability WHERE id = %L', open_slot), 1);
   PERFORM pg_temp.expect_rows(format(
-    'UPDATE app.court_bookings SET status = ''cancelled'', cancelled_at = now() WHERE player_id = %L',
+    'UPDATE app.court_bookings SET status = ''cancelled'' WHERE player_id = %L',
     other_player), 0);
 
   PERFORM pg_temp.expect_rows(format(request_lesson, player, coach), 1);
@@ -247,7 +266,7 @@ BEGIN
   PERFORM pg_temp.expect_denied(format(
     'UPDATE app.class_rosters SET status = ''enrolled'' WHERE class_id = %L', public_class));
   PERFORM pg_temp.expect_rows(format(
-    'UPDATE app.class_rosters SET status = ''cancelled'', cancelled_at = now()
+    'UPDATE app.class_rosters SET status = ''cancelled''
      WHERE class_id = %L AND player_id = %L', public_class, player), 1);
   PERFORM pg_temp.expect_rows(format(
     'INSERT INTO app.class_rosters (class_id, player_id) VALUES (%L, %L)', public_class, player), 1);
@@ -262,6 +281,12 @@ BEGIN
     NULL;
   END;
   PERFORM pg_temp.expect_rows('UPDATE app.class_waitlists SET status = ''offered''', 0);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_lessons SET status = ''cancelled''
+    WHERE player_id = ''00000000-0000-4000-8000-000000000001''', 0);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.coach_lessons (player_id, coach_id, starts_at, ends_at)
+    VALUES (''00000000-0000-4000-8000-000000000002'', ''00000000-0000-4000-8000-000000000003'',
+    now() + interval ''1 day'', now() + interval ''1 day 1 hour'')');
+  PERFORM pg_temp.expect_denied('SELECT age_screened_at FROM app.users');
 END;
 $$;
 \echo 'PASS: a player can re-request enrollment after cancelling, with only one live request'
@@ -300,6 +325,7 @@ BEGIN
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_waitlists', 2);
   PERFORM pg_temp.expect_rows('UPDATE app.class_waitlists SET status = ''offered'', offered_at = now(),
     expires_at = now() + interval ''1 day'' WHERE position = 1', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.class_waitlists SET status = ''promoted'' WHERE position = 1');
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_lessons', 2);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_bookings', 0);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_holds', 0);
@@ -335,7 +361,8 @@ DECLARE
 BEGIN
   FOREACH relation IN ARRAY ARRAY['clubs','courts','court_availability','court_holds','court_bookings',
     'coach_lessons','coach_classes','class_rosters','class_waitlists','subscriptions',
-    'payments','refunds','payouts','coach_reviews','player_bag_items'] LOOP
+    'payments','refunds','payouts','coach_reviews','player_bag_items','reservation_guards',
+    'idempotency_keys','payment_events','booking_confirmation_outbox'] LOOP
     PERFORM pg_temp.expect_denied(format('SELECT 1 FROM app.%I', relation));
     PERFORM pg_temp.expect_denied(format('INSERT INTO app.%I DEFAULT VALUES', relation));
   END LOOP;
@@ -363,7 +390,8 @@ BEGIN
   PERFORM pg_temp.expect_rows('SELECT stripe_payout_id FROM app.payouts', 2);
   PERFORM pg_temp.expect_rows('SELECT player_id FROM app.coach_reviews', 2);
   PERFORM pg_temp.expect_denied('SELECT notes FROM app.player_bag_items');
-  PERFORM pg_temp.expect_denied('SELECT is_minor FROM app.users');
+  PERFORM pg_temp.expect_rows('SELECT is_minor, age_screened_at FROM app.users WHERE age_screened_at IS NOT NULL', 4);
+  PERFORM pg_temp.expect_denied('SELECT password_hash FROM app.users');
   PERFORM pg_temp.expect_denied('DELETE FROM app.payments');
 
   PERFORM pg_temp.expect_rows('UPDATE app.court_holds SET status = ''released'' WHERE status = ''active''', 1);
@@ -378,8 +406,9 @@ BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.court_availability SET status = ''open''
     WHERE id = ''22000000-0000-4000-8000-000000000006''', 1);
   PERFORM pg_temp.expect_rows('INSERT INTO app.court_bookings
-    (availability_id, club_id, court_id, player_id, starts_at, ends_at)
-    SELECT id, club_id, court_id, ''00000000-0000-4000-8000-000000000002'', starts_at, ends_at
+    (availability_id, club_id, court_id, player_id, starts_at, ends_at, expires_at)
+    SELECT id, club_id, court_id, ''00000000-0000-4000-8000-000000000002'', starts_at, ends_at,
+      starts_at - interval ''1 hour''
     FROM app.court_availability WHERE id = ''22000000-0000-4000-8000-000000000002''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.court_bookings SET platform_fee_cents = 200
     WHERE hold_id IS NOT NULL', 1);
@@ -387,6 +416,11 @@ BEGIN
     WHERE status = ''pending''', 1);
   PERFORM pg_temp.expect_rows('INSERT INTO app.refunds (payment_id, payer_id, currency, amount_cents)
     SELECT id, payer_id, currency, 100 FROM app.payments WHERE stripe_payment_intent_id = ''pi_test_taylor''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET max_players = 1 WHERE class_code = ''pilot-rally''', 1);
+  PERFORM pg_temp.expect_error('UPDATE app.class_rosters SET status = ''enrolled'', enrolled_at = now()
+    WHERE class_id = ''25000000-0000-4000-8000-000000000001'' AND status = ''pending''', '23514');
+  PERFORM pg_temp.expect_error('UPDATE app.class_rosters SET status = ''attended''
+    WHERE class_id = ''25000000-0000-4000-8000-000000000001'' AND status = ''enrolled''', '23514');
   PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET starts_at = ''2024-06-15 13:00-05'',
     ends_at = ''2024-06-15 14:00-05'' WHERE class_code = ''pilot-rally''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.coach_lessons SET status = ''completed'',
@@ -419,6 +453,23 @@ BEGIN
     'INSERT INTO app.coach_reviews (player_id, coach_id, lesson_id, rating, comment)
      SELECT %L, coach_id, id, 5, ''Serve review'' FROM app.coach_lessons WHERE notes = ''Serve practice''',
     player), 1);
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.coach_reviews (player_id, coach_id, class_id, rating)
+     VALUES (%L, %L, ''25000000-0000-4000-8000-000000000001'', 4)', player, coach));
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_reviews SET rating = 4 WHERE comment = ''Serve review''', 1);
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.class_rosters SET status = 'attended'
+WHERE class_id = '25000000-0000-4000-8000-000000000001' AND status = 'enrolled';
+
+SET LOCAL ROLE courtside_app;
+DO $$
+DECLARE
+  player constant uuid := '00000000-0000-4000-8000-000000000001';
+  coach constant uuid := '00000000-0000-4000-8000-000000000003';
+BEGIN
   PERFORM pg_temp.expect_rows(format(
     'INSERT INTO app.coach_reviews (player_id, coach_id, class_id, rating)
      VALUES (%L, %L, ''25000000-0000-4000-8000-000000000001'', 4)', player, coach), 1);
@@ -465,20 +516,252 @@ INSERT INTO app.payments (id, payer_id, class_id, amount_cents, status) VALUES
 INSERT INTO app.refunds (payment_id, payer_id, amount_cents, status)
   SELECT id, payer_id, 100, 'succeeded' FROM app.payments WHERE lesson_id IS NOT NULL OR class_id IS NOT NULL;
 
-DELETE FROM app.users WHERE id = '00000000-0000-4000-8000-000000000003';
-DELETE FROM app.court_bookings WHERE id = '23000000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_auth;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_error('DELETE FROM app.users WHERE id = ''00000000-0000-4000-8000-000000000003''', '23503');
+  PERFORM pg_temp.expect_error('DELETE FROM app.users WHERE id = ''00000000-0000-4000-8000-000000000001''', '23503');
+END;
+$$;
+
+RESET ROLE;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_error('DELETE FROM app.court_bookings WHERE id = ''23000000-0000-4000-8000-000000000001''', '23503');
+  PERFORM pg_temp.expect_error('DELETE FROM app.coach_lessons WHERE id = ''24000000-0000-4000-8000-000000000001''', '23503');
+  PERFORM pg_temp.expect_error('DELETE FROM app.coach_classes WHERE id = ''25000000-0000-4000-8000-000000000001''', '23503');
+  PERFORM pg_temp.expect_error('DELETE FROM app.payments WHERE id = ''27000000-0000-4000-8000-000000000001''', '23503');
+END;
+$$;
 
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
 
 DO $$
 BEGIN
-  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.payments
-    WHERE booking_id IS NULL AND lesson_id IS NULL AND class_id IS NULL AND amount_cents IN (2592, 9180, 3000)', 3);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.payments WHERE amount_cents IN (2592, 9180, 3000)', 3);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.refunds r JOIN app.payments p ON p.id = r.payment_id
     WHERE p.amount_cents IN (2592, 9180, 3000)', 4);
 END;
 $$;
-\echo 'PASS: student payment and refund history survives coach and booking deletion'
+\echo 'PASS: deleting participants or paid reservations cannot remove or detach financial records'
+
+DO $$
+DECLARE
+  relation text;
+  write_column text;
+BEGIN
+  FOR relation, write_column IN
+    SELECT * FROM (VALUES ('subscriptions','status'), ('payments','status'), ('refunds','status'),
+      ('payouts','status'), ('payment_events','event_type'), ('idempotency_keys','operation'),
+      ('booking_confirmation_outbox','status')) AS tables(name, col)
+  LOOP
+    PERFORM pg_temp.expect_denied(format('INSERT INTO app.%I DEFAULT VALUES', relation));
+    PERFORM pg_temp.expect_denied(format('UPDATE app.%I SET %I = DEFAULT', relation, write_column));
+    PERFORM pg_temp.expect_denied(format('DELETE FROM app.%I', relation));
+  END LOOP;
+  PERFORM pg_temp.expect_denied('SELECT * FROM app.payment_events');
+  PERFORM pg_temp.expect_denied('SELECT * FROM app.idempotency_keys');
+  PERFORM pg_temp.expect_denied('SELECT * FROM app.booking_confirmation_outbox');
+  PERFORM pg_temp.expect_denied('UPDATE app.users SET age_screened_at = now()');
+  PERFORM pg_temp.expect_denied('UPDATE app.court_bookings SET cancelled_at = ''2000-01-01''');
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_lessons SET cancelled_at = ''2000-01-01''');
+  PERFORM pg_temp.expect_denied('UPDATE app.class_rosters SET cancelled_at = ''2000-01-01''');
+END;
+$$;
+\echo 'PASS: clients cannot write financial or outbox rows, backdate cancellations, or set age screening'
+
+SET LOCAL ROLE courtside_service;
+DO $$
+DECLARE
+  player constant uuid := '00000000-0000-4000-8000-000000000001';
+  other_player constant uuid := '00000000-0000-4000-8000-000000000002';
+  coach constant uuid := '00000000-0000-4000-8000-000000000003';
+  payment constant uuid := '27000000-0000-4000-8000-000000000001';
+  booking constant uuid := '23000000-0000-4000-8000-000000000001';
+  insert_refund constant text :=
+    'INSERT INTO app.refunds (payment_id, payer_id, amount_cents) VALUES (%L, %L, %s)';
+  insert_payment constant text :=
+    'INSERT INTO app.payments (booking_id, payer_id, amount_cents, status) VALUES (%L, %L, 100, %L)';
+BEGIN
+  PERFORM pg_temp.expect_error(format(insert_refund, payment, player, 2600), '23514');
+  PERFORM pg_temp.expect_error(format(insert_refund, payment, player, 2300), '23514');
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.refunds (payment_id, payer_id, amount_cents, status)
+    VALUES (%L, %L, 2600, ''failed'')', payment, player), 1);
+  PERFORM pg_temp.expect_error(format('UPDATE app.refunds SET status = ''pending''
+    WHERE payment_id = %L AND status = ''failed''', payment), '23514');
+  PERFORM pg_temp.expect_error(format(insert_payment, booking, player, 'succeeded'), '23505');
+  PERFORM pg_temp.expect_error(format(insert_payment, booking, other_player, 'processing'), '23503');
+  PERFORM pg_temp.expect_rows(format(insert_payment, booking, player, 'requires_action'), 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.payments SET status = ''processing'' WHERE status = ''requires_action''', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.payments SET amount_cents = 1, payer_id = gen_random_uuid()');
+  PERFORM pg_temp.expect_denied('UPDATE app.refunds SET amount_cents = 1');
+  PERFORM pg_temp.expect_denied('UPDATE app.payouts SET amount_cents = 1');
+  PERFORM pg_temp.expect_error('UPDATE app.payments SET stripe_payment_intent_id = ''pi_changed''
+    WHERE stripe_payment_intent_id = ''pi_test_taylor''', '23514');
+
+  PERFORM pg_temp.expect_error(format('INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
+    VALUES (%L, ''booking:create'', ''pilot-booking-key'', ''different-request'')', player), '23505');
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
+    VALUES (%L, ''booking:cancel:fixture'', ''pilot-booking-key'', ''cancel-fingerprint'')', player), 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.idempotency_keys
+    SET completed_at = now(), response_status = 200, response_body = ''{}''
+    WHERE operation = ''booking:create''', 1);
+  PERFORM pg_temp.expect_rows('DELETE FROM app.idempotency_keys', 0);
+  PERFORM pg_temp.expect_error('INSERT INTO app.payment_events (stripe_event_id, event_type)
+    VALUES (''evt_test_taylor'', ''payment_intent.succeeded'')', '23505');
+  PERFORM pg_temp.expect_rows(format('UPDATE app.court_bookings SET status = ''cancellation_pending'' WHERE id = %L', booking), 1);
+  PERFORM pg_temp.expect_rows(format('UPDATE app.court_bookings SET status = ''confirmed'' WHERE id = %L', booking), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.booking_confirmation_outbox WHERE booking_id = %L', booking), 2);
+  PERFORM pg_temp.expect_rows(format('UPDATE app.booking_confirmation_outbox SET status = ''skipped''
+    WHERE booking_id = %L AND channel = ''push''', booking), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.booking_confirmation_outbox
+    WHERE booking_id = %L AND channel = ''email'' AND status = ''pending''', booking), 1);
+END;
+$$;
+\echo 'PASS: refund caps, payment ownership and uniqueness, event deduplication and confirmation replay'
+
+DO $$
+DECLARE
+  player constant uuid := '00000000-0000-4000-8000-000000000001';
+  coach constant uuid := '00000000-0000-4000-8000-000000000003';
+  court constant uuid := '21000000-0000-4000-8000-000000000002';
+  club constant uuid := '20000000-0000-4000-8000-000000000002';
+  held_slot constant uuid := '22000000-0000-4000-8000-000000000006';
+  booked_slot constant uuid := '22000000-0000-4000-8000-000000000003';
+  hold_slot constant text := 'INSERT INTO app.court_holds
+    (availability_id, club_id, court_id, player_id, starts_at, ends_at, expires_at)
+    SELECT id, club_id, court_id, %L, starts_at, ends_at, %s FROM app.court_availability WHERE id = %L';
+  book_slot constant text := 'INSERT INTO app.court_bookings
+    (availability_id, club_id, court_id, player_id, starts_at, ends_at, status)
+    SELECT id, club_id, court_id, %L, starts_at, ends_at, ''confirmed''
+    FROM app.court_availability WHERE id = %L';
+BEGIN
+  PERFORM pg_temp.expect_error(format('INSERT INTO app.court_availability
+    (club_id, court_id, starts_at, ends_at, price_cents)
+    VALUES (%L, %L, ''2030-06-15 09:30-05'', ''2030-06-15 10:30-05'', 100)', club, court), '23P01');
+  PERFORM pg_temp.expect_error(format(hold_slot, player, 'clock_timestamp() - interval ''1 minute''', held_slot), '23514');
+  PERFORM pg_temp.expect_error(format(hold_slot, player, 'starts_at - interval ''1 hour''', held_slot), '23P01');
+  PERFORM pg_temp.expect_error(format(hold_slot, player, 'starts_at - interval ''1 hour''', booked_slot), '23P01');
+  PERFORM pg_temp.expect_error(format(book_slot, player, held_slot), '23P01');
+  PERFORM pg_temp.expect_error(format(book_slot, player, booked_slot), '23P01');
+  PERFORM pg_temp.expect_error(format('INSERT INTO app.coach_classes
+    (coach_id, club_id, court_id, title, starts_at, ends_at, max_players, status)
+    VALUES (%L, %L, %L, ''Overlapping class'', ''2030-06-15 09:15-05'', ''2030-06-15 09:45-05'', 6, ''published'')',
+    coach, club, court), '23P01');
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.coach_lessons (coach_id, player_id, starts_at, ends_at, status)
+    VALUES (%L, %L, ''2030-06-16 09:00-05'', ''2030-06-16 10:00-05'', ''confirmed'')', coach, player), 1);
+  PERFORM pg_temp.expect_error(format('INSERT INTO app.coach_lessons (coach_id, player_id, starts_at, ends_at, status)
+    VALUES (%L, %L, ''2030-06-16 09:30-05'', ''2030-06-16 10:30-05'', ''confirmed'')', coach, player), '23P01');
+  PERFORM pg_temp.expect_error(format('INSERT INTO app.coach_lessons
+    (coach_id, player_id, club_id, court_id, starts_at, ends_at, status)
+    VALUES (%L, %L, %L, %L, ''2030-06-15 09:15-05'', ''2030-06-15 09:45-05'', ''confirmed'')',
+    coach, player, club, court), '23P01');
+
+  PERFORM pg_temp.expect_rows(format('UPDATE app.court_holds SET expires_at = clock_timestamp() + interval ''1 second''
+    WHERE availability_id = %L AND status = ''active''', held_slot), 1);
+  PERFORM pg_sleep(1.05);
+  PERFORM pg_temp.expect_rows(format(hold_slot, player, 'starts_at - interval ''1 hour''', held_slot), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_holds WHERE availability_id = %L AND status = ''expired''',
+    held_slot), 1);
+  PERFORM pg_temp.expect_rows(format('UPDATE app.court_holds SET status = ''released''
+    WHERE availability_id = %L AND status = ''active''', held_slot), 1);
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.court_bookings
+    (availability_id, club_id, court_id, player_id, starts_at, ends_at, expires_at)
+    SELECT id, club_id, court_id, %L, starts_at, ends_at, clock_timestamp() + interval ''1 second''
+    FROM app.court_availability WHERE id = %L', player, held_slot), 1);
+  PERFORM pg_sleep(1.05);
+  PERFORM pg_temp.expect_error(format('UPDATE app.court_bookings SET status = ''confirmed''
+    WHERE availability_id = %L AND status = ''pending''', held_slot), '23514');
+  PERFORM pg_temp.expect_rows(format(hold_slot, player, 'starts_at - interval ''1 hour''', held_slot), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_bookings
+    WHERE availability_id = %L AND status = ''failed''', held_slot), 1);
+END;
+$$;
+\echo 'PASS: overlapping reservations are rejected; expired holds and pending bookings can be replaced'
+
+INSERT INTO app.coach_lessons (player_id, coach_id, starts_at, ends_at, notes)
+VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003',
+  '2024-06-17 09:00-05', '2024-06-17 10:00-05', 'Started lesson');
+INSERT INTO app.coach_classes (id, coach_id, title, starts_at, ends_at, max_players, status, age_eligibility)
+VALUES ('25000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000003',
+  'Invite-only adults', '2030-06-20 13:00-05', '2030-06-20 14:00-05', 5, 'published', 'adult');
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_denied('INSERT INTO app.class_rosters (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000004'', ''00000000-0000-4000-8000-000000000002'')');
+  PERFORM pg_temp.expect_denied('INSERT INTO app.class_waitlists (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000004'', ''00000000-0000-4000-8000-000000000002'')');
+END;
+$$;
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_error('UPDATE app.coach_lessons SET status = ''cancelled''
+    WHERE notes = ''Started lesson''', '23514');
+END;
+$$;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000002';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('UPDATE app.court_bookings SET status = ''cancelled''
+    WHERE status = ''pending'' AND availability_id = ''22000000-0000-4000-8000-000000000002''', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_bookings WHERE status = ''cancelled''
+    AND cancelled_at >= transaction_timestamp()', 1);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.class_rosters (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000002'')');
+  PERFORM pg_temp.expect_denied('INSERT INTO app.class_waitlists (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000002'')');
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.class_rosters SET status = 'cancelled'
+WHERE class_id = '25000000-0000-4000-8000-000000000003' AND status = 'enrolled';
+UPDATE app.class_waitlists SET status = 'expired'
+WHERE class_id = '25000000-0000-4000-8000-000000000003';
+UPDATE app.users SET is_minor = true WHERE id = '00000000-0000-4000-8000-000000000004';
+UPDATE app.users SET age_screened_at = NULL WHERE id = '00000000-0000-4000-8000-000000000001';
+
+SET LOCAL ROLE courtside_app;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000003''', 0);
+END;
+$$;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000003''', 0);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.coach_lessons (player_id, coach_id, starts_at, ends_at)
+    VALUES (''00000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000003'',
+      now() + interval ''1 day'', now() + interval ''1 day 1 hour'')');
+END;
+$$;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000004';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET status = ''published'', is_public = false
+    WHERE id = ''25000000-0000-4000-8000-000000000002''');
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+DELETE FROM app.user_roles WHERE role = 'coach' AND user_id = '00000000-0000-4000-8000-000000000003';
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000003';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT notes FROM app.coach_lessons', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_rosters', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.class_waitlists', 0);
+  PERFORM pg_temp.expect_rows('UPDATE app.class_waitlists SET status = ''offered''', 0);
+END;
+$$;
+\echo 'PASS: age gates, inactive venues, ended memberships and revoked coach access'
 
 ROLLBACK;

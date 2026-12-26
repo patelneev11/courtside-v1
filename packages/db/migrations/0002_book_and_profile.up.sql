@@ -387,14 +387,40 @@ GRANT SELECT (id, user_id, item_type, brand, model, string_setup, string_tension
   UPDATE (item_type, brand, model, string_setup, string_tension_lbs,
     is_primary, notes), DELETE ON app.player_bag_items TO courtside_app;
 
-CREATE POLICY clubs_read_public ON app.clubs FOR SELECT TO courtside_app
+CREATE POLICY clubs_read_public ON app.clubs FOR SELECT TO courtside_app, CURRENT_USER
   USING (is_active AND is_public AND app.current_user_id() IS NOT NULL);
-CREATE POLICY courts_read_public ON app.courts FOR SELECT TO courtside_app
+CREATE POLICY courts_read_public ON app.courts FOR SELECT TO courtside_app, CURRENT_USER
   USING (is_active AND EXISTS (SELECT FROM app.clubs WHERE id = courts.club_id));
+CREATE POLICY court_availability_read_for_slot_check ON app.court_availability FOR SELECT TO CURRENT_USER
+  USING (status = 'open');
+CREATE POLICY court_holds_read_for_slot_check ON app.court_holds FOR SELECT TO CURRENT_USER
+  USING (status = 'active');
+CREATE POLICY court_bookings_read_for_slot_check ON app.court_bookings FOR SELECT TO CURRENT_USER
+  USING (status IN ('pending', 'confirmed'));
+
+CREATE FUNCTION app.is_public_slot_open(slot_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+  SELECT app.current_user_id() IS NOT NULL AND EXISTS (
+    SELECT FROM app.court_availability a
+    JOIN app.courts c ON c.id = a.court_id
+    JOIN app.clubs v ON v.id = a.club_id
+    WHERE a.id = slot_id AND a.status = 'open' AND c.is_active AND v.is_active AND v.is_public
+      AND NOT EXISTS (
+        SELECT FROM app.court_holds h WHERE h.availability_id = a.id AND h.status = 'active'
+      )
+      AND NOT EXISTS (
+        SELECT FROM app.court_bookings b WHERE b.availability_id = a.id AND b.status IN ('pending', 'confirmed')
+      )
+  );
+$$;
+
+REVOKE ALL ON FUNCTION app.is_public_slot_open(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.is_public_slot_open(uuid) TO courtside_app;
+
 CREATE POLICY court_availability_read_open ON app.court_availability FOR SELECT TO courtside_app
-  USING (status = 'open' AND EXISTS (
-    SELECT FROM app.courts WHERE id = court_availability.court_id
-  ));
+  USING (status = 'open' AND app.is_public_slot_open(id));
 
 CREATE POLICY court_holds_read_own ON app.court_holds FOR SELECT TO courtside_app
   USING (player_id = app.current_user_id());

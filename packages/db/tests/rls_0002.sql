@@ -159,10 +159,12 @@ BEGIN
      VALUES (%L, ''20000000-0000-4000-8000-000000000003'', ''21000000-0000-4000-8000-000000000003'',
        %L, ''2030-06-15 09:00-05'', ''2030-06-15 10:00-05'')', player, private_slot));
   PERFORM pg_temp.expect_rows(format(book_slot, player, open_slot), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_availability WHERE id = %L', open_slot), 0);
   PERFORM pg_temp.expect_denied('UPDATE app.court_bookings SET status = ''confirmed''');
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.court_bookings SET status = ''cancelled'', cancelled_at = now(),
        cancellation_reason = ''Schedule change'' WHERE availability_id = %L', open_slot), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_availability WHERE id = %L', open_slot), 1);
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.court_bookings SET status = ''cancelled'', cancelled_at = now() WHERE player_id = %L',
     other_player), 0);
@@ -360,6 +362,12 @@ BEGIN
     WHERE id = ''22000000-0000-4000-8000-000000000006''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.court_availability SET status = ''held''
     WHERE id = ''22000000-0000-4000-8000-000000000006''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.court_availability SET status = ''open''
+    WHERE id = ''22000000-0000-4000-8000-000000000006''', 1);
+  PERFORM pg_temp.expect_rows('INSERT INTO app.court_bookings
+    (availability_id, club_id, court_id, player_id, starts_at, ends_at)
+    SELECT id, club_id, court_id, ''00000000-0000-4000-8000-000000000002'', starts_at, ends_at
+    FROM app.court_availability WHERE id = ''22000000-0000-4000-8000-000000000002''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.court_bookings SET platform_fee_cents = 200
     WHERE hold_id IS NOT NULL', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.refunds SET stripe_refund_id = ''re_test_morgan'', status = ''succeeded''
@@ -391,6 +399,7 @@ DECLARE
   player constant uuid := '00000000-0000-4000-8000-000000000001';
   coach constant uuid := '00000000-0000-4000-8000-000000000003';
 BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.court_availability', 0);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
     WHERE id = ''25000000-0000-4000-8000-000000000003'' AND NOT is_public', 1);
   PERFORM pg_temp.expect_rows(format(
@@ -413,6 +422,7 @@ END;
 $$;
 \echo 'PASS: verified reviews require a completed lesson or attended class and hide authorship'
 \echo 'PASS: roster and waitlist members can see their invite-only classes'
+\echo 'PASS: pending bookings and active holds hide otherwise open slots from other players'
 
 RESET ROLE;
 

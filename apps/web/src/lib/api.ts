@@ -69,9 +69,12 @@ async function get<T>(path: string, query?: Record<string, string | number | und
   return (await request(params.size ? `${path}?${params}` : path, { cache: "no-store" })).json();
 }
 
-async function write(path: string, method: "POST" | "PATCH" | "PUT", body?: object, idempotencyKey?: string) {
+type WriteKey = string | (() => string);
+
+async function write(path: string, method: "POST" | "PATCH" | "PUT", body?: object, writeKey?: WriteKey) {
   const { csrfToken } = await get<{ csrfToken: string | null }>("/auth/session");
   if (typeof csrfToken !== "string" || !csrfToken) throw new AuthError("CSRF_INVALID", 403);
+  const idempotencyKey = typeof writeKey === "function" ? writeKey() : writeKey;
   return request(path, {
     method,
     headers: {
@@ -105,9 +108,9 @@ export const api = {
   clubAvailability: (id: string, query: Window & Pagination) =>
     get<Page<CourtSlot>>(`${byId("/clubs", id)}/availability`, query),
   classes: (query?: Pagination) => get<Page<ClassSession>>("/classes", query),
-  joinClassByCode: (code: string, key: string) => writeJson<Booking>("/classes/join-by-code", "POST", { code }, key),
+  joinClassByCode: (code: string, key: WriteKey) => writeJson<Booking>("/classes/join-by-code", "POST", { code }, key),
   bookings: (query?: Pagination) => get<Page<Booking>>("/bookings", query),
-  createBooking: (input: BookingInput, key: string) => writeJson<Booking>("/bookings", "POST", input, key),
+  createBooking: (input: BookingInput, key: WriteKey) => writeJson<Booking>("/bookings", "POST", input, key),
   booking: (id: string) => get<Booking>(byId("/bookings", id)),
   cancelBooking: (id: string, key: string) => writeJson<Booking>(`${byId("/bookings", id)}/cancel`, "POST", undefined, key),
   logout: async () => { await write("/auth/logout", "POST"); },

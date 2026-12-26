@@ -36,7 +36,9 @@ export function useAttempts(accountId: string) {
 export function startAttempt(accountId: string, target: string) {
   const key = storageKey(accountId);
   const current = attempts(key);
-  if (current.some((item) => !item.bookingId || item.target === target)) return null;
+  const existing = current.find((item) => item.target === target);
+  if (existing?.bookingId) throw new Error("This booking is already in progress");
+  if (existing) return existing.key;
   const attempt = { target, key: crypto.randomUUID(), startedAt: Date.now() };
   save(key, [...current, attempt]);
   return attempt.key;
@@ -103,6 +105,41 @@ export function isAmbiguous(error: unknown) {
     error.code === "UNKNOWN" || error.code === "IDEMPOTENCY_IN_PROGRESS" || error.code === "IDEMPOTENCY_CONFLICT";
 }
 
+function retryAfterDeadline(error: AuthError) {
+  const value = error.retryAfter;
+  if (!value) return 0;
+  return /^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value);
+}
+
+function subscribeCooldown(listener: () => void) {
+  const unsubscribe = subscribe(listener);
+  const timer = window.setInterval(listener, 250);
+  return () => { unsubscribe(); window.clearInterval(timer); };
+}
+
+export function useBookingCooldown(accountId: string) {
+  const key = `courtside:booking-cooldown:${accountId}`;
+  const remaining = useSyncExternalStore(subscribeCooldown,
+    () => Math.max(0, Math.ceil(((Number(snapshot(key)) || 0) - Date.now()) / 1000)), () => 0);
+  return {
+    remaining,
+    active: () => Number(snapshot(key)) > Date.now(),
+    record: (error: unknown) => {
+      if (!(error instanceof AuthError) || error.code !== "RATE_LIMITED") return;
+      const until = retryAfterDeadline(error);
+      if (Number.isFinite(until) && until > Date.now()) {
+        try { sessionStorage.setItem(key, String(Math.max(until, Number(snapshot(key)) || 0))); }
+        catch { return; }
+        window.dispatchEvent(new Event(eventName));
+      }
+    },
+  };
+}
+
+export function slotLost(code: string) {
+  return code === "BOOKING_UNAVAILABLE" || code === "BOOKING_CONFLICT" || code === "CLASS_FULL";
+}
+
 export function bookingRefusal(error: unknown, isClass = false) {
   if (!(error instanceof AuthError)) return undefined;
   switch (error.code) {
@@ -114,8 +151,8 @@ export function bookingRefusal(error: unknown, isClass = false) {
       return Number.isNaN(date.getTime()) ? "Too many attempts. Try again later." :
         `Too many attempts. Try again after ${date.toLocaleString()}.`;
     }
-    case "AGE_INELIGIBLE":
-    case "MINOR_BOOKING_RESTRICTED": return "This account doesn’t meet the age requirements for this booking.";
+    case "AGE_INELIGIBLE": return "We couldn’t verify your age for this booking. Contact support to check your account.";
+    case "MINOR_BOOKING_RESTRICTED": return "This booking isn’t available to minors. Choose an activity that accepts your age group.";
     case "ROLE_INELIGIBLE":
     case "FORBIDDEN": return "This account’s role can’t make this booking.";
     case "CLASS_FULL": return "This class is full.";

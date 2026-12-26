@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { api, type Booking, type ClassSession } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { bookingRefusal, classTarget, finishAttempt, isAmbiguous, startAttempt, useAttempts } from "@/lib/bookingAttempts";
+import { bookingRefusal, classTarget, finishAttempt, isAmbiguous, slotLost, startAttempt, useAttempts, useBookingCooldown } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
 import { BookingJourney, BookingStatus, Recovery } from "./BookingJourney";
 import { collect, day, Feedback, Locked, money, Panel, ResourceNotice, time, useResource } from "./Phase2";
@@ -14,7 +14,8 @@ export function Classes() {
   const accountId = useAccount()?.id ?? "";
   const attempts = useAttempts(accountId);
   const [existingId, setExistingId] = useState<string>();
-  const ambiguous = attempts?.some((attempt) => !attempt.bookingId);
+  const ambiguous = attempts?.some((attempt) => !attempt.bookingId && attempt.target.startsWith("invitation:"));
+  const cooldown = useBookingCooldown(accountId);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,7 +30,7 @@ export function Classes() {
   async function findClass(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const normalized = code.trim();
-    if (!normalized || busy || ambiguous || existingId) return;
+    if (!normalized || busy || existingId || cooldown.active()) return;
     setBusy(true);
     setError("");
     setLocked(false);
@@ -37,21 +38,22 @@ export function Classes() {
       const target = await classTarget(normalized);
       const existing = attempts?.find((item) => item.target === target);
       if (existing?.bookingId) { setExistingId(existing.bookingId); return; }
-      const key = startAttempt(accountId, target);
-      if (!key) return;
+      let key: string | undefined;
       let result: Booking;
       try {
-        result = await api.joinClassByCode(normalized, key);
+        result = await api.joinClassByCode(normalized, () => key = startAttempt(accountId, target));
       } catch (failure) {
-        if (isAmbiguous(failure)) return;
-        finishAttempt(accountId, key);
         const reason = failure instanceof AuthError ? failure.code : "";
+        cooldown.record(failure);
+        if (key && isAmbiguous(failure)) return;
+        if (key && !(existing && reason === "RATE_LIMITED")) finishAttempt(accountId, key);
+        if (key && slotLost(reason)) discover.retry();
         if (reason === "CLASS_CODE_NOT_FOUND") setError("That code didn’t match a class. Check it and try again.");
         else if (reason === "ENTITLEMENT_REQUIRED") setLocked(true);
         else setError(bookingRefusal(failure, true) ?? "We couldn’t find a class right now. Try again.");
         return;
       }
-      finishAttempt(accountId, key, result);
+      if (key) finishAttempt(accountId, key, result);
       setBooking(result);
       own.retry();
     } catch {
@@ -67,7 +69,7 @@ export function Classes() {
   </>;
   if (selected) return <>
     <div><Link className="cs-link" href={`/coaches/${selected.coachUserId}`}>{coach.data?.displayName || "View coach profile"}</Link></div>
-    <BookingJourney selection={{ ...selected, label: selected.name, input: { kind: "class", classId: selected.id } }} onBack={() => setSelected(undefined)} />
+    <BookingJourney selection={{ ...selected, label: selected.name, input: { kind: "class", classId: selected.id } }} onBack={() => setSelected(undefined)} onSlotLost={discover.retry} />
   </>;
 
   return <>
@@ -79,11 +81,14 @@ export function Classes() {
             onChange={(event) => { setCode(event.target.value); setLocked(false); setExistingId(undefined); }} />
         </label>
         <Text>Finding a class by code starts a booking. If payment is needed, you’ll review the total before paying.</Text>
-        <div className="cs-cta"><Button type="submit" loading={busy} disabled={!code.trim() || locked || !!ambiguous || !!existingId}>{busy ? "Finding class" : "Find class"}</Button></div>
+        <div className="cs-cta"><Button type="submit" loading={busy} disabled={!code.trim() || locked || !!existingId || cooldown.remaining > 0}>
+          {busy ? "Finding class" : cooldown.remaining ? `Try again in ${cooldown.remaining}s` : "Find class"}
+        </Button></div>
       </form>
       <Feedback loading={busy ? "Finding class…" : undefined} error={error} />
       {locked && <Locked name="Class" />}
-      {!busy && (ambiguous || existingId) && <Recovery bookingId={ambiguous ? undefined : existingId} />}
+      {!busy && existingId && <Recovery bookingId={existingId} />}
+      {!busy && !existingId && ambiguous && <Recovery />}
     </Panel>
     <Text variant="heading">Your classes</Text>
     <ResourceNotice resource={own} loading="Loading your classes…" error="We couldn’t load your classes. Try again." />

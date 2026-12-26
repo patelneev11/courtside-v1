@@ -15,17 +15,20 @@ function Certifications({ certifications }: { certifications: string[] }) {
   return certifications.length ? <div className="cs-row">{certifications.map((item, index) => <Badge key={`${item}-${index}`}>{item}</Badge>)}</div> : null;
 }
 
-export function CoachDirectory({ city = "", state, standalone = false }: { city?: string; state?: string; standalone?: boolean }) {
-  const [location, setLocation] = useState(city);
-  const [filter, setFilter] = useState(city);
-  const result = useResource(() => collect((cursor) => api.coaches({ city: filter, state: filter === city ? state : undefined, cursor })), `coaches:${filter}`);
+type CoachFilters = { city: string; state: string };
+
+export function CoachDirectory({ city = "", state = "", standalone = false }: { city?: string; state?: string; standalone?: boolean }) {
+  const [location, setLocation] = useState({ city, state });
+  const [filter, setFilter] = useState(location);
+  const result = useResource(() => collect((cursor) => api.coaches({ ...filter, cursor })), JSON.stringify(filter));
   const coaches = result.data;
   return <>
     <Text variant={standalone ? "display" : "heading"}>Coach directory</Text>
     <Panel>
-      <form className="cs-stack" onSubmit={(event) => { event.preventDefault(); setFilter(location.trim()); }}>
+      <form className="cs-stack" onSubmit={(event) => { event.preventDefault(); setFilter({ city: location.city.trim(), state: location.state.trim() }); result.retry(); }}>
         <div className="cs-grid">
-          <Input label="Location" value={location} onChangeText={setLocation} placeholder="City" />
+          <Input label="City" value={location.city} onChangeText={(city) => setLocation({ ...location, city })} />
+          <Input label="State" value={location.state} onChangeText={(state) => setLocation({ ...location, state })} />
         </div>
         <div className="cs-cta"><Button type="submit">Search coaches</Button></div>
       </form>
@@ -37,7 +40,7 @@ export function CoachDirectory({ city = "", state, standalone = false }: { city?
         const name = nameOf(coach);
         const city = cityOf(coach);
         const rate = coach.hourlyRateCents === null ? undefined : money(coach.hourlyRateCents);
-        return <li key={coach.userId}><Link className="cs-card-link" href={`/coaches/${coach.userId}`}>
+        return <li key={coach.userId}><Link className="cs-card-link" href={`/coaches/${encodeURIComponent(coach.userId)}?${new URLSearchParams(filter)}`}>
           <Panel>
             <div className="cs-row"><span className="cs-avatar" aria-hidden="true">{name.split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase()}</span><Text variant="subheading">{name}</Text></div>
             {city && <Text>{city}</Text>}
@@ -50,7 +53,8 @@ export function CoachDirectory({ city = "", state, standalone = false }: { city?
   </>;
 }
 
-export function CoachDetails({ id }: { id: string }) {
+export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilters }) {
+  const backHref = `/book?${new URLSearchParams({ tab: "coaches", ...filters })}`;
   const coach = useResource(() => api.publicCoach(id), id);
   const availability = useResource(async () => {
     const window = futureWindow();
@@ -65,7 +69,7 @@ export function CoachDetails({ id }: { id: string }) {
   if (!coach.data) return <>
     <Text variant="display">Coach profile</Text>
     <ResourceNotice resource={coach} loading="Loading profile…" error={removed ? "This coach is no longer available." : "We couldn’t load this coach. Try again."} />
-    <Link className="cs-link" href="/book?tab=coaches">Back to coaches</Link>
+    <Link className="cs-link" href={backHref}>Back to coaches</Link>
   </>;
   const groups = new Map<string, CoachSlot[]>();
   for (const item of availability.data?.slots ?? []) {
@@ -77,7 +81,7 @@ export function CoachDetails({ id }: { id: string }) {
     {review && slot ? <BookingJourney selection={{
       ...slot, timezone, label: `Lesson with ${nameOf(coach.data)}`, place: cityOf(coach.data),
       input: { kind: "lesson", coachUserId: id, startsAt: slot.startsAt, endsAt: slot.endsAt, slotRef: slot.slotRef },
-    }} onBack={() => setReview(false)} /> : <div className="cs-stack cs-detail-layout">
+    }} onBack={() => { setReview(false); setSlot(undefined); }} onSlotLost={availability.retry} /> : <div className="cs-stack cs-detail-layout">
       <div className="cs-stack">
         <Panel>
           {cityOf(coach.data) && <Text>{cityOf(coach.data)}</Text>}
@@ -87,7 +91,7 @@ export function CoachDetails({ id }: { id: string }) {
           {coach.data.bio && <><Text variant="heading">About</Text><Text>{coach.data.bio}</Text></>}
           <Text variant="heading">Reviews</Text><Text>Reviews aren’t available here yet.</Text>
         </Panel>
-        <Link className="cs-link" href="/book?tab=coaches">Back to coaches</Link>
+        <Link className="cs-link" href={backHref}>Back to coaches</Link>
       </div>
       <Panel>
         <Text variant="heading">Available lesson times</Text>

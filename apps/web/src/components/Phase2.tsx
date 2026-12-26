@@ -111,7 +111,7 @@ export function Locked({ name }: { name: string }) {
   return <div role="group" aria-label={`${name}, locked, Grand Slam priority`} className="cs-stack">
     <div><Badge variant="accent">Grand Slam</Badge></div>
     <Text>Grand Slam members can book this now.</Text>
-    <div><Link className="cs-link cs-action" href="/profile?view=plans" aria-label={`See plans for ${name}, locked, Grand Slam priority`}>See plans</Link></div>
+    <div className="cs-cta"><Link className="cs-link cs-action" href="/profile#membership">View current plan</Link></div>
   </div>;
 }
 

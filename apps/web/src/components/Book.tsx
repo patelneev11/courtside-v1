@@ -13,7 +13,7 @@ import { optionalProfile, useResource } from "./Phase2";
 const tabs = ["Courts", "Coaches", "Classes"] as const;
 type Tab = typeof tabs[number];
 
-export function Book({ initialTab = "Courts" }: { initialTab?: Tab }) {
+export function Book({ initialTab = "Courts", coachFilters }: { initialTab?: Tab; coachFilters?: { city: string; state: string } }) {
   const account = useAccount();
   const profile = useResource(() => optionalProfile(api.player), account?.roles.includes("player") ? account.id : null);
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -54,7 +54,7 @@ export function Book({ initialTab = "Courts" }: { initialTab?: Tab }) {
       role="tabpanel" id={`book-panel-${item}`} aria-labelledby={`book-tab-${item}`}>
       {visited.includes(item) && (item === "Classes" ? <Classes /> : profile.loading ? <div role="status">Loading search preferences…</div> :
         item === "Courts" ? <Courts city={profile.data?.homeCity ?? undefined} state={profile.data?.homeState ?? undefined} /> :
-          <CoachDirectory city={profile.data?.homeCity ?? undefined} state={profile.data?.homeState ?? undefined} />)}
+          <CoachDirectory city={coachFilters?.city ?? profile.data?.homeCity ?? undefined} state={coachFilters?.state ?? profile.data?.homeState ?? undefined} />)}
     </section>)}
   </>;
 }

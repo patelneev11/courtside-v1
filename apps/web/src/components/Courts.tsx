@@ -23,12 +23,12 @@ function courtWindow(date: string, timezone: string) {
   return { startsAt: clubMidnight(date, timezone), endsAt: clubMidnight(next.toISOString().slice(0, 10), timezone) };
 }
 
-function IntegratedClub({ club, date, part, onChoose }: {
-  club: Club; date: string; part: string; onChoose: (selection: Selection) => void;
+function IntegratedClub({ club, date, part, refresh, onChoose }: {
+  club: Club; date: string; part: string; refresh: number; onChoose: (selection: Selection) => void;
 }) {
   const result = useResource(
     () => collect((cursor) => api.clubAvailability(club.id, { ...courtWindow(date, club.timezone), cursor })),
-    `${club.id}:${date}`,
+    `${club.id}:${date}:${refresh}`,
   );
   const slots = result.data?.filter((slot) => {
     if (part === "any") return true;
@@ -58,6 +58,7 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
   const [date, setDate] = useState(today);
   const [part, setPart] = useState("any");
   const [selection, setSelection] = useState<Selection>();
+  const [refresh, setRefresh] = useState(0);
   const results = useResource(() => collect((cursor) => api.clubs({ ...filter, cursor })), JSON.stringify(filter));
 
   function search(event: FormEvent<HTMLFormElement>) {
@@ -92,9 +93,9 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
           <div><Badge>Books on club site</Badge></div>
           {club.externalBookingUrl?.startsWith("https://") && <div className="cs-cta"><a className="cs-link cs-action" target="_blank" rel="noopener noreferrer" href={club.externalBookingUrl}>Book on {club.name} site</a></div>}
           <Text>Courtside doesn’t take payment or confirm this booking.</Text>
-        </> : <IntegratedClub club={club} date={date} part={part} onChoose={setSelection} />}
+        </> : <IntegratedClub club={club} date={date} part={part} refresh={refresh} onChoose={setSelection} />}
       </Panel>)}
     </div>
-    {selection && <BookingJourney selection={selection} onBack={() => setSelection(undefined)} />}
+    {selection && <BookingJourney selection={selection} onBack={() => setSelection(undefined)} onSlotLost={() => setRefresh((n) => n + 1)} />}
   </>;
 }

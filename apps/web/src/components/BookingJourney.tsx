@@ -2,10 +2,10 @@
 
 import { Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api, type Booking, type BookingInput } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { bookingRefusal, finishAttempt, isAmbiguous, isOngoing, isWriteLocked, reconcileAttempts, setWriteLock, startAttempt, useAttempts } from "@/lib/bookingAttempts";
+import { bookingRefusal, finishAttempt, isAmbiguous, isOngoing, isWriteLocked, reconcileAttempts, setWriteLock, slotLost, startAttempt, useAttempts, useBookingCooldown } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Locked, money, Panel, planName, readTier, StepTitle, time, useResource } from "./Phase2";
 import { StripeCheckout } from "./StripeCheckout";
@@ -32,7 +32,7 @@ export function Recovery({ bookingId }: { bookingId?: string }) {
   return <>
     <StepTitle>Check your booking</StepTitle>
     <Text>{bookingId ? "This booking is already in progress. Check its status before booking again." :
-      "We couldn’t confirm whether your booking was started. Don’t book again. Check My bookings or contact support if you can’t find it."}</Text>
+      "We couldn’t confirm whether this booking was started. Retry this attempt to check the same reservation, or check My bookings."}</Text>
     <div className="cs-cta"><Link className="cs-link cs-action" href={bookingId ? `/bookings?booking=${encodeURIComponent(bookingId)}` : "/bookings"}>{bookingId ? "Check booking status" : "View my bookings"}</Link></div>
   </>;
 }
@@ -47,8 +47,10 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState(() => isWriteLocked(paymentKey));
+  const [hasSubmitted, setHasSubmitted] = useState(submitted);
+  const requestInFlight = useRef(false);
   const [priceNotice, setPriceNotice] = useState(displayedPrice &&
-    (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.subtotalCents));
+    (displayedPrice.currency !== booking.pricing.currency || displayedPrice.priceCents !== booking.pricing.totalCents));
 
   useEffect(() => {
     reconcileAttempts(accountId, [booking]);
@@ -58,11 +60,16 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
     }
   }, [accountId, booking, paymentKey]);
 
-  async function checkStatus(paymentUncertain = false) {
-    setChecking(true);
-    setError(paymentUncertain ? "We couldn’t verify your payment. Check the booking status before paying again." : "");
+  async function checkStatus(paymentUncertain = false, background?: AbortSignal) {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    if (!background) {
+      setChecking(true);
+      setError(paymentUncertain ? "We couldn’t verify your payment. Check the booking status before paying again." : "");
+    }
     try {
       const next = await api.booking(booking.id);
+      if (background?.aborted) return;
       if (next.pricing.totalCents !== booking.pricing.totalCents || next.pricing.currency !== booking.pricing.currency) setPriceNotice(true);
       onChange(next);
       if (next.status === "pending" && next.retryable && next.failureReason && next.paymentState === "requires_action") {
@@ -73,15 +80,27 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
           "We couldn’t complete payment. Review your booking and try again.");
       } else if (!isOngoing(next)) setError("");
     } catch {
-      setError("We couldn’t check your booking status. Try again.");
+      if (!background) setError("We couldn’t check your booking status. Try again.");
     } finally {
-      setChecking(false);
+      requestInFlight.current = false;
+      if (!background) setChecking(false);
     }
   }
 
+  const pollStatus = useEffectEvent((signal: AbortSignal) => {
+    if (!paying) void checkStatus(false, signal);
+  });
+  const ongoing = isOngoing(booking);
+  useEffect(() => {
+    if (!ongoing) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => pollStatus(controller.signal), 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [booking.id, ongoing]);
+
   function beginPayment() {
     try {
-      if (isWriteLocked(paymentKey)) return false;
+      if (requestInFlight.current || isWriteLocked(paymentKey)) return false;
       setWriteLock(paymentKey, true);
       setPaying(true);
       setError("");
@@ -113,12 +132,12 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
     <StepTitle>{payment ? "Review and pay" : booking.status === "pending" ? "Confirming your booking" : bookingStatuses[booking.status]}</StepTitle>
     <Text>{day(booking.startsAt, booking.timezone)} · {time(booking.startsAt, booking.timezone)}</Text>
     {!freeClass && <BookingPrice booking={booking} />}
-    <Feedback status={payment && priceNotice ? `The price changed to ${total}. Review and pay again.` : undefined} />
+    <Feedback status={payment && priceNotice ? `The price changed to ${total}. Review and pay${hasSubmitted ? " again" : ""}.` : undefined} />
     {payment && <>
       <Text>Cancellation terms depend on the provider. This booking does not include a policy or refund quote.</Text>
       <StripeCheckout key={payment.clientSecret} bookingId={booking.id} clientSecret={payment.clientSecret} total={total}
         disabled={checking} onStart={beginPayment} onValidationError={resetUnsubmittedPayment}
-        onSettled={(uncertain) => { setPaying(false); setSubmitted(true); void checkStatus(uncertain); }} />
+        onSettled={(uncertain) => { setPaying(false); setSubmitted(true); setHasSubmitted(true); void checkStatus(uncertain); }} />
     </>}
     {booking.paymentState === "refunded" && <Text>Refunded</Text>}
     {booking.status === "failed" && <Text>Your booking wasn’t confirmed. Check My bookings before starting another attempt.</Text>}
@@ -131,33 +150,33 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
   </Panel>;
 }
 
-export function BookingJourney({ selection, onBack }: { selection: Selection; onBack: () => void }) {
+export function BookingJourney({ selection, onBack, onSlotLost }: { selection: Selection; onBack: () => void; onSlotLost?: () => void }) {
   const accountId = useAccount()?.id ?? "";
   const target = JSON.stringify(selection.input);
   const attempts = useAttempts(accountId);
-  const blocked = attempts?.find((item) => !item.bookingId || item.target === target);
+  const existing = attempts?.find((item) => item.target === target);
+  const cooldown = useBookingCooldown(accountId);
   const [booking, setBooking] = useState<Booking>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [locked, setLocked] = useState(false);
+  const [lost, setLost] = useState(false);
 
   async function reserve() {
-    if (busy || locked || blocked) return;
-    let key: string | null;
-    try { key = startAttempt(accountId, target); }
-    catch { setError("Secure session storage is unavailable. No booking was submitted."); return; }
-    if (!key) return;
+    if (busy || locked || lost || existing?.bookingId || cooldown.active()) return;
+    let key: string | undefined;
     setBusy(true);
     setError("");
     try {
-      const next = await api.createBooking(selection.input, key);
-      finishAttempt(accountId, key, next);
+      const next = await api.createBooking(selection.input, () => key = startAttempt(accountId, target));
+      if (key) finishAttempt(accountId, key, next);
       setBooking(next);
     } catch (error) {
-      if (isAmbiguous(error)) return;
-      try { finishAttempt(accountId, key); }
-      catch { setError("Secure session storage is unavailable. Check My bookings before trying again."); return; }
       const code = error instanceof AuthError ? error.code : "";
+      cooldown.record(error);
+      if (key && isAmbiguous(error)) return;
+      if (key && !(existing && code === "RATE_LIMITED")) finishAttempt(accountId, key);
+      if (key && slotLost(code)) { setLost(true); onSlotLost?.(); }
       if (code === "ENTITLEMENT_REQUIRED") setLocked(true);
       else setError(bookingRefusal(error, selection.input.kind === "class") ?? "We couldn’t start your booking. Try again.");
     } finally {
@@ -179,9 +198,12 @@ export function BookingJourney({ selection, onBack }: { selection: Selection; on
         <Button variant="secondary" onPress={onBack}>Back to results</Button><Link className="cs-link" href="/bookings">View my bookings</Link>
       </div>}
     </div> : <Panel>
-      {locked ? <Locked name={selection.label} /> : !busy && blocked ? <Recovery bookingId={blocked.bookingId} /> : <>
-        <Text>Review the server’s total before paying. Availability isn’t guaranteed until confirmed.</Text>
-        <div className="cs-cta"><Button loading={busy} onPress={reserve}>{selection.input.kind === "class" ? "Join class" : "Continue to payment"}</Button></div>
+      {locked ? <Locked name={selection.label} /> : <>
+        {!busy && existing ? <Recovery bookingId={existing.bookingId} /> :
+          <Text>Review the server’s total before paying. Availability isn’t guaranteed until confirmed.</Text>}
+        {!existing?.bookingId && !lost && <div className="cs-cta"><Button loading={busy} disabled={cooldown.remaining > 0} onPress={reserve}>
+          {cooldown.remaining ? `Try again in ${cooldown.remaining}s` : existing ? "Retry booking attempt" : selection.input.kind === "class" ? "Join class" : "Continue to payment"}
+        </Button></div>}
       </>}
       <Feedback loading={busy ? "Checking availability…" : undefined} error={error} />
     </Panel>}

@@ -17,6 +17,7 @@ const canCancel = (booking: Booking, supported?: boolean) =>
 function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const accountId = useAccount()?.id ?? "";
   const attempts = useAttempts(accountId);
+  const invitationAttempts = attempts?.filter((attempt) => !attempt.bookingId && attempt.target.startsWith("invitation:"));
   const detail = useResource(() => api.booking(id), id);
   const [updated, setUpdated] = useState<Booking>();
   const [open, setOpen] = useState(false);
@@ -97,7 +98,7 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
     {booking && <>
       <Text variant="heading">{bookingNames[booking.item.kind]}</Text>
       <BookingStatus booking={booking} onChange={setUpdated} />
-      {attempts?.some((attempt) => canConfirmInvitation(attempt, booking)) && <Panel>
+      {invitationAttempts?.length === 1 && canConfirmInvitation(invitationAttempts[0], booking) && <Panel>
         <Text>If this is the class you tried to join by code, confirm it here to clear that attempt.</Text>
         <div className="cs-cta"><Button variant="secondary" onPress={() => reconcileAttempts(accountId, [booking], booking.id)}>This is the class I tried to join</Button></div>
       </Panel>}

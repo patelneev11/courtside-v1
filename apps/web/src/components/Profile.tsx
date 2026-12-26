@@ -1,7 +1,6 @@
 "use client";
 
 import { Badge, Button, Text } from "@courtside/ui/web";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api } from "@/lib/api";
@@ -9,35 +8,33 @@ import { useAccount } from "./AppShell";
 import { day, Feedback, Panel, planName, ResourceNotice, useResource } from "./Phase2";
 import { CoachCard, PlayerCard } from "./ProfileCards";
 
-function Membership({ plans }: { plans: boolean }) {
+const billingNames = { stripe_billing: "Stripe", apple_app_store: "Apple App Store", google_play: "Google Play" };
+
+function Membership() {
   const memberships = useResource(api.entitlements, "memberships");
   const [now] = useState(Date.now);
   const player = memberships.data?.playerMembership;
-  return <Panel>
-    <Text variant="heading">{plans ? "Plans" : "Membership and billing"}</Text>
+  return <section id="membership" aria-label="Membership and billing"><Panel>
+    <Text variant="heading">Membership and billing</Text>
     <ResourceNotice resource={memberships} loading="Loading membership…" error="We couldn’t load your membership. Try again." />
     {memberships.data && <>
-      <div className="cs-row">
-        {[player, memberships.data.coachMembership].flatMap((membership) => membership ? [<Badge key={membership.tier}>{planName(membership.tier)}</Badge>] : [])}
-      </div>
+      {[player, memberships.data.coachMembership].map((membership, index) => membership && <div className="cs-row" key={membership.tier}>
+        <Text>{index === 0 ? "Player plan" : "Coach plan"}</Text>
+        <Badge>{planName(membership.tier)}</Badge>
+        <Text>Billing source: {membership.billing.provider ? billingNames[membership.billing.provider] : "None"}</Text>
+      </div>)}
+      {!player && !memberships.data.coachMembership && <Text>No current plan.</Text>}
       <Text>{player?.billing.trialEndsAt && new Date(player.billing.trialEndsAt).getTime() > now ?
         `Trial ends ${day(player.billing.trialEndsAt)}.` : "No active player trial."}</Text>
-      {plans ? <>
-        <div className="cs-grid">
-          {(["qualis", "masters", "grand_slam"] as const).map((tier) => <Panel key={tier}>
-            <Text variant="subheading">{planName(tier)}</Text>
-            <Text>{tier === "qualis" ? "Search and book courts, lessons, and classes." : tier === "masters" ? "Reduced Courtside booking fees." : "Priority access with no Courtside booking fee."}</Text>
-            {tier === player?.tier && <div><Badge>Current plan</Badge></div>}
-          </Panel>)}
-        </div>
-        <Text>Plan prices and changes aren’t available here yet.</Text>
-        <div><Link className="cs-link" href="/profile">Back to profile</Link></div>
-      </> : null}
+      <Text variant="subheading">Granted access</Text>
+      {memberships.data.grantedEntitlements?.length ? <ul>
+        {memberships.data.grantedEntitlements.map((entitlement) => <li key={entitlement}>{entitlement}</li>)}
+      </ul> : <Text>No additional access is listed for your account.</Text>}
     </>}
-  </Panel>;
+  </Panel></section>;
 }
 
-export function Profile({ plans }: { plans: boolean }) {
+export function Profile() {
   const account = useAccount();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -58,16 +55,14 @@ export function Profile({ plans }: { plans: boolean }) {
 
   return <>
     <Text variant="display">Profile</Text>
-    {plans ? <Membership plans /> : <>
       {account.roles.includes("player") && <PlayerCard />}
       {account.roles.includes("coach") && <CoachCard isMinor={account.isMinor} />}
-      <Membership plans={false} />
+      <Membership />
       <Panel>
         <Text variant="heading">Account</Text>
         <Text>{account.email}</Text>
         <div className="cs-cta"><Button variant="secondary" loading={busy} onPress={signOut}>Sign out</Button></div>
         <Feedback loading={busy ? "Signing out…" : undefined} error={error} />
       </Panel>
-    </>}
   </>;
 }

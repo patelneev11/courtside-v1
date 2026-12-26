@@ -697,6 +697,15 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateBookingInput'
       responses:
+        '200':
+          description: Existing active class booking returned without another seat or charge.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
         '201':
           description: Create a court, lesson or class booking
           headers:

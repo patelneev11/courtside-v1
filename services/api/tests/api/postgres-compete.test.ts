@@ -202,4 +202,16 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     expect(await request(endpoint, b, 201, "POST")).toMatchObject({ status: "matching" });
     expect(await request(endpoint, c, 201, "POST")).toMatchObject({ status: "in_progress", currentMatchId: expect.any(String) });
   });
+
+  it("uses a division with capacity when the first equally suitable division is full", async () => {
+    const [a, b, c] = players;
+    const spare = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+    await setup.query(`UPDATE app.seasons SET status='enrolling'
+      WHERE id=(SELECT season_id FROM app.divisions WHERE id=$1)`, [division]);
+    await setup.query(`INSERT INTO app.divisions (id,season_id,name,format,level_min,level_max,capacity)
+      SELECT $1,season_id,'Additional singles',format,level_min,level_max,capacity FROM app.divisions WHERE id=$2`, [spare, division]);
+    expect(await request(`/leagues/${league}/enrollments`, c, 201, "POST")).toMatchObject({ divisionId: spare });
+    const { rows } = await setup.query("SELECT player_id FROM app.enrollments WHERE division_id=$1", [division]);
+    expect(rows.map((row) => row.player_id).sort()).toEqual([a, b].sort());
+  });
 });

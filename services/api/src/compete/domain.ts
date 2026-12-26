@@ -293,9 +293,17 @@ export async function dispatch(
       const rating = (await (await ratings(tx))(actor)).rating;
       const level = 4 + (rating - 1500) / 200;
       const distance = (d: Division) => Math.max(d.levelMin - level, level - d.levelMax, 0);
-      const division = enrolling.filter((d) => d.format === "singles" && !d.junior)
-        .sort((a, b) => distance(a) - distance(b) || compareId(a, b))[0];
-      if (!division || await tx.enrollmentCount(division.id) >= division.capacity) fail("LEAGUE_ENROLLMENT_UNAVAILABLE");
+      const candidates = enrolling.filter((d) => d.format === "singles" && !d.junior)
+        .sort((a, b) => distance(a) - distance(b) || compareId(a, b));
+      let division: Division | undefined;
+      for (const candidate of candidates) {
+        if (distance(candidate) !== distance(candidates[0])) break;
+        if (await tx.enrollmentCount(candidate.id) < candidate.capacity) {
+          division = candidate;
+          break;
+        }
+      }
+      if (!division) fail("LEAGUE_ENROLLMENT_UNAVAILABLE");
       const feeCents = division.feeCents ?? row.feeCents;
       const enrollmentId = stableId("courtside-enrollment", actor, division.id, action.idempotency?.key ?? "");
       const enrollment = await tx.enroll(division.id, actor, feeCents ? "pending" : "confirmed", enrollmentId);

@@ -411,6 +411,28 @@ $$;
 \echo 'PASS: coaches can draft court classes but cannot publish them; class duration and recurrence are constrained'
 \echo 'PASS: coach openings and provider data enforce request-role and service boundaries'
 
+SET LOCAL ROLE courtside_app;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET title = ''Updated court class'', max_players = 7
+    WHERE title = ''Court class'' AND status = ''published'' AND court_id IS NOT NULL', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET ends_at = ends_at - interval ''1 hour''
+    WHERE title = ''Updated court class''');
+END;
+$$;
+SAVEPOINT courtless_class;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET status = ''published'',
+    starts_at = ''2031-01-02 12:00+00'', ends_at = ''2031-01-02 13:00+00'' WHERE title = ''New Clinic''', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET club_id = ''20000000-0000-4000-8000-000000000001'',
+    court_id = ''21000000-0000-4000-8000-000000000001'' WHERE title = ''New Clinic''');
+END;
+$$;
+ROLLBACK TO courtless_class;
+RELEASE SAVEPOINT courtless_class;
+\echo 'PASS: coaches can edit published court class details but cannot attach a court or reschedule its reservation'
+
 SET LOCAL ROLE courtside_auth;
 
 DO $$

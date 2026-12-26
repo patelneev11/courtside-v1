@@ -708,6 +708,27 @@ CREATE TRIGGER coach_lessons_age BEFORE INSERT OR UPDATE OF coach_id, player_id,
 CREATE TRIGGER coach_classes_age BEFORE INSERT OR UPDATE OF coach_id, status
   ON app.coach_classes FOR EACH ROW EXECUTE FUNCTION app.enforce_booking_age();
 
+CREATE FUNCTION app.guard_court_class_publication() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  RAISE EXCEPTION 'Only the service can publish or reschedule a class with a court'
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+
+CREATE TRIGGER coach_classes_guard_court_publication BEFORE UPDATE ON app.coach_classes
+  FOR EACH ROW WHEN (
+    NEW.status = 'published' AND NEW.court_id IS NOT NULL
+    AND (NEW.status, NEW.club_id, NEW.court_id, NEW.starts_at, NEW.ends_at)
+      IS DISTINCT FROM (OLD.status, OLD.club_id, OLD.court_id, OLD.starts_at, OLD.ends_at)
+    AND pg_has_role(CURRENT_USER, 'courtside_app', 'USAGE')
+    AND NOT pg_has_role(CURRENT_USER, 'courtside_service', 'USAGE')
+  ) EXECUTE FUNCTION app.guard_court_class_publication();
+
+REVOKE ALL ON FUNCTION app.guard_court_class_publication() FROM PUBLIC;
+
 CREATE FUNCTION app.enforce_class_participation() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog
@@ -1097,7 +1118,6 @@ CREATE POLICY coach_classes_update_own ON app.coach_classes FOR UPDATE TO courts
     coach_id = app.current_user_id()
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
-    AND (status <> 'published' OR court_id IS NULL)
     AND (status = 'cancelled' OR (
       (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
       AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))

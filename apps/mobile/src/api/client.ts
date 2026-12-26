@@ -33,7 +33,7 @@ function apiBaseUrl(value: string) {
 export async function apiRequest<T = unknown>(
   path: string,
   { method = "GET", body, token, idempotencyKey }: {
-    method?: "GET" | "POST" | "PUT";
+    method?: "GET" | "POST" | "PUT" | "DELETE";
     body?: object;
     token?: string;
     idempotencyKey?: string;

@@ -3,18 +3,19 @@ import { AccessibilityInfo, findNodeHandle, Platform, Text } from "react-native"
 import { useTheme } from "@courtside/ui/native";
 import { typeScale } from "@courtside/ui/tokens";
 
-export function RouteHeading({ children }: { children: ReactNode }) {
+export function RouteHeading({ children, active = true }: { children: ReactNode; active?: boolean }) {
   const heading = useRef<Text>(null);
   const theme = useTheme();
 
   useEffect(() => {
+    if (!active) return;
     if (Platform.OS === "web") {
       heading.current?.focus();
     } else {
       const handle = findNodeHandle(heading.current);
       if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
     }
-  }, []);
+  }, [active]);
 
   return (
     <Text

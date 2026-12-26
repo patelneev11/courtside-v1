@@ -10,7 +10,7 @@ import { stripeFailure } from "./stripe-result";
 const key = process.env.EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 const stripePromise = key?.startsWith("pk_test_") ? loadStripe(key) : null;
 
-function StripeForm({ total, onComplete }: SandboxPaymentProps) {
+function StripeForm({ total, onComplete, onInterrupted }: SandboxPaymentProps) {
   const stripe = useStripe();
   const elements = useElements();
   const [busy, setBusy] = useState(false);
@@ -27,12 +27,14 @@ function StripeForm({ total, onComplete }: SandboxPaymentProps) {
         redirect: "if_required",
       });
       if (result.error) {
+        if (onInterrupted) { await onInterrupted(); return; }
         setError(stripeFailure(result.error.code));
         return;
       }
       await onComplete();
     } catch {
-      setError("We couldn't complete your payment. Check your booking status before retrying.");
+      if (onInterrupted) await onInterrupted();
+      else setError("We couldn't complete your payment. Check your booking status before retrying.");
     } finally {
       setBusy(false);
     }

@@ -12,6 +12,7 @@ import { AppShell } from "./src/screens/AppShell";
 import { BookScreen } from "./src/screens/BookScreen";
 import { ChooseRoleScreen } from "./src/screens/ChooseRoleScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
+import { PlayScreen } from "./src/screens/PlayScreen";
 import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
 import { SignInScreen } from "./src/screens/SignInScreen";
 import { SignupAgeNotice, SignUpScreen } from "./src/screens/SignUpScreen";
@@ -39,6 +40,8 @@ export default function App() {
   const [profileCheck, setProfileCheck] = useState(0);
   const [skippedSetup, setSkippedSetup] = useState(false);
   const [justSetUp, setJustSetUp] = useState(false);
+  const [safetyRevision, setSafetyRevision] = useState(0);
+  const refreshSafety = useCallback(() => setSafetyRevision((revision) => revision + 1), []);
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -130,8 +133,11 @@ export default function App() {
             <AppShell header={header} justSetUp={justSetUp}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
-              profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
-                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} />}
+              play={session.session.account.roles.includes("player") ? (active) => <PlayScreen token={session.accessToken}
+                account={session.session.account} active={active} safetyRevision={safetyRevision} onBlocked={refreshSafety} /> : undefined}
+              profile={(active) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
+                profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} active={active}
+                safetyRevision={safetyRevision} onUnblocked={refreshSafety} />}
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>

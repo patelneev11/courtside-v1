@@ -83,7 +83,8 @@ beforeEach(() => {
   vi.mocked(clearAccessToken).mockResolvedValue(undefined);
   vi.mocked(storeAccessToken).mockResolvedValue(undefined);
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-    String(input).includes("/api/v1/clubs") ? Promise.resolve(Response.json({ items: [], nextCursor: null })) : fetchMock(input, init));
+    /\/api\/v1\/(clubs|safety\/blocks)(?:\?|$)/.test(String(input))
+      ? Promise.resolve(Response.json({ items: [], nextCursor: null })) : fetchMock(input, init));
   localStorage.clear();
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     matches: query.includes("light"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -455,19 +456,19 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
-  it("starts on Book for a completed profile and navigates the two shipped tabs", async () => {
+  it("starts on Book for a completed profile and navigates the shipped tabs", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Profile"]);
+      .toEqual(["Book", "Play", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    for (const name of ["Play", "Feed", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
+    for (const name of ["Feed", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
     fireEvent.keyDown(tab("Book"), { key: "End" });
     expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
@@ -653,7 +654,7 @@ describe("authenticated mobile shell and profile", () => {
       expect(screen.getByRole("heading", { name })).toBeTruthy();
     }
     expect(screen.getByText("Court Player")).toBeTruthy();
-    expect(screen.getByText("Provisional")).toBeTruthy();
+    expect(screen.getByText("Provisional until five rated matches")).toBeTruthy();
     expect(screen.getByText("1500")).toBeTruthy();
     expect(screen.getByText("02139")).toBeTruthy();
     expect(await screen.findByText("We couldn't load this section. Try again.")).toBeTruthy();

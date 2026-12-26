@@ -455,21 +455,26 @@ describe("mobile authentication", () => {
 });
 
 describe("authenticated mobile shell and profile", () => {
-  it("starts on Book for a completed profile and navigates the two shipped tabs", async () => {
+  it("starts on Book for a completed profile and lazily opens Feed", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Profile"]);
+      .toEqual(["Book", "Feed", "Profile"]);
     expect(tab("Book").getAttribute("aria-selected")).toBe("true");
     expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
     expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
     expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
 
-    for (const name of ["Play", "Feed", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
+    for (const name of ["Play", "AI Coach"]) expect(screen.queryByRole("tab", { name })).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
+    fetchMock.mockResolvedValueOnce(Response.json({ items: [], nextCursor: null }));
+    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
+    expect(tab("Feed").getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("No posts yet.")).toBeTruthy();
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.keyDown(tab("Book"), { key: "End" });
+    fireEvent.keyDown(tab("Feed"), { key: "End" });
     expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Profile" })).toBeTruthy();
     await screen.findByText("Masters");

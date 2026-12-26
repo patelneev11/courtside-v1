@@ -1,22 +1,34 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, spacing } from "@courtside/ui/tokens";
-const tabs = ["Book", "Profile"] as const;
+const tabs = ["Book", "Feed", "Profile"] as const;
+export type FeedNavigation = { active: boolean; getScrollPosition: () => number; scrollTo: (y: number) => void };
 
-export function AppShell({ header, book, profile, justSetUp }: {
-  header: ReactNode; book: (seePlans: () => void) => ReactNode; profile: ReactNode; justSetUp?: boolean;
+export function AppShell({ header, book, feed, profile, justSetUp, initialTab = "Book" }: {
+  header: ReactNode; book: (seePlans: () => void) => ReactNode; feed: (navigation: FeedNavigation) => ReactNode;
+  profile: ReactNode; justSetUp?: boolean; initialTab?: "Book" | "Feed";
 }) {
   const theme = useTheme();
-  const [tab, setTab] = useState<(typeof tabs)[number]>("Book");
+  const { width } = useWindowDimensions();
+  const [tab, setTab] = useState<(typeof tabs)[number]>(initialTab);
+  const [hasOpenedFeed, setHasOpenedFeed] = useState(initialTab === "Feed");
   const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
   const scroll = useRef<ScrollView>(null);
+  const position = useRef(0);
+  const content = useRef<View>(null);
   const tabRefs = useRef<(View | null)[]>([]);
+  const getScrollPosition = useCallback(() => position.current, []);
+  const scrollTo = useCallback((y: number) => {
+    position.current = y;
+    scroll.current?.scrollTo({ y, animated: false });
+  }, []);
 
   function selectTab(name: (typeof tabs)[number]) {
     if (name === tab) return;
-    scroll.current?.scrollTo({ y: 0, animated: false });
+    scrollTo(0);
     setTab(name);
+    if (name === "Feed") setHasOpenedFeed(true);
     if (name === "Profile") setHasOpenedProfile(true);
   }
 
@@ -32,18 +44,33 @@ export function AppShell({ header, book, profile, justSetUp }: {
 
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
+      <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"
+        onScroll={(event) => { position.current = event.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16} contentContainerStyle={{ flexGrow: 1 }}>
         <ScreenContainer>
-          <View style={{ gap: spacing.xl, width: "100%", maxWidth: 480, alignSelf: "center" }}>
+          <View style={{ gap: spacing.xl, width: "100%", maxWidth: tab === "Feed" ? (width >= 1024 ? 1120 : 640) : 480, alignSelf: "center" }}>
+            {Platform.OS === "web" && (
+              <Pressable accessibilityRole="link" onPress={() => content.current?.focus()}
+                style={{ alignSelf: "flex-start", minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center" }}>
+                <Text variant="label">Skip to content</Text>
+              </Pressable>
+            )}
             {header}
-            {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
-            {hasOpenedProfile && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}
-            <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
+            <View ref={content} {...(Platform.OS === "web" ? { tabIndex: -1 } : {})} style={{ gap: spacing.xl }}>
+              {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
+              <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
+              {hasOpenedFeed && (
+                <View style={{ display: tab === "Feed" ? "flex" : "none" }}>
+                  {feed({ active: tab === "Feed", getScrollPosition, scrollTo })}
+                </View>
+              )}
+              {hasOpenedProfile && <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile}</View>}
+            </View>
           </View>
         </ScreenContainer>
       </ScrollView>
       <View accessibilityRole="tablist" accessibilityLabel="Main navigation"
-        style={{ flexDirection: "row", borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
+        style={{ flexDirection: "row", gap: spacing.sm, borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
         {tabs.map((name, index) => {
           const selected = tab === name;
           return (

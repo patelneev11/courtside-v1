@@ -11,6 +11,7 @@ import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/s
 import { AppShell } from "./src/screens/AppShell";
 import { BookScreen } from "./src/screens/BookScreen";
 import { ChooseRoleScreen } from "./src/screens/ChooseRoleScreen";
+import { FeedScreen, type FeedRoute } from "./src/screens/FeedScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
 import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
 import { SignInScreen } from "./src/screens/SignInScreen";
@@ -39,6 +40,8 @@ export default function App() {
   const [profileCheck, setProfileCheck] = useState(0);
   const [skippedSetup, setSkippedSetup] = useState(false);
   const [justSetUp, setJustSetUp] = useState(false);
+  const [expiredFeed, setExpiredFeed] = useState<{ accountId: string; route: FeedRoute; skippedSetup: boolean }>();
+  const expiredTokenCleanup = useRef<Promise<void> | undefined>(undefined);
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -99,9 +102,24 @@ export default function App() {
     setProfileCheckFailed(false);
     setSkippedSetup(false);
     setJustSetUp(false);
+    setExpiredFeed(undefined);
     updateSession();
     setRegistration(undefined);
     setScreen("welcome");
+  }
+
+  function expireFeed(token: string, route: FeedRoute) {
+    const expired = currentSession.current;
+    if (!expired || expired.accessToken !== token) return;
+    setExpiredFeed({ accountId: expired.session.account.id, route, skippedSetup });
+    updateSession();
+    setRegistration(undefined);
+    setOwnerProfile(undefined);
+    setProfileCheckFailed(false);
+    setSkippedSetup(false);
+    setJustSetUp(false);
+    setScreen("sign-in");
+    expiredTokenCleanup.current = clearAccessToken().catch(() => undefined);
   }
 
   function saveProfile(profile: OwnerProfile, fromSetup = false) {
@@ -127,9 +145,12 @@ export default function App() {
         <SafeAreaView style={{ flex: 1, backgroundColor: getTheme(mode).background }}>
           <StatusBar style={mode === "dark" ? "light" : "dark"} />
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
-            <AppShell header={header} justSetUp={justSetUp}
+            <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Feed" : "Book"}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
+              feed={(navigation) => <FeedScreen key={session.accessToken} token={session.accessToken}
+                isMinor={session.session.account.isMinor} navigation={navigation} initialRoute={expiredFeed?.route}
+                onSessionExpired={(route) => expireFeed(session.accessToken, route)} />}
               profile={<ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
                 profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} />}
             />
@@ -170,12 +191,19 @@ export default function App() {
                   <SignInScreen
                     initialEmail={registration?.account.email ?? ""}
                     accountCreated={!!registration}
+                    sessionExpired={!!expiredFeed}
                     onAuthenticated={async (login) => {
+                      await expiredTokenCleanup.current;
                       await storeAccessToken(login.accessToken);
                       setRegistration(undefined);
+                      if (expiredFeed?.accountId === login.session.account.id) {
+                        setSkippedSetup(expiredFeed.skippedSetup);
+                      } else {
+                        setExpiredFeed(undefined);
+                      }
                       updateSession(login);
                     }}
-                    onSwitch={() => { setRegistration(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
+                    onSwitch={() => { setRegistration(undefined); setExpiredFeed(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
                   />
                 ) : (
                   <WelcomeScreen

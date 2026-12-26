@@ -1,7 +1,7 @@
 import { apiRequest } from "./client";
+import { withQuery, type Page, type PageQuery } from "./pagination";
 
-export type Page<T> = { items: T[]; nextCursor: string | null };
-export type PageQuery = { cursor?: string; limit?: number };
+export type { Page, PageQuery } from "./pagination";
 export type ClubQuery = PageQuery & { city?: string; state?: string };
 export type AvailabilityQuery = PageQuery & { startsAt: string; endsAt: string };
 
@@ -55,12 +55,6 @@ export type Booking = BookingTime & {
   createdAt: string;
   updatedAt: string;
 };
-
-function withQuery(path: string, query: Record<string, string | number | undefined>) {
-  const entries = Object.entries(query).flatMap(([key, value]) =>
-    value === undefined ? [] : [`${encodeURIComponent(key)}=${encodeURIComponent(value)}`]);
-  return entries.length ? `${path}?${entries.join("&")}` : path;
-}
 
 export async function listClubs(token: string, query: ClubQuery = {}) {
   return (await apiRequest<Page<Club>>(withQuery("/clubs", query), { token })).data;

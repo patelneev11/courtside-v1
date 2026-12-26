@@ -1,7 +1,118 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api } from "@/lib/api";
+import { api, uploadAiCoachClip } from "@/lib/api";
 
 afterEach(() => vi.unstubAllGlobals());
+
+const pagination = { cursor: "a/b?", limit: 20 };
+it.each([
+  ["/sessions?cursor=a%2Fb%3F&limit=20", () => api.sessions(pagination)],
+  ["/sessions/a%2Fb", () => api.session("a/b")],
+  ["/feed?cursor=a%2Fb%3F&limit=20", () => api.feed(pagination)],
+  ["/feed/posts/a%2Fb", () => api.feedPost("a/b")],
+  ["/feed/posts/a%2Fb/comments?cursor=a%2Fb%3F&limit=20", () => api.feedComments("a/b", pagination)],
+])("reads %s", async (path, run) => {
+  const payload = { items: [], nextCursor: "a/b?" };
+  const fetch = vi.fn().mockResolvedValue(Response.json(payload));
+  vi.stubGlobal("fetch", fetch);
+  await expect(run()).resolves.toEqual(payload);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1" + path, { cache: "no-store" });
+});
+
+const sessionInput = { startsAt: "2026-12-26T10:00:00Z", endsAt: "2026-12-26T11:00:00Z", distanceMeters: null, caloriesBurned: 0 };
+const postInput = { text: "Good rally", visibility: "community" } as const;
+const commentInput = { text: "Nice!" };
+it.each([
+  ["POST", "/sessions", () => api.createSession(sessionInput, "attempt"), sessionInput],
+  ["POST", "/feed", () => api.createFeedPost(postInput, "attempt"), postInput],
+  ["DELETE", "/feed/posts/a%2Fb", () => api.deleteFeedPost("a/b", "attempt"), undefined],
+  ["PUT", "/feed/posts/a%2Fb/kudos", () => api.giveFeedKudos("a/b", "attempt"), undefined],
+  ["DELETE", "/feed/posts/a%2Fb/kudos", () => api.removeFeedKudos("a/b", "attempt"), undefined],
+  ["POST", "/feed/posts/a%2Fb/comments", () => api.createFeedComment("a/b", commentInput, "attempt"), commentInput],
+])("writes %s %s with CSRF and idempotency", async (method, path, run, body) => {
+  const payload = { ...body, id: "saved" };
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" }))
+    .mockResolvedValueOnce(body ? Response.json(payload, { status: 201 }) : new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(run()).resolves.toEqual(body ? payload : undefined);
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store" });
+  expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1" + path, {
+    method,
+    headers: { "X-CSRF-Token": "token", "Idempotency-Key": "attempt", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+});
+
+const grant = { id: "upload", uploadUrl: "https://storage.example.test/signed", contentType: "video/mp4", expiresAt: "2099-01-01T00:00:00Z" };
+const consent = { policyVersion: "sandbox", video: true, health: true } as const;
+
+it.each([
+  ["PUT", "/ai-coach/consent", () => api.grantAiCoachConsent(consent, "attempt"), consent, undefined, 204],
+  ["DELETE", "/ai-coach/consent", () => api.revokeAiCoachConsent("attempt"), undefined, undefined, 204],
+  ["POST", "/ai-coach/clips/uploads", () => api.createAiCoachClipUpload({ contentType: "video/mp4", sizeBytes: 100 }, "attempt"), { contentType: "video/mp4", sizeBytes: 100 }, grant, 201],
+  ["DELETE", "/ai-coach/clips/a%2Fb", () => api.deleteAiCoachClip("a/b", "attempt"), undefined, undefined, 204],
+  ["POST", "/ai-coach/jobs", () => api.createAiCoachClipJob({ uploadId: "upload" }, "attempt"), { uploadId: "upload" }, { jobId: "job" }, 202],
+  ["DELETE", "/ai-coach/jobs/a%2Fb", () => api.deleteAiCoachClipJob("a/b", "attempt"), undefined, undefined, 204],
+] as const)("writes AI Coach %s %s with the session CSRF and caller's key", async (method, path, run, body, result, status) => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" }))
+    .mockResolvedValueOnce(result ? Response.json(result, { status }) : new Response(null, { status }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(run()).resolves.toEqual(result);
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store" });
+  expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1" + path, {
+    method, headers: { "X-CSRF-Token": "token", "Idempotency-Key": "attempt", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+});
+
+it.each([
+  ["", () => api.getAiCoachClipJob("a/b")],
+  ["/feedback", () => api.getAiCoachClipFeedback("a/b")],
+] as const)("reads the private job%s without caching", async (suffix, run) => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ id: "a/b" }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(run()).resolves.toEqual({ id: "a/b" });
+  expect(fetch).toHaveBeenCalledWith(`/api/v1/ai-coach/jobs/a%2Fb${suffix}`, { cache: "no-store" });
+});
+
+it.each(["AI_COACH_QUOTA_EXHAUSTED", "AI_COACH_USER_SPEND_CAP", "RATE_LIMITED"])("preserves the 429 code %s and Retry-After", async (code) => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" }))
+    .mockResolvedValueOnce(Response.json({ error: { code } }, { status: 429, headers: { "Retry-After": "3600" } }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.createAiCoachClipJob({ uploadId: "upload" }, "attempt")).rejects.toMatchObject({ code, status: 429, retryAfter: "3600" });
+});
+
+it("uploads bytes to the HTTPS grant without credentials, reports known lengths and aborts", async () => {
+  class FakeXhr {
+    withCredentials = true;
+    open = vi.fn();
+    send = vi.fn();
+    setRequestHeader = vi.fn();
+    onabort?: () => void;
+    onloadend?: () => void;
+    upload: { onprogress?: (event: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
+    abort = vi.fn(() => { this.onabort?.(); this.onloadend?.(); });
+  }
+  const xhr = new FakeXhr();
+  const createXhr = vi.fn(function () { return xhr; });
+  vi.stubGlobal("XMLHttpRequest", createXhr);
+  const controller = new AbortController();
+  const progress = vi.fn();
+  const clip = new Blob(["clip"]);
+  await expect(uploadAiCoachClip({ ...grant, uploadUrl: "http://storage.example.test" }, clip, controller.signal, progress)).rejects.toThrow("Invalid clip upload URL");
+  expect(createXhr).not.toHaveBeenCalled();
+  const upload = uploadAiCoachClip(grant, clip, controller.signal, progress);
+  expect(xhr.open).toHaveBeenCalledWith("PUT", grant.uploadUrl);
+  expect(xhr.withCredentials).toBe(false);
+  expect(xhr.setRequestHeader.mock.calls).toEqual([["Content-Type", grant.contentType]]);
+  expect(xhr.send).toHaveBeenCalledWith(clip);
+  xhr.upload.onprogress?.({ lengthComputable: false, loaded: 1, total: 4 });
+  expect(progress).not.toHaveBeenCalled();
+  xhr.upload.onprogress?.({ lengthComputable: true, loaded: 2, total: 4 });
+  expect(progress).toHaveBeenCalledWith(50);
+  controller.abort();
+  expect(xhr.abort).toHaveBeenCalledOnce();
+  await expect(upload).rejects.toMatchObject({ name: "AbortError" });
+});
 
 it("forwards only the contracted filters and preserves an opaque cursor", async () => {
   const payload = { items: [], nextCursor: "a/b?" };

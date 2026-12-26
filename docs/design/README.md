@@ -10,11 +10,11 @@ These rules apply to every spec in this folder.
 | [Feed and Ratings](feed-and-ratings.md) | Activity, court sessions, Courtside Elo, leaderboards and minor privacy |
 | [AI Coach and Classes](ai-coach-and-classes.md) | Clip upload, analysis and feedback, coach class management and payouts |
 
-Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). `packages/ui` names match [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), which was not merged when these specs were written. Re-check them if it changes. Auth fields, limits and error codes follow the API contract in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11), also not merged.
+Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). The shared components follow `packages/ui` on `main`, including the primitives from [PR #5](https://github.com/patelneev11/courtside-v1/pull/5). Auth fields, limits and error codes follow the API contract in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11).
 
 ## Components and tokens
 
-Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`.
+Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`, `Modal`, `Sheet`, `Tabs`, `RatingBadge`, `Pill`, `Avatar`, `EmptyState`. Use `Modal` for dialog patterns and `Sheet` for bottom sheets.
 
 | Use | Value |
 | --- | --- |
@@ -88,21 +88,18 @@ Ratios calculated from the PR #5 palette.
 
 ## Needed in `packages/ui`
 
-PR #5 does not provide these additions. They are UI/UX work to land before the screens that need them; apps should not build their own copies. Names are proposals. Use the existing `Button.accessibilityLabel` on web and native. `Text` inherits themed parent foregrounds; it needs a secondary tone for standalone text. Use app-level adapters for local error copy and Stripe branding from shared tokens, not forks of the UI components.
+These additions are still needed; apps should not build their own copies. Names are proposals. On web and native, use the existing `Input` `autoComplete` prop and forwarded ref for autofill and error focus, and `Button.accessibilityLabel` for accessible names. `Text` inherits themed parent foregrounds; it needs a secondary tone for standalone text. Use app-level adapters for local error copy and Stripe branding from shared tokens, not forks of the UI components.
 
 | Addition | Why | Needed for |
 | --- | --- | --- |
-| `Input`: `autoComplete` / `textContentType`, `inputMode`, `ref`, password show/hide | WCAG 1.3.5, moving focus to errors, autofill | Foundation |
+| `Input`: `inputMode`, password show/hide | Numeric keyboards and password visibility control | Foundation |
 | `RadioGroup` (card options) and `Checkbox` | Role choice, player card, filters | Foundation |
 | Date of birth field group (shared legend and error) | One labelled group for Month, Day, Year | Foundation |
 | `Select` | State, rating band, time filters | Foundation |
 | `Button`: selected/pressed state | Time-slot choices | Book |
 | `Link` | Accessible in-text and row navigation | Foundation |
 | `Text`: secondary tone | Standalone secondary text | Foundation |
-| `Dialog` / bottom sheet | Confirm cancel, filters | Book |
-| `Tabs` / segmented control | Courts, Coaches, Classes | Book |
 | `Skeleton` | Loading placeholders | Book |
-| `RatingBadge` | Labelled rating value and confidence, not color alone | Profile, Feed and Ratings |
 | `Progress` | Labelled determinate upload progress and indeterminate status on web and native | AI Coach |
 | `TextArea` | Labelled multiline notes with accessible errors | Session logging |
 

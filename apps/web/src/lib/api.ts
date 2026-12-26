@@ -71,7 +71,7 @@ async function get<T>(path: string, query?: Record<string, string | number | und
 
 async function write(path: string, method: "POST" | "PATCH" | "PUT", body?: object, idempotencyKey?: string) {
   const { csrfToken } = await get<{ csrfToken: string | null }>("/auth/session");
-  if (typeof csrfToken !== "string" || !csrfToken) throw new AuthError("CSRF_INVALID");
+  if (typeof csrfToken !== "string" || !csrfToken) throw new AuthError("CSRF_INVALID", 403);
   return request(path, {
     method,
     headers: {

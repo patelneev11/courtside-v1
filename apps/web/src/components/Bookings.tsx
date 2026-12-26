@@ -2,9 +2,10 @@
 
 import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { api, type Booking } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
+import { bookingRefusal, isAmbiguous, isWriteLocked, setWriteLock, useWriteLock } from "@/lib/bookingAttempts";
 import { BookingStatus, bookingNames, bookingStatuses } from "./BookingJourney";
 import { collect, Confirm, day, Feedback, Panel, ResourceNotice, time, useResource } from "./Phase2";
 
@@ -17,42 +18,77 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const key = useRef<string | undefined>(undefined);
   const booking = updated ?? detail.data;
+  const clubId = booking?.item.kind === "court" ? booking.item.clubId : null;
+  const capability = useResource(async () => {
+    const clubs = await collect((cursor) => api.clubs({ cursor }));
+    return clubs.some((club) => club.id === clubId && club.bookingMode === "integrated" && club.capabilities.supportsCancel);
+  }, clubId);
+  const lockKey = `courtside:cancellation:${id}`;
+  const locked = useWriteLock(lockKey);
+  const [checking, setChecking] = useState(false);
 
   async function cancel() {
-    if (busy) return;
-    key.current ??= crypto.randomUUID();
+    if (busy || !capability.data || isWriteLocked(lockKey)) return;
+    try { setWriteLock(lockKey, true); }
+    catch { setError("Couldn’t start cancellation. No request was submitted."); return; }
     setBusy(true);
     setError("");
     try {
-      const response = await api.cancelBooking(id, key.current);
+      const response = await api.cancelBooking(id, crypto.randomUUID());
       setUpdated(response);
       setOpen(false);
       setMessage(response.status === "cancelled" ? "Booking cancelled." : "Cancellation is being confirmed.");
     } catch (failure) {
+      if (isAmbiguous(failure)) return;
+      setWriteLock(lockKey, false);
       if (failure instanceof AuthError && failure.code === "CANCELLATION_NOT_ALLOWED") {
         setError("The booking provider doesn’t allow this cancellation.");
       } else {
-        setError("We couldn’t confirm cancellation. Check the status before trying again.");
+        setError(bookingRefusal(failure) ?? "We couldn’t cancel this booking. Try again.");
       }
     } finally {
       setBusy(false);
     }
   }
 
+  async function checkCancellation() {
+    setChecking(true);
+    setError("");
+    try {
+      const next = await api.booking(id);
+      setUpdated(next);
+      if (next.status === "cancelled" || next.status === "failed") {
+        setOpen(false);
+        setMessage(next.status === "cancelled" ? "Booking cancelled." : "");
+      }
+    } catch {
+      setError("We couldn’t check your booking status. Try again.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
   return <>
-    <div><Button variant="secondary" onPress={onBack}>Back to bookings</Button></div>
+    <div className="cs-cta"><Button variant="secondary" onPress={onBack}>Back to bookings</Button></div>
     <ResourceNotice resource={detail} loading="Loading booking…" error="We couldn’t load this booking. Try again." />
     {booking && <>
       <Text variant="heading">{bookingNames[booking.item.kind]}</Text>
       <BookingStatus booking={booking} onChange={setUpdated} />
-      {active(booking) && ["confirmed", "pending"].includes(booking.status) && <div><Button variant="secondary" onPress={() => { setError(""); setOpen(true); }}>Cancel booking</Button></div>}
+      {capability.data && active(booking) && ["confirmed", "pending"].includes(booking.status) && (!locked || open) && <div className="cs-cta"><Button variant="secondary" disabled={locked} onPress={() => { setError(""); setOpen(true); }}>Cancel booking</Button></div>}
+      {!open && locked && ["confirmed", "pending", "cancellation_pending"].includes(booking.status) && <>
+        <Feedback status="Cancellation is being confirmed." error={error} />
+        <div className="cs-cta"><Button variant="secondary" loading={checking} onPress={checkCancellation}>Check cancellation status</Button></div>
+      </>}
     </>}
-    <Feedback status={message} />
-    {open && <Confirm title="Cancel this booking?" confirm="Cancel booking" busy={busy} onConfirm={cancel} onClose={() => setOpen(false)}>
+    <Feedback status={booking?.status === "cancellation_pending" && locked ? undefined : message} />
+    {open && <Confirm title="Cancel this booking?" confirm="Cancel booking" busy={busy} locked={locked} onConfirm={cancel} onClose={() => setOpen(false)}>
       <Text>Cancellation and any refund depend on the provider’s policy.</Text>
-      <Feedback error={error} />
+      <Feedback status={locked && !busy ? "Cancellation is being confirmed." : undefined} error={error} />
+      {locked && !busy && <div className="cs-row cs-cta">
+        <Button variant="secondary" loading={checking} onPress={checkCancellation}>Check cancellation status</Button>
+        <Button variant="ghost" disabled={checking} onPress={() => setOpen(false)}>Close dialog</Button>
+      </div>}
     </Confirm>}
   </>;
 }
@@ -84,7 +120,7 @@ export function Bookings({ initialId }: { initialId?: string }) {
         <div><Badge>{bookingNames[booking.item.kind]}</Badge></div>
         <Text variant="subheading">{day(booking.startsAt, booking.timezone)}</Text>
         <Text>{time(booking.startsAt, booking.timezone)} · {bookingStatuses[booking.status]}{booking.paymentState === "refunded" ? " · Refunded" : ""}</Text>
-        <div><Button variant="secondary" onPress={() => setSelected(booking.id)}>View booking</Button></div>
+        <div className="cs-cta"><Button variant="secondary" onPress={() => setSelected(booking.id)}>View booking</Button></div>
       </Panel>)}</div>
     </>}
   </>;

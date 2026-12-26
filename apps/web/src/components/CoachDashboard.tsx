@@ -3,13 +3,14 @@
 import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
 import { collect, day, futureWindow, money, optionalProfile, Panel, ResourceNotice, time, useResource } from "./Phase2";
 
 export function CoachDashboard() {
   const account = useAccount();
   const coachId = account?.roles.includes("coach") ? account.id : null;
-  const profile = useResource(() => optionalProfile(api.coach), coachId);
+  const profile = useResource(() => optionalProfile(api.coach), account?.id ?? null);
   const publicId = profile.data?.isPublic ? profile.data.userId : null;
   const schedule = useResource(async () => {
     const window = futureWindow();
@@ -24,7 +25,7 @@ export function CoachDashboard() {
 
   return <>
     <Text variant="display">Coach Dashboard</Text>
-    {!coachId ? <Panel>
+    {!coachId && (profile.data === null || (profile.error instanceof AuthError && profile.error.code === "FORBIDDEN")) ? <Panel>
       <Text variant="heading">Coach access</Text>
       <Text>This dashboard is available to coach accounts.</Text>
       <div><Link className="cs-link" href="/profile">Back to profile</Link></div>
@@ -32,7 +33,7 @@ export function CoachDashboard() {
       <ResourceNotice resource={profile} loading="Loading your coach profile…" error="We couldn’t load your coach profile. Try again." />
       {profile.data === null && <Panel>
         <Text>Set up your coach profile to get started.</Text>
-        <div><Link className="cs-link cs-action" href="/profile">Set up coach profile</Link></div>
+        <div className="cs-cta"><Link className="cs-link cs-action" href="/profile">Set up coach profile</Link></div>
       </Panel>}
       {profile.data && <div className="cs-grid">
         <Panel>

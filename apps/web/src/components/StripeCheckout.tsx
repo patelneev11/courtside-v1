@@ -17,8 +17,8 @@ type Stripe = {
 };
 type StripeWindow = Window & { Stripe?: (key: string) => Stripe };
 
-export function StripeCheckout({ clientSecret, bookingId, total, onPaid }: {
-  clientSecret: string; bookingId: string; total: string; onPaid: () => void;
+export function StripeCheckout({ clientSecret, bookingId, total, disabled, onStart, onSettled }: {
+  clientSecret: string; bookingId: string; total: string; disabled: boolean; onStart: () => boolean; onSettled: (uncertain: boolean) => void;
 }) {
   const key = process.env.NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY;
   const host = useRef<HTMLDivElement>(null);
@@ -55,7 +55,7 @@ export function StripeCheckout({ clientSecret, bookingId, total, onPaid }: {
   async function pay(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const connection = connected.current;
-    if (!connection || busy || !ready) return;
+    if (!connection || busy || disabled || !ready || !onStart()) return;
     setBusy(true);
     setError("");
     try {
@@ -64,10 +64,9 @@ export function StripeCheckout({ clientSecret, bookingId, total, onPaid }: {
       const result = await connection.stripe.confirmPayment({
         elements: connection.elements, confirmParams: { return_url: url.href }, redirect: "if_required",
       });
-      if (result.error) setError(result.error.message ?? "We couldn’t complete payment. Try again.");
-      else onPaid();
+      onSettled(!!result.error);
     } catch {
-      setError("We couldn’t reach Stripe. Check your booking status before trying again.");
+      onSettled(true);
     } finally {
       setBusy(false);
     }
@@ -77,7 +76,7 @@ export function StripeCheckout({ clientSecret, bookingId, total, onPaid }: {
   return <form className="cs-stack" aria-label="Stripe test checkout" onSubmit={pay}>
     <Script src="https://js.stripe.com/clover/stripe.js" onReady={() => setScriptReady(true)} onError={() => setError("We couldn’t load Stripe. Reload to try again.")} />
     <div ref={host} />
-    <Feedback loading={!ready && !error ? "Loading secure payment form…" : undefined} error={error} />
-    <div><Button type="submit" disabled={!ready} loading={busy}>Pay {total}</Button></div>
+    <Feedback loading={busy ? "Processing payment" : !ready && !error ? "Loading secure payment form…" : undefined} error={error} />
+    <div className="cs-cta"><Button type="submit" disabled={disabled || !ready} loading={busy}>Pay {total}</Button></div>
   </form>;
 }

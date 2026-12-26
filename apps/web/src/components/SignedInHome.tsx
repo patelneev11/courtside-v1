@@ -31,7 +31,6 @@ export function SignedInHome() {
           {status === "ready" && <nav aria-label="Courtside sections" style={{ display: "flex", flexWrap: "wrap", gap: spacing.md }}>
             <Link href="/book" style={{ minHeight: minTouchTarget }}>Book</Link>
             <Link href="/profile" style={{ minHeight: minTouchTarget }}>Profile</Link>
-            <Link href="/coach" style={{ minHeight: minTouchTarget }}>Coach Dashboard</Link>
           </nav>}
           <ErrorAlert message={status === "error" ? "We couldn’t load your account. Try again." : undefined} />
           {status === "error" && (

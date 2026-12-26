@@ -16,7 +16,7 @@ Set `NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY` to the sandbox publishable key at 
 
 ## Phase 2 contract limits
 
-`src/lib/api.ts` uses the Phase 2 endpoints in PR #11. The directory displays published coach profiles, but the current API still requires a session. Discovery has no radius, distance, court surface, ratings/reviews, or priority-window fields. A booking response supplies a combined fee and no cancellation/refund policy; class-code lookup starts a booking rather than returning a preview. The tennis bag is stored on this device only. Coach schedule writes, student bookings, Stripe Connect onboarding and status, and saved cards need additional API operations.
+`src/lib/api.ts` uses the Phase 2 endpoints in PR #11. The directory displays published coach profiles, but the current API still requires a session. Discovery has no radius, distance, court surface, ratings/reviews, or priority-window fields. A booking response supplies a combined fee and no cancellation/refund policy; class-code lookup starts a booking rather than returning a preview. Cancellation is offered only for integrated court bookings with confirmed provider support; lesson and class bookings have no cancellation capability field. The device-only tennis bag, saved cards, and plan controls are not shown on the default Profile. Coach schedule writes, student bookings, Stripe Connect onboarding and status, and saved cards need additional API operations.
 
 ## API contract used
 

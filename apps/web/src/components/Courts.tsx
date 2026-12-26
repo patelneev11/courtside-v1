@@ -42,7 +42,7 @@ function IntegratedClub({ club, date, part, onChoose }: {
       {slots.map((slot) => {
         const label = time(slot.startsAt, slot.timezone);
         const price = money(slot.priceCents, slot.currency);
-        return <Button key={slot.slotRef} variant="secondary" aria-label={`${label}, ${slot.courtName}, ${club.name}, ${price}`} onPress={() => onChoose({
+        return <Button key={slot.slotRef} variant="secondary" aria-label={`${label} · ${price}, ${slot.courtName}, ${club.name}`} onPress={() => onChoose({
           ...slot, label: `${club.name} · ${slot.courtName}`, place: `${club.city}, ${club.state}`,
           input: { kind: "court", clubId: club.id, slotRef: slot.slotRef },
         })}>{label} · {price}</Button>;
@@ -53,16 +53,16 @@ function IntegratedClub({ club, date, part, onChoose }: {
 
 export function Courts({ city = "", state }: { city?: string; state?: string }) {
   const today = localDate(new Date());
-  const [location, setLocation] = useState(city);
-  const [filter, setFilter] = useState(city);
+  const [location, setLocation] = useState({ city, state: state ?? "" });
+  const [filter, setFilter] = useState(location);
   const [date, setDate] = useState(today);
   const [part, setPart] = useState("any");
   const [selection, setSelection] = useState<Selection>();
-  const results = useResource(() => collect((cursor) => api.clubs({ city: filter, state: filter === city ? state : undefined, cursor })), filter || null);
+  const results = useResource(() => collect((cursor) => api.clubs({ ...filter, cursor })), JSON.stringify(filter));
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setFilter(location.trim());
+    setFilter({ city: location.city.trim(), state: location.state.trim() });
     results.retry();
   }
 
@@ -72,25 +72,25 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
         <Text variant="heading">Find a court</Text>
         <form className="cs-stack" onSubmit={search}>
           <div className="cs-grid">
-            <Input label="Location" value={location} onChangeText={setLocation} placeholder="City" />
+            <Input label="City" value={location.city} onChangeText={(city) => setLocation({ ...location, city })} />
+            <Input label="State" value={location.state} onChangeText={(state) => setLocation({ ...location, state })} />
             <label className="cs-field">Date<input type="date" value={date} onChange={(event) => setDate(event.target.value || today)} /></label>
             <SelectField label="Time of day" value={part} onChange={setPart} options={[["any", "Any time"], ["morning", "Morning"], ["afternoon", "Afternoon"], ["evening", "Evening"]]} />
           </div>
-          <div><Button type="submit">Search courts</Button></div>
+          <div className="cs-cta"><Button type="submit">Search courts</Button></div>
         </form>
       </Panel>
       <ResourceNotice resource={results} loading="Loading courts…" error="We couldn’t load courts. Try again." status={results.data && `${results.data.length} clubs found`} />
-      {!filter && <Text>Enter a city to find courts.</Text>}
       {results.data?.length === 0 && <Panel>
         <Text>No courts match. Try another city or date.</Text>
-        <div><Button variant="secondary" onPress={() => { setLocation(city); setFilter(city); setDate(today); setPart("any"); }}>Clear filters</Button></div>
+        <div className="cs-cta"><Button variant="secondary" onPress={() => { const empty = { city: "", state: "" }; setLocation(empty); setFilter(empty); setDate(today); setPart("any"); }}>Clear filters</Button></div>
       </Panel>}
       {results.data?.map((club) => <Panel key={club.id}>
         <Text variant="subheading">{club.name}</Text>
         <Text>{club.city}, {club.state}</Text>
         {club.bookingMode === "external_link" ? <>
           <div><Badge>Books on club site</Badge></div>
-          {club.externalBookingUrl?.startsWith("https://") && <div><a className="cs-link cs-action" target="_blank" rel="noopener noreferrer" href={club.externalBookingUrl}>Book on {club.name} site</a></div>}
+          {club.externalBookingUrl?.startsWith("https://") && <div className="cs-cta"><a className="cs-link cs-action" target="_blank" rel="noopener noreferrer" href={club.externalBookingUrl}>Book on {club.name} site</a></div>}
           <Text>Courtside doesn’t take payment or confirm this booking.</Text>
         </> : <IntegratedClub club={club} date={date} part={part} onChoose={setSelection} />}
       </Panel>)}

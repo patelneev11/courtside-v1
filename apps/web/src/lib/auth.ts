@@ -2,7 +2,7 @@
 const API = "/api/v1";
 
 export class AuthError extends Error {
-  constructor(public code: string) {
+  constructor(public code: string, public status?: number, public retryAfter?: string, public details?: unknown) {
     super(code);
   }
 }
@@ -14,7 +14,8 @@ export async function request(path: string, init?: RequestInit) {
   const response = await fetch(`${API}${path}`, init);
   if (response.ok) return response;
   const payload = await response.json().catch(() => null);
-  throw new AuthError(payload?.error?.code ?? (response.status === 429 ? "RATE_LIMITED" : "UNKNOWN"));
+  throw new AuthError(response.status === 429 ? "RATE_LIMITED" : payload?.error?.code ?? "UNKNOWN",
+    response.status, response.headers.get("Retry-After") ?? undefined, payload?.error?.details);
 }
 
 function post(path: string, body: object, headers?: Record<string, string>) {

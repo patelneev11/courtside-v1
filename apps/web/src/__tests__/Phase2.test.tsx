@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { webcrypto } from "node:crypto";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/AppShell";
@@ -6,15 +7,23 @@ import { Book } from "@/components/Book";
 import { Bookings } from "@/components/Bookings";
 import { Classes } from "@/components/Classes";
 import { CoachDashboard } from "@/components/CoachDashboard";
-import { CoachDirectory } from "@/components/Coaches";
+import { CoachDetails, CoachDirectory } from "@/components/Coaches";
 import { Courts } from "@/components/Courts";
 import { money } from "@/components/Phase2";
+import { Profile } from "@/components/Profile";
 import { CoachCard, PlayerCard } from "@/components/ProfileCards";
 import { TennisBag } from "@/components/TennisBag";
 import type { Account, Booking, Club, CoachProfile, CourtSlot, PlayerProfile } from "@/lib/api";
 
 const route = vi.hoisted(() => ({ path: "/book", router: { replace: vi.fn() } }));
 vi.mock("next/navigation", () => ({ usePathname: () => route.path, useRouter: () => route.router }));
+vi.mock("next/script", async () => {
+  const { useEffect } = await import("react");
+  return { default: function Script({ onReady }: { onReady: () => void }) {
+    useEffect(() => { onReady(); }, [onReady]);
+    return null;
+  } };
+});
 
 const startsAt = "2099-07-16T14:00:00Z";
 const endsAt = "2099-07-16T15:00:00Z";
@@ -62,6 +71,7 @@ function backend(routes: Routes) {
 
 beforeEach(() => {
   route.path = "/book";
+  vi.stubGlobal("crypto", webcrypto);
   Object.assign(HTMLDialogElement.prototype, {
     close(this: HTMLDialogElement) { this.removeAttribute("open"); },
     showModal(this: HTMLDialogElement) { this.setAttribute("open", ""); },
@@ -71,8 +81,10 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   route.router.replace.mockClear();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 it.each([
@@ -90,7 +102,8 @@ it("waits for session, exposes one active navigation item and moves between Book
   expect(screen.getByText("Checking your session…")).toBeTruthy();
   expect(screen.queryByRole("navigation")).toBeNull();
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getAllByRole("link")).toHaveLength(6);
+  expect(within(nav).getAllByRole("link")).toHaveLength(3);
+  expect(within(nav).getByRole("link", { name: "Coach Dashboard" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Book", current: "page" })).toBeTruthy();
   expect(screen.getByRole("main")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Skip to content" }).getAttribute("href")).toBe("#app-content");
@@ -121,14 +134,17 @@ it("finds an integrated court and uses the server total; link-only clubs open ou
   expect(link.getAttribute("target")).toBe("_blank");
   expect(screen.getByText("Books on club site")).toBeTruthy();
   expect(fetch.mock.calls.some(([url]) => url.includes("/clubs/external/availability"))).toBe(false);
-  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis, \$24\.00/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /\$24\.00, Court 3, Metro Tennis/ }));
   await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
   expect(await screen.findByRole("heading", { name: "Review and pay" })).toBeTruthy();
   expect(screen.getByText("$27.50")).toBeTruthy();
   expect(await screen.findByText("Booking fees (Qualis)")).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Check status" }));
-  expect(await screen.findByRole("heading", { name: "Confirmed" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Confirmed" })).toBe(document.activeElement);
+  expect(screen.getByRole("link", { name: "View my bookings" }).getAttribute("href")).toBe("/bookings");
+  await userEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.getByRole("button", { name: "Search courts" })).toBeTruthy();
 });
 
 it("uses the accessible Grand Slam lock when the server denies access, with no payment", async () => {
@@ -173,16 +189,15 @@ it("reloads availability after a slot conflict when searching with the same filt
   expect(screen.queryByRole("button", { name: /Court 3, Metro Tennis/ })).toBeNull();
 });
 
-it("filters published coach cards by hourly rate", async () => {
+it("shows published coach rates without filtering by price", async () => {
   backend({ "/coaches": () => page(coach) });
   render(<CoachDirectory standalone />);
-  expect(await screen.findByRole("link", { name: /Ace Coach, Austin, TX, from \$60/ })).toBeTruthy();
-  await userEvent.selectOptions(screen.getByLabelText("Price range"), "75+");
-  expect(screen.queryByText("Ace Coach")).toBeNull();
-  expect(screen.getByText("No coaches nearby yet. Try another city.")).toBeTruthy();
+  const card = await screen.findByRole("link", { name: /Ace Coach.*From \$60\.00\s*\/hr/ });
+  expect(within(card).getByText("PTR")).toBeTruthy();
+  expect(screen.queryByLabelText("Price range")).toBeNull();
 });
 
-it("trims pasted class codes without changing their case and keeps the key on retry", async () => {
+it("trims pasted class codes without changing their case and rotates the key after a definitive refusal", async () => {
   const fetch = backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": () => fail("CLASS_CODE_NOT_FOUND", 404) });
   render(<Classes />);
   expect(await screen.findByText("You haven’t joined a class. Enter the code from your coach.")).toBeTruthy();
@@ -194,15 +209,19 @@ it("trims pasted class codes without changing their case and keeps the key on re
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
   expect(await screen.findByText("That code didn’t match a class. Check it and try again.")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"))).toHaveLength(2));
   const calls = fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"));
-  expect(calls).toHaveLength(2);
   expect(calls[0][1]?.body).toBe(JSON.stringify({ code: "aCe" }));
-  expect(calls[1][1]?.headers).toEqual(calls[0][1]?.headers);
+  const keys = fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"))
+    .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys[1]).not.toBe(keys[0]);
 });
 
 it.each(["failed", "pending"] as const)("starts a fresh class join after a %s booking fails", async (status) => {
   const joined: Booking = { ...booking, item: { kind: "class", classId: "class" }, status, paymentState: "failed" };
-  const join = vi.fn().mockReturnValueOnce(joined).mockReturnValueOnce({ ...joined, status: "confirmed", paymentState: "not_required" });
+  const join = vi.fn().mockReturnValueOnce(joined).mockReturnValueOnce({
+    ...joined, status: "confirmed", paymentState: "not_required", pricing: { currency: "USD", subtotalCents: 0, feeCents: 0, totalCents: 0 },
+  });
   const fetch = backend({
     "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": join,
     "/bookings/booking": () => ({ ...joined, status: "failed" }),
@@ -214,7 +233,9 @@ it.each(["failed", "pending"] as const)("starts a fresh class join after a %s bo
   expect(await screen.findByRole("heading", { name: "Failed" })).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Back to classes" }));
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
-  expect(await screen.findByRole("heading", { name: "Confirmed" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Confirmed" })).toBe(document.activeElement);
+  expect(screen.queryByText("Total")).toBeNull();
+  expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   const keys = fetch.mock.calls.filter(([url]) => url.endsWith("/classes/join-by-code"))
     .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
   expect(keys).toHaveLength(2);
@@ -226,6 +247,7 @@ it.each(["failed", "pending"] as const)("starts a fresh class join after a %s bo
 it("opens a named cancellation dialog and uses the server's cancellation-pending status", async () => {
   backend({
     "/bookings": () => page(booking), "/bookings/booking": () => booking,
+    "/clubs": () => page(club),
     "POST /bookings/booking/cancel": () => ({ ...booking, status: "cancellation_pending" }),
   });
   render(<Bookings />);
@@ -239,13 +261,211 @@ it("opens a named cancellation dialog and uses the server's cancellation-pending
 });
 
 it("does not claim cancellation succeeded after a policy refusal", async () => {
-  backend({ "/bookings/booking": () => booking, "POST /bookings/booking/cancel": () => fail("CANCELLATION_NOT_ALLOWED", 409) });
+  backend({ "/bookings/booking": () => booking, "/clubs": () => page(club), "POST /bookings/booking/cancel": () => fail("CANCELLATION_NOT_ALLOWED", 409) });
   render(<Bookings initialId="booking" />);
   await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
   await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
   expect(await screen.findByText("The booking provider doesn’t allow this cancellation.")).toBeTruthy();
   await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep booking" }));
   expect(screen.getByRole("heading", { name: "Confirmed" })).toBeTruthy();
+});
+
+it("browses unfiltered courts and submits independent city and state filters", async () => {
+  const fetch = backend({ "/clubs": () => page() });
+  render(<Courts />);
+  await screen.findByText("No courts match. Try another city or date.");
+  expect(fetch.mock.calls[0][0]).toBe("/api/v1/clubs");
+  await userEvent.type(screen.getByLabelText("State"), "TX");
+  await userEvent.click(screen.getByRole("button", { name: "Search courts" }));
+  await waitFor(() => expect(fetch.mock.calls.at(-1)?.[0]).toBe("/api/v1/clubs?state=TX"));
+  await userEvent.type(screen.getByLabelText("City"), "Austin");
+  await userEvent.click(screen.getByRole("button", { name: "Search courts" }));
+  await waitFor(() => expect(fetch.mock.calls.at(-1)?.[0]).toBe("/api/v1/clubs?city=Austin&state=TX"));
+});
+
+it("links coach detail back to the Coaches tab and exposes the selected lesson slot", async () => {
+  backend({ "/coaches/account": () => coach,
+    "/coaches/account/availability": () => ({ ...page({ ...slot, durationMinutes: 60, bookable: true }), timezone: "UTC" }) });
+  const view = render(<CoachDetails id="account" />);
+  expect(screen.getByRole("link", { name: "Back to coaches" }).getAttribute("href")).toBe("/book?tab=coaches");
+  const lesson = await screen.findByRole("button", { name: /2:00 PM,.*60 minutes/, pressed: false });
+  await userEvent.click(lesson);
+  expect(screen.getByRole("button", { name: /2:00 PM,.*60 minutes/, pressed: true })).toBe(lesson);
+  await userEvent.click(screen.getByRole("button", { name: "Book lesson" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Lesson with Ace Coach" }));
+  view.unmount();
+  backend({ "/coaches": () => page() });
+  render(<Book initialTab="Coaches" />);
+  expect(screen.getByRole("tab", { name: "Coaches", selected: true })).toBeTruthy();
+});
+
+it.each([false, true])("shows only shipped navigation and checks for a coach profile (%s)", async (hasCoachProfile) => {
+  backend({ "/me": () => ({ ...account, roles: ["player"] }),
+    "/profiles/coach/me": () => hasCoachProfile ? coach : fail("FORBIDDEN", 403) });
+  render(<AppShell><p>Protected</p></AppShell>);
+  const nav = await screen.findByRole("navigation");
+  if (hasCoachProfile) await within(nav).findByRole("link", { name: "Coach Dashboard" });
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent))
+    .toEqual(hasCoachProfile ? ["Book", "Profile", "Coach Dashboard"] : ["Book", "Profile"]);
+});
+
+it("persists the ambiguous booking key across remounts and blocks new targets", async () => {
+  const create = vi.fn(() => { throw new TypeError("Network failure"); });
+  backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": create,
+    "/classes": () => page(), "/bookings": () => page() });
+  const view = render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  await screen.findByText(/Don’t book again/);
+  const stored = sessionStorage.getItem("courtside:attempts:")!;
+  expect(JSON.parse(stored)[0]).toMatchObject({ key: expect.any(String), target: JSON.stringify(booking.item) });
+  view.unmount();
+  render(<Classes />);
+  await userEvent.type(screen.getByLabelText("Class code"), "NewCode");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Find class" }).disabled).toBe(true);
+  expect(screen.getByRole("link", { name: "View my bookings" }).getAttribute("href")).toBe("/bookings");
+  expect(sessionStorage.getItem("courtside:attempts:")).toBe(stored);
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a class-code attempt locked on a 5xx response, including after remount", async () => {
+  const join = vi.fn(() => fail("BOOKING_PROVIDER_UNAVAILABLE", 503));
+  backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": join });
+  const first = render(<Classes />);
+  await userEvent.type(screen.getByLabelText("Class code"), "PrivateCode");
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  await screen.findByText(/Don’t book again/);
+  const stored = sessionStorage.getItem("courtside:attempts:")!;
+  expect(stored).not.toContain("PrivateCode");
+  first.unmount();
+  render(<Classes />);
+  await userEvent.type(screen.getByLabelText("Class code"), "PrivateCode");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Find class" }).disabled).toBe(true);
+  expect(sessionStorage.getItem("courtside:attempts:")).toBe(stored);
+  expect(join).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["AGE_INELIGIBLE", 403, "This account doesn’t meet the age requirements for this booking."],
+  ["ROLE_INELIGIBLE", 403, "This account’s role can’t make this booking."],
+  ["CLASS_FULL", 409, "This class is full."],
+  ["BOOKING_UNAVAILABLE", 409, "This class no longer has a spot available."],
+  ["RATE_LIMITED", 429, "Too many attempts. Try again in 30 seconds."],
+])("distinguishes %s class refusals", async (code, status, message) => {
+  backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": () =>
+    Response.json({ error: { code } }, { status, headers: { "Retry-After": "30" } }),
+  });
+  render(<Classes />);
+  await userEvent.type(screen.getByLabelText("Class code"), "aCe");
+  await userEvent.click(screen.getByRole("button", { name: "Find class" }));
+  expect(await screen.findByText(message)).toBeTruthy();
+});
+
+it("hides cancellation when the club does not support it", async () => {
+  const fetch = backend({ "/bookings/booking": () => booking,
+    "/clubs": () => page({ ...club, capabilities: { ...club.capabilities, supportsCancel: false } }) });
+  render(<Bookings initialId={booking.id} />);
+  await screen.findByRole("heading", { name: "Confirmed" });
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/clubs", { cache: "no-store" }));
+  expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull();
+});
+
+it("locks ambiguous cancellation, including after the dialog is closed", async () => {
+  const cancel = vi.fn(() => fail("BOOKING_PROVIDER_UNAVAILABLE", 503));
+  backend({ "/bookings/booking": () => booking, "/clubs": () => page(club), "POST /bookings/booking/cancel": cancel });
+  render(<Bookings initialId={booking.id} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel booking" }));
+  await dialog.findByText("Cancellation is being confirmed.");
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Cancel booking" }).disabled).toBe(true);
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Keep booking" }).disabled).toBe(true);
+  await userEvent.click(dialog.getByRole("button", { name: "Check cancellation status" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Close dialog" }));
+  expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull();
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it.each(["create", "cancel"])("shows Retry-After for a rate-limited booking %s without leaving an ambiguity lock", async (operation) => {
+  const limited = vi.fn(() => Response.json({ error: { code: "RATE_LIMITED" } }, { status: 429, headers: { "Retry-After": "45" } }));
+  const fetch = backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot),
+    "/bookings/booking": () => booking, "POST /bookings": limited, "POST /bookings/booking/cancel": limited });
+  if (operation === "create") {
+    render(<Courts />);
+    await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    await screen.findByText("Too many attempts. Try again in 45 seconds.");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue to payment" }).disabled).toBe(false);
+  } else {
+    render(<Bookings initialId={booking.id} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel booking" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel booking" }));
+    await dialog.findByText("Too many attempts. Try again in 45 seconds.");
+    expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Keep booking" }).disabled).toBe(false);
+  }
+  const write = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+  expect(new Headers(write?.[1]?.headers).get("X-CSRF-Token")).toBe("session-csrf");
+  expect(limited).toHaveBeenCalledTimes(1);
+});
+
+it("announces a new review total and waits for an authoritative read before allowing another payment", async () => {
+  vi.stubEnv("NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_mock");
+  let settle!: (result: { error: { message: string } }) => void;
+  const confirmPayment = vi.fn(() => new Promise((resolve) => { settle = resolve; }));
+  vi.stubGlobal("Stripe", () => ({ confirmPayment, elements: () => ({ create: () => ({
+    on: (event: string, handler: () => void) => { if (event === "ready") handler(); }, mount: vi.fn(), destroy: vi.fn(),
+  }) }) }));
+  const pending = { ...booking, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "intent_secret_test" },
+    pricing: { ...booking.pricing, subtotalCents: 2700, totalCents: 3050 } };
+  const read = vi.fn().mockReturnValueOnce(fail("UNKNOWN", 500))
+    .mockReturnValueOnce({ ...pending, retryable: true, failureReason: "payment_declined" });
+  backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": () => pending,
+    "/bookings/booking": read });
+  render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  expect((await screen.findByText("The price changed to $30.50. Review and pay again.")).getAttribute("role")).toBe("status");
+  await userEvent.click(await screen.findByRole("button", { name: "Pay $30.50" }));
+  expect(screen.getByText("Processing payment").getAttribute("role")).toBe("status");
+  settle({ error: { message: "Raw Stripe details" } });
+  await screen.findByText("We couldn’t check your booking status. Try again.");
+  expect(screen.queryByText("Raw Stripe details")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Pay $30.50" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check status" }));
+  await screen.findByText("Your card was declined. Try another card.");
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Pay $30.50" })).disabled).toBe(false);
+  expect(confirmPayment).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("omits unshipped controls on Profile and styles the rating metrics", async () => {
+  backend({ "/me": () => account, "/profiles/player/me": () => player, "/profiles/coach/me": () => coach,
+    "/me/entitlements": () => ({ playerMembership: { tier: "qualis", billing: {} }, coachMembership: null }),
+  });
+  render(<AppShell><Profile plans={false} /></AppShell>);
+  expect((await screen.findByText("3.4")).className).toBe("cs-metric");
+  expect(screen.getByText("1500").className).toBe("cs-metric");
+  await screen.findByText("No active player trial.");
+  expect(screen.queryByText(/Saved cards|Tennis bag|See plans/i)).toBeNull();
+});
+
+it.each([true, false])("focuses the first invalid profile field, or the alert when no details are present (%s)", async (hasDetails) => {
+  backend({ "/profiles/player/me": () => player, "PUT /profiles/player/me": () => Response.json({
+    error: { code: "VALIDATION_ERROR", details: hasDetails ? { fieldErrors: { selfReportedUtr: ["Out of range"] } } : {} },
+  }, { status: 400 }) });
+  render(<PlayerCard />);
+  await userEvent.click(await screen.findByRole("button", { name: "Edit player card" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  const alert = await screen.findByText("Check your entries and try again.");
+  const utr = screen.getByLabelText("UTR (self-reported)");
+  expect(document.activeElement).toBe(hasDetails ? utr : alert);
+  if (hasDetails) {
+    expect(utr.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(utr.getAttribute("aria-describedby")!)?.textContent).toBe("Check this value and try again.");
+  } else {
+    expect(utr.hasAttribute("aria-invalid")).toBe(false);
+  }
 });
 
 it("keeps server-owned ratings read-only and confirms discarding dirty edits", async () => {
@@ -282,7 +502,7 @@ it("stores rackets on the current device and allows removal", async () => {
   await userEvent.type(screen.getByRole("textbox", { name: "Racket" }), "Blade");
   await userEvent.click(screen.getByRole("button", { name: "Save racket" }));
   expect(screen.getByRole("heading", { name: "Blade" })).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: "Remove Blade" }));
+  await userEvent.click(screen.getByRole("button", { name: "Remove racket: Blade" }));
   await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove racket" }));
   expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
 });
@@ -296,10 +516,10 @@ it.each(["add", "edit", "remove"])("preserves another tab's changes on racket %s
   await screen.findByRole("heading", { name: "Blade" });
   localStorage.setItem(key, JSON.stringify([existing, other]));
   if (action === "remove") {
-    await userEvent.click(screen.getByRole("button", { name: "Remove Blade" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove racket: Blade" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove racket" }));
   } else {
-    await userEvent.click(screen.getByRole("button", { name: action === "add" ? "Add racket" : "Edit Blade" }));
+    await userEvent.click(screen.getByRole("button", { name: action === "add" ? "Add racket" : "Edit racket: Blade" }));
     const name = screen.getByRole("textbox", { name: "Racket" });
     await userEvent.clear(name);
     await userEvent.type(name, "Pro Staff");

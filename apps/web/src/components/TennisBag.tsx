@@ -55,8 +55,8 @@ export function TennisBag({ userId }: { userId: string }) {
       <Text variant="subheading">{item.name}</Text>
       {(item.strings || item.tension) && <Text>{[item.strings, item.tension && `${item.tension} ${item.unit}`].filter(Boolean).join(" · ")}</Text>}
       {!editor && <div className="cs-row">
-        <Button variant="secondary" aria-label={`Edit ${item.name}`} onPress={() => setEditor(item)}>Edit racket</Button>
-        <Button variant="ghost" aria-label={`Remove ${item.name}`} onPress={() => setRemoving(item)}>Remove racket</Button>
+        <Button variant="secondary" aria-label={`Edit racket: ${item.name}`} onPress={() => setEditor(item)}>Edit racket</Button>
+        <Button variant="ghost" aria-label={`Remove racket: ${item.name}`} onPress={() => setRemoving(item)}>Remove racket</Button>
       </div>}
     </div>)}
     {rackets && !editor && <div><Button variant="secondary" onPress={() => setEditor("new")}>Add racket</Button></div>}

@@ -8,7 +8,6 @@ import { api } from "@/lib/api";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Panel, planName, ResourceNotice, useResource } from "./Phase2";
 import { CoachCard, PlayerCard } from "./ProfileCards";
-import { TennisBag } from "./TennisBag";
 
 function Membership({ plans }: { plans: boolean }) {
   const memberships = useResource(api.entitlements, "memberships");
@@ -33,11 +32,7 @@ function Membership({ plans }: { plans: boolean }) {
         </div>
         <Text>Plan prices and changes aren’t available here yet.</Text>
         <div><Link className="cs-link" href="/profile">Back to profile</Link></div>
-      </> : <>
-        <Text variant="subheading">Saved cards</Text>
-        <Text>Saved cards aren’t available to manage here yet.</Text>
-        <div><Link className="cs-link cs-action" href="/profile?view=plans">See plans</Link></div>
-      </>}
+      </> : null}
     </>}
   </Panel>;
 }
@@ -66,12 +61,11 @@ export function Profile({ plans }: { plans: boolean }) {
     {plans ? <Membership plans /> : <>
       {account.roles.includes("player") && <PlayerCard />}
       {account.roles.includes("coach") && <CoachCard isMinor={account.isMinor} />}
-      {account.roles.includes("player") && <TennisBag key={account.id} userId={account.id} />}
       <Membership plans={false} />
       <Panel>
         <Text variant="heading">Account</Text>
         <Text>{account.email}</Text>
-        <div><Button variant="secondary" loading={busy} onPress={signOut}>Sign out</Button></div>
+        <div className="cs-cta"><Button variant="secondary" loading={busy} onPress={signOut}>Sign out</Button></div>
         <Feedback loading={busy ? "Signing out…" : undefined} error={error} />
       </Panel>
     </>}

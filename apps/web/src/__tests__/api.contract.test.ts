@@ -51,3 +51,11 @@ it("does not write without a cookie session CSRF token", async () => {
   await expect(api.savePlayer({ displayName: "Ace" })).rejects.toMatchObject({ code: "CSRF_INVALID" });
   expect(fetch).toHaveBeenCalledOnce();
 });
+
+it("preserves Retry-After even when a booking rate limit has no JSON error envelope", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "session-token" }))
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "30" } }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.createBooking({ kind: "class", classId: "class" }, "attempt"))
+    .rejects.toMatchObject({ code: "RATE_LIMITED", status: 429, retryAfter: "30" });
+});

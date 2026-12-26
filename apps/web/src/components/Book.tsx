@@ -13,11 +13,11 @@ import { optionalProfile, useResource } from "./Phase2";
 const tabs = ["Courts", "Coaches", "Classes"] as const;
 type Tab = typeof tabs[number];
 
-export function Book() {
+export function Book({ initialTab = "Courts" }: { initialTab?: Tab }) {
   const account = useAccount();
   const profile = useResource(() => optionalProfile(api.player), account?.roles.includes("player") ? account.id : null);
-  const [tab, setTab] = useState<Tab>("Courts");
-  const [visited, setVisited] = useState<Tab[]>(["Courts"]);
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [visited, setVisited] = useState<Tab[]>([initialTab]);
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
 
   function activate(next: Tab) {

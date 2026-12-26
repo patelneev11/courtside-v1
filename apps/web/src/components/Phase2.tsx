@@ -49,6 +49,12 @@ export function Feedback({ loading, error, status }: { loading?: string; error?:
   return <><div role="status" className="cs-status">{loading ?? status}</div><ErrorAlert message={error} /></>;
 }
 
+export function StepTitle({ children }: { children: string }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [children]);
+  return <h2 className="cs-step-title" tabIndex={-1} ref={heading}>{children}</h2>;
+}
+
 export function ResourceNotice({ resource, loading, error, status }: {
   resource: { loading: boolean; error: unknown; retry: () => void }; loading: string; error: string; status?: string;
 }) {
@@ -62,20 +68,22 @@ export function Panel({ children }: { children: ReactNode }) {
   return <Card><div className="cs-stack">{children}</div></Card>;
 }
 
-export function SelectField({ label, name, value, defaultValue, onChange, options }: {
+export function SelectField({ label, name, value, defaultValue, onChange, options, error }: {
   label: string; name?: string; value?: string; defaultValue?: string; onChange?: (value: string) => void;
-  options: readonly (string | readonly [string, string])[];
+  options: readonly (string | readonly [string, string])[]; error?: string;
 }) {
-  return <label className="cs-field">{label}<select name={name} value={value} defaultValue={defaultValue} onChange={(event) => onChange?.(event.target.value)}>
+  const id = useId();
+  return <div className="cs-field"><label htmlFor={id}>{label}</label><select id={id} name={name} value={value} defaultValue={defaultValue}
+    aria-invalid={!!error || undefined} aria-describedby={error ? `${id}-error` : undefined} onChange={(event) => onChange?.(event.target.value)}>
     {options.map((option) => {
       const [key, text] = typeof option === "string" ? [option, option] : option;
       return <option key={key} value={key}>{text}</option>;
     })}
-  </select></label>;
+  </select>{error && <span id={`${id}-error`} className="cs-field-error">{error}</span>}</div>;
 }
 
-export function Confirm({ title, children, confirm, busy, onConfirm, onClose }: {
-  title: string; children: ReactNode; confirm: string; busy?: boolean; onConfirm: () => void; onClose: () => void;
+export function Confirm({ title, children, confirm, busy, locked, onConfirm, onClose }: {
+  title: string; children: ReactNode; confirm: string; busy?: boolean; locked?: boolean; onConfirm: () => void; onClose: () => void;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -91,9 +99,9 @@ export function Confirm({ title, children, confirm, busy, onConfirm, onClose }: 
     <div className="cs-stack">
       <h2 id={id}>{title}</h2>
       {children}
-      <div className="cs-row">
-        <Button variant="secondary" disabled={busy} onPress={onClose}>{title === "Cancel this booking?" ? "Keep booking" : "Go back"}</Button>
-        <Button loading={busy} onPress={onConfirm}>{busy ? "Cancelling" : confirm}</Button>
+      <div className="cs-row cs-cta">
+        <Button variant="secondary" disabled={busy || locked} onPress={onClose}>{title === "Cancel this booking?" ? "Keep booking" : "Go back"}</Button>
+        <Button loading={busy} disabled={locked} onPress={onConfirm}>{busy ? "Cancelling" : confirm}</Button>
       </div>
     </div>
   </dialog>;

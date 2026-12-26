@@ -24,6 +24,7 @@ const contextOperation = (kind: string, id: string) => `block-context:${kind}:${
 const namespace = "phase3:";
 const runLocality = "phase3:gauntlet-locality";
 const mutationLock = "hashtextextended('courtside-phase3-mutations', 0)";
+const pilotAlgorithmVersion = "elo-v1";
 
 export class PostgresCompeteStore implements CompeteStore {
   constructor(private readonly appPool: Pool, private readonly servicePool: Pool, private readonly payments?: SandboxEnrollmentPayments) {}
@@ -161,13 +162,14 @@ export class PostgresCompeteStore implements CompeteStore {
           const row = await one<Player>(`SELECT u.id, (NOT u.is_minor AND u.age_screened_at IS NOT NULL) adult,
             'Player' "displayName",
             p.city, p.state, COALESCE((SELECT h.rating_before FROM app.rating_history h
-              WHERE h.player_id=u.id AND h.algorithm_version=$2 ORDER BY h.rated_matches,h.id LIMIT 1),
+              WHERE h.player_id=u.id AND h.algorithm_version IN ($2,$3)
+              ORDER BY h.rated_matches,(h.algorithm_version=$2) DESC,h.id LIMIT 1),
               CASE WHEN pp.courtside_rating IN (1300,1400,1500,1600) AND pp.rating_confidence='provisional'
                 THEN pp.courtside_rating END, 1500)::float8 seed
             FROM app.users u JOIN app.player_profiles pp ON pp.user_id=u.id
             LEFT JOIN app.partner_preferences p ON p.player_id=u.id AND p.is_active
             WHERE u.id=$1
-              AND EXISTS (SELECT FROM app.user_roles WHERE user_id=u.id AND role='player')`, id, algorithmVersion);
+              AND EXISTS (SELECT FROM app.user_roles WHERE user_id=u.id AND role='player')`, id, algorithmVersion, pilotAlgorithmVersion);
           if (row && id === actorId) {
             const profile = await app.one<{ displayName: string | null; city: string | null; state: string | null }>(
               `SELECT display_name "displayName", home_city city, home_state state
@@ -343,8 +345,12 @@ export class PostgresCompeteStore implements CompeteStore {
         const entries = await app.list<RatingEntry>(`
           SELECT match_id "matchId",applied_at "appliedAt",algorithm_version "algorithmVersion",
             rating_before::float8 "ratingBefore",rating_after::float8 "ratingAfter",rated_matches "ratedMatches",confidence
-          FROM app.rating_history WHERE player_id=$1 AND algorithm_version=$2
-          ORDER BY applied_at DESC, id DESC LIMIT $3 OFFSET $4`, playerId, algorithmVersion, page.limit + 1, page.offset);
+          FROM (
+            SELECT DISTINCT ON (match_id) id,match_id,applied_at,algorithm_version,rating_before,rating_after,rated_matches,confidence
+            FROM app.rating_history WHERE player_id=$1 AND algorithm_version IN ($2,$3)
+            ORDER BY match_id,(algorithm_version=$2) DESC,applied_at DESC,id DESC
+          ) history ORDER BY applied_at DESC,id DESC LIMIT $4 OFFSET $5`,
+        playerId, algorithmVersion, pilotAlgorithmVersion, page.limit + 1, page.offset);
         return {
           ...(profile ?? { courtsideRating: 1500, ratingConfidence: "provisional" }),
           items: entries.slice(0, page.limit),

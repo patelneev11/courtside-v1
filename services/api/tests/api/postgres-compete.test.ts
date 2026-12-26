@@ -171,6 +171,10 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
     const history = "/profiles/player/me/rating-history";
     const actor = await store.getAccount(a);
     const { rows: [entry] } = await setup.query('SELECT rating_before::float8 "ratingBefore" FROM app.rating_history WHERE player_id=$1', [a]);
+    await setup.query(`INSERT INTO app.rating_history
+      (player_id,match_id,algorithm_version,rating_before,rating_after,rated_matches,confidence)
+      VALUES ($1,$2,'elo-v1',1400,1416,1,'provisional')`, [a, match]);
+    await setup.query("UPDATE app.rating_history SET algorithm_version='elo-v1' WHERE player_id=$1 AND match_id=$2", [b, match]);
     const serviceUnavailable = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL });
     await serviceUnavailable.end();
     const locker = await setup.connect();
@@ -182,7 +186,7 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0003", () 
         name: "history", ids: [], input: undefined, page: { offset: 0, limit: 1, cursor: String },
       })).body)
         .toMatchObject({ items: [{ matchId: match, ratingBefore: entry.ratingBefore }], nextCursor: null });
-      expect((await request(history, b, 200)).items).toMatchObject([{ ratingBefore: 1600 }]);
+      expect((await request(history, b, 200)).items).toMatchObject([{ ratingBefore: 1600, algorithmVersion: "elo-v1" }]);
       expect((await request(history, c, 200)).items).toEqual([]);
     } finally {
       await locker.query("ROLLBACK");

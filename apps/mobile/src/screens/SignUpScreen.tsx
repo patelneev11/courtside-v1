@@ -2,10 +2,10 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { findNodeHandle, AccessibilityInfo, Platform, Pressable, View, type TextInput } from "react-native";
 import { Alert, Button, Card, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
-import { signUp, type Account, type SignUpRole } from "../api/auth";
+import { ApiError, signUp, type Account, type SignUpRole } from "../api/auth";
 import { AuthInput } from "./AuthInput";
 import { RouteHeading } from "./RouteHeading";
-import { birthDateError, birthDateHelp, emailError, nameError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
+import { ageIneligibleMessage, birthDateError, birthDateHelp, emailError, nameError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
 
 const roles = [
   { value: "player", label: "I'm a player", description: "Book courts, lessons and classes." },
@@ -13,7 +13,21 @@ const roles = [
 ] as const;
 const roleBorderWidths = { selected: 2, unselected: 1 };
 
-export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (account: Account, role: SignUpRole) => void; onSwitch: () => void }) {
+export function SignupAgeNotice({ onSignIn }: { onSignIn: () => void }) {
+  return (
+    <View style={{ gap: spacing.lg }}>
+      <RouteHeading>Sign-up unavailable</RouteHeading>
+      <Alert variant="error">{ageIneligibleMessage}</Alert>
+      <Button variant="ghost" onPress={onSignIn}>Go to Sign in</Button>
+    </View>
+  );
+}
+
+export function SignUpScreen({ onCreated, onAgeBlocked, onSwitch }: {
+  onCreated: (account: Account, role: SignUpRole) => void;
+  onAgeBlocked: () => void;
+  onSwitch: () => void;
+}) {
   const theme = useTheme();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -26,7 +40,7 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (account: Acc
   const birthDateInput = useRef<TextInput>(null);
   const roleInput = useRef<View>(null);
   const coachInput = useRef<View>(null);
-  const { loading, error, fields, editField, submit } = useAuthForm((field) => {
+  const { loading, error, errorCode, clearError, fields, editField, submit } = useAuthForm((field) => {
     const target = { name: nameInput, email: emailInput, password: passwordInput, dateOfBirth: birthDateInput, role: roleInput }[field].current;
     if (field === "role" && Platform.OS !== "web") {
       const handle = findNodeHandle(role === "coach" ? coachInput.current : roleInput.current);
@@ -41,6 +55,7 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (account: Acc
   function selectRole(value: SignUpRole) {
     setRole(value);
     editField("role");
+    if (errorCode === "ROLE_INELIGIBLE" && value === "player") clearError();
   }
 
   function handleRoleKeyDown(event: KeyboardEvent, index: number) {
@@ -66,7 +81,14 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (account: Acc
       },
       async () => {
         if (!role) return;
-        const account = await signUp({ name: name.trim(), email: email.trim(), password, role, dateOfBirth });
+        let account: Account;
+        try {
+          account = await signUp({ name: name.trim(), email: email.trim(), password, role, dateOfBirth });
+        } catch (cause) {
+          if (!(cause instanceof ApiError && cause.code === "AGE_INELIGIBLE")) throw cause;
+          onAgeBlocked();
+          return;
+        }
         onCreated(account, role);
       },
     );
@@ -76,6 +98,16 @@ export function SignUpScreen({ onCreated, onSwitch }: { onCreated: (account: Acc
     <View style={{ gap: spacing.lg }}>
       <RouteHeading>Create your account</RouteHeading>
       {error && <Alert variant="error">{error}</Alert>}
+      {errorCode === "ROLE_INELIGIBLE" && (
+        <Button variant="secondary" onPress={() => {
+          selectRole("player");
+          if (Platform.OS === "web") roleInput.current?.focus();
+          else {
+            const handle = findNodeHandle(roleInput.current);
+            if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
+          }
+        }}>Sign up as a player</Button>
+      )}
       <Card>
         <View style={{ gap: spacing.md }}>
           <AuthInput

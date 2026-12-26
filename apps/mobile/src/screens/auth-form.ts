@@ -8,6 +8,7 @@ const invalidEmail = "Enter an email address, like name@example.com.";
 
 export const passwordHelp = "Use 12–128 characters.";
 export const birthDateHelp = "Use YYYY-MM-DD. We use this to check age eligibility.";
+export const ageIneligibleMessage = "You must be at least 13 to create a Courtside account.";
 export const nameError = (value: string) => value.trim() ? undefined : "Enter your name.";
 export function passwordError(value: string, form: "signup" | "login") {
   if (!value) return "Enter your password.";
@@ -20,7 +21,12 @@ export function birthDateError(value: string) {
   if (!value) return "Enter your date of birth.";
   if (/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) {
     const date = new Date(value + "T00:00:00Z");
-    if (!Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value) return;
+    if (!Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value) {
+      const today = new Date();
+      const todayLocal = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+        .map((part) => String(part).padStart(2, "0")).join("-");
+      return value > todayLocal ? "Date of birth can't be in the future." : undefined;
+    }
   }
   return "Enter a valid date in YYYY-MM-DD format.";
 }
@@ -37,7 +43,7 @@ export function authErrorMessage(error: unknown) {
       case "INVALID_CREDENTIALS":
         return "Email or password is incorrect.";
       case "AGE_INELIGIBLE":
-        return "You must be at least 13 to create a Courtside account.";
+        return ageIneligibleMessage;
       case "ROLE_INELIGIBLE":
         return "You must be at least 18 to create a coach account.";
       case "RATE_LIMITED":
@@ -69,7 +75,7 @@ function validationFields(error: unknown, activeFields: Field[]): FieldErrors {
 
 export function useAuthForm(focus: (field: Field) => void) {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>();
+  const [formError, setFormError] = useState<{ message: string; code?: string }>();
   const [fields, setFields] = useState<FieldErrors>({});
   const [validated, setValidated] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ field: Field }>();
@@ -88,7 +94,7 @@ export function useAuthForm(focus: (field: Field) => void) {
   async function submit(validation: FieldErrors, action: () => Promise<void>, onInvalidCredentials?: () => void) {
     if (loading) return;
     setValidated(true);
-    setError(undefined);
+    setFormError(undefined);
     setFields(validation);
     const invalid = orderedFields.find((field) => validation[field]);
     if (invalid) {
@@ -110,12 +116,15 @@ export function useAuthForm(focus: (field: Field) => void) {
         setFields(inline);
         setFocusRequest({ field: invalidField });
       } else {
-        setError(authErrorMessage(cause));
+        setFormError({ message: authErrorMessage(cause), code: cause instanceof ApiError ? cause.code : undefined });
       }
     } finally {
       setLoading(false);
     }
   }
 
-  return { loading, error, fields, editField, submit };
+  return {
+    loading, error: formError?.message, errorCode: formError?.code, fields, editField, submit,
+    clearError: () => setFormError(undefined),
+  };
 }

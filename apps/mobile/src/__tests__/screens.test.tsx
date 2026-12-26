@@ -234,18 +234,66 @@ describe("mobile authentication", () => {
     expect(screen.getByText("Enter a valid date in YYYY-MM-DD format.")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
 
+    fill("Date of birth", "9999-01-01");
+    fireEvent.click(button("Create account"));
+    expect(screen.getByText("Date of birth can't be in the future.")).toBeTruthy();
+    expect(document.activeElement).toBe(field("Date of birth"));
+    expect(fetchMock).not.toHaveBeenCalled();
+
     fill("Password", "a".repeat(128));
     fill("Date of birth", dateOfBirth);
-    fetchMock.mockResolvedValueOnce(apiError("AGE_INELIGIBLE", 403));
-    fireEvent.click(button("Create account"));
-    expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 13 to create a Courtside account.");
-
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
     fireEvent.click(button("Create account"));
     expect(await screen.findByRole("heading", { name: "Player Setup" })).toBeTruthy();
     fireEvent.click(button("Sign in to continue"));
     expect(field("Email").value).toBe(account.email);
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign in" }));
+  });
+
+  it("ends signup after an age rejection and does not reopen the form from sign-in", async () => {
+    await openForm("Create account");
+    fill("Name", account.name ?? "");
+    fill("Email", account.email);
+    fill("Password", password);
+    fill("Date of birth", dateOfBirth);
+    fireEvent.click(role(/I'm a player/));
+    fetchMock.mockResolvedValueOnce(apiError("AGE_INELIGIBLE", 403));
+    fireEvent.click(button("Create account"));
+    expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 13 to create a Courtside account.");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign-up unavailable" }));
+    expect(screen.queryByLabelText("Date of birth, required")).toBeNull();
+    expect(screen.queryByLabelText("Password, required")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
+    fireEvent.click(button("Go to Sign in"));
+    fireEvent.click(button("New to Courtside? Create account"));
+    expect(screen.getByRole("heading", { name: "Sign-up unavailable" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a player signup with the same birth date when the coach role is ineligible", async () => {
+    await openForm("Create account");
+    fill("Name", account.name ?? "");
+    fill("Email", account.email);
+    fill("Password", password);
+    fill("Date of birth", dateOfBirth);
+    fireEvent.click(role(/I'm a coach/));
+    fetchMock.mockResolvedValueOnce(apiError("ROLE_INELIGIBLE", 403));
+    fireEvent.click(button("Create account"));
+    expect((await screen.findByRole("alert")).textContent).toBe("You must be at least 18 to create a coach account.");
+    fireEvent.click(button("Sign up as a player"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    const player = role(/I'm a player/);
+    expect(player.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(player);
+    expect(field("Date of birth").value).toBe(dateOfBirth);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
+    fireEvent.click(button("Create account"));
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
+      body: JSON.stringify({ name: account.name, email: account.email, password, role: "player", dateOfBirth }),
+    }));
+    expect(await screen.findByRole("heading", { name: "Player Setup" })).toBeTruthy();
   });
 
   it("validates sign-in, clears and focuses the rejected password, then signs in and out", async () => {

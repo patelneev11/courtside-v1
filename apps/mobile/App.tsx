@@ -8,7 +8,7 @@ import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import { ApiError, getSession, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { SignInScreen } from "./src/screens/SignInScreen";
-import { SignUpScreen } from "./src/screens/SignUpScreen";
+import { SignupAgeNotice, SignUpScreen } from "./src/screens/SignUpScreen";
 import { SetupScreen } from "./src/screens/SetupScreen";
 import { WelcomeScreen } from "./src/screens/WelcomeScreen";
 
@@ -21,6 +21,7 @@ export default function App() {
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionCheck, setSessionCheck] = useState(0);
   const [registration, setRegistration] = useState<{ account: Account; role: SignUpRole }>();
+  const [signupAgeBlocked, setSignupAgeBlocked] = useState(false);
   const [fontsLoaded, fontError] = useFonts({
     Inter: Inter_400Regular,
     Inter_600SemiBold,
@@ -87,9 +88,12 @@ export default function App() {
                       setScreen("welcome");
                     }}
                   />
+                ) : screen === "sign-up" && signupAgeBlocked ? (
+                  <SignupAgeNotice onSignIn={() => setScreen("sign-in")} />
                 ) : screen === "sign-up" ? (
                   <SignUpScreen
                     onCreated={(account, role) => { setRegistration({ account, role }); setScreen("setup"); }}
+                    onAgeBlocked={() => setSignupAgeBlocked(true)}
                     onSwitch={() => setScreen("sign-in")}
                   />
                 ) : screen === "sign-in" ? (

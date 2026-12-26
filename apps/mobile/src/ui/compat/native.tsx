@@ -1,5 +1,5 @@
-import { createContext, useContext, useId, type ReactNode, type Ref } from "react";
-import { ActivityIndicator, Pressable, Text as NativeText, TextInput, View, type TextInputProps } from "react-native";
+import { Children, createContext, isValidElement, useContext, useEffect, useId, useRef, type ReactNode, type Ref } from "react";
+import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, Text as NativeText, TextInput, View, type TextInputProps } from "react-native";
 import { getTheme, minTouchTarget, radii, spacing, typeScale, type ThemeMode } from "./tokens";
 
 type ContentProps = { children?: ReactNode };
@@ -38,6 +38,28 @@ export function useTheme() {
 
 function textStyle(variant: keyof typeof typeScale) {
   return { ...typeScale[variant], fontFamily: variant === "metric" ? "JetBrains Mono" : "Inter" };
+}
+
+function useVoiceOverAnnouncement(message?: string) {
+  const previousMessage = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (Platform.OS === "ios" && message && message !== previousMessage.current) {
+      if (AccessibilityInfo.announceForAccessibilityWithOptions) {
+        AccessibilityInfo.announceForAccessibilityWithOptions(message, { queue: true });
+      } else {
+        AccessibilityInfo.announceForAccessibility(message);
+      }
+    }
+    previousMessage.current = message;
+  }, [message]);
+}
+
+function alertMessage(children: ReactNode): string {
+  return Children.toArray(children).map((child) => {
+    if (typeof child === "string" || typeof child === "number") return String(child).trim();
+    if (!isValidElement<{ children?: ReactNode; accessibilityLabel?: string }>(child)) return "";
+    return child.props.accessibilityLabel?.trim() || alertMessage(child.props.children);
+  }).filter(Boolean).join(" ");
 }
 
 export function ScreenContainer({ children }: ContentProps) {
@@ -89,6 +111,7 @@ export function Input({ label, placeholder, helperText, error, required, disable
   const fallbackTheme = useTheme();
   const theme = themeOverride ?? fallbackTheme;
   const description = useId();
+  useVoiceOverAnnouncement(error);
   return (
     <View style={{ gap: spacing.xs }}>
       <NativeText style={{ ...textStyle("label"), color: theme.text }}>{label}{required && " *"}</NativeText>
@@ -141,6 +164,7 @@ export function Badge({ children, variant = "neutral" }: ContentProps & { varian
 export function Alert({ children, variant = "info" }: ContentProps & { variant?: "info" | "success" | "error" | "warning" }) {
   const theme = useTheme();
   const urgent = variant === "error" || variant === "warning";
+  useVoiceOverAnnouncement(urgent ? alertMessage(children) : undefined);
   const success = variant === "success";
   const borderColor = variant === "error" ? theme.error : variant === "warning" ? theme.primary : success ? theme.onAccent : theme.border;
   return (

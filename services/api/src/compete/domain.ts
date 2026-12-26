@@ -181,6 +181,14 @@ async function ratings(tx: CompeteTransaction) {
   return get;
 }
 
+async function cancelDisputedRuns(tx: CompeteTransaction, match: Match) {
+  if (match.source !== "gauntlet") return;
+  for (const playerId of matchActors(match)) {
+    const run = (await tx.runs(playerId)).find((item) => item.currentMatchId === match.id && item.status === "in_progress");
+    if (run) await tx.updateRun({ ...run, status: "cancelled" });
+  }
+}
+
 async function targetResolution(tx: CompeteTransaction, actor: string, target: SafetyTarget, reporting: boolean): Promise<TargetResolution> {
   const { kind, id } = target;
   if (kind === "profile") {
@@ -349,6 +357,7 @@ export async function dispatch(
         row.confirmedAt = await tx.confirmationTime();
       }
       await tx.updateMatch(row);
+      if (row.status === "disputed") await cancelDisputedRuns(tx, row);
       if (agrees) {
         const getRating = await ratings(tx);
         for (const [index, playerId] of matchActors(row).entries()) {
@@ -424,6 +433,7 @@ export async function dispatch(
       for (const row of affected) {
         row.status = "disputed";
         await tx.updateMatch(row);
+        await cancelDisputedRuns(tx, row);
       }
       await tx.addBlock(actor, resolved.userId, action.input);
       return ok({ id: blockId(actor, resolved.userId) });

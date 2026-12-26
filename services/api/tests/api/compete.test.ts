@@ -198,6 +198,22 @@ describe("Phase 3 HTTP API", () => {
     expect(block.id).toEqual(expect.any(String));
     await expectError(await request(`${path}/${second.id}`, b), 404, "GAUNTLET_RUN_NOT_FOUND");
     expect(await (await request(path, b)).json()).toEqual({ items: [], nextCursor: null });
+    expect(await (await request(path, b, "POST")).json()).toMatchObject({ status: "matching", currentMatchId: null });
+    expect(await (await request(path, c, "POST")).json()).toMatchObject({ status: "matching", currentMatchId: null });
+  });
+
+  it("ends both Gauntlet runs after a score dispute without rating the match", async () => {
+    const path = "/gauntlet/runs";
+    const first = await (await request(path, a, "POST")).json();
+    const second = await (await request(path, b, "POST")).json();
+    const report = `/matches/${second.currentMatchId}/score-reports`;
+    await request(report, a, "POST", score);
+    expect(await (await request(report, b, "POST", otherScore)).json()).toMatchObject({ status: "disputed" });
+    for (const [actor, run] of [[a, first], [b, second]] as const) {
+      expect(await (await request(`${path}/${run.id}`, actor)).json()).toMatchObject({ status: "cancelled", completedMatches: 0 });
+      expect(await (await request("/profiles/player/me/rating-history", actor)).json()).toMatchObject({ items: [] });
+      expect((await request(path, actor, "POST")).status).toBe(201);
+    }
   });
 
   it("validates write metadata and rate-limits before side effects", async () => {

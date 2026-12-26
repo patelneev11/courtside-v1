@@ -1,5 +1,6 @@
-import { Placeholder } from "@/components/Placeholder";
+import { Play } from "@/components/Play";
 
-export default function Page() {
-  return <Placeholder title="Play" body="Find people to play with. This section is coming soon." />;
+export default async function Page({ searchParams }: { searchParams: Promise<{ league?: string }> }) {
+  const { league } = await searchParams;
+  return <Play initialLeagueId={typeof league === "string" ? league : undefined} />;
 }

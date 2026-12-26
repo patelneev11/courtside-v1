@@ -71,12 +71,21 @@ function BookingDetail({ id, onBack }: { id: string; onBack: () => void }) {
     setBusy(true);
     setError("");
     setMessage("");
+    let submitted = false;
     try {
-      const response = await api.cancelBooking(id, key);
+      const response = await api.cancelBooking(id, () => {
+        submitted = true;
+        return key;
+      });
       updateBooking(response);
       setOpen(false);
       setMessage(response.status === "cancelled" ? "Booking cancelled." : "Cancellation is being confirmed.");
     } catch (failure) {
+      if (!submitted) {
+        if (!replay) setWriteLock(lockKey, false);
+        setError("No new cancellation request was sent. Try again.");
+        return;
+      }
       if (isAmbiguous(failure)) return;
       clearCancellation();
       if (failure instanceof AuthError && failure.code === "CANCELLATION_NOT_ALLOWED") {

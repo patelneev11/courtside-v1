@@ -1,0 +1,198 @@
+"use client";
+
+import { Badge, Button, Input, Text } from "@courtside/ui/web";
+import { useState, type FormEvent } from "react";
+import { api, type League, type LeagueEnrollment } from "@/lib/api";
+import { isAmbiguous, isWriteLocked, setWriteLock, useWriteLock } from "@/lib/bookingAttempts";
+import { useAccount } from "./AppShell";
+import { collect, day, Feedback, Locked, money, Panel, StepTitle, useResource } from "./Phase2";
+import { competitionRefused, errorCode, PlayNotice, PlayTable, usePlayWrite } from "./PlayShared";
+import { StripeCheckout } from "./StripeCheckout";
+
+const emptyLocation = { city: "", state: "" };
+const season = (league: League) => `${day(league.startsAt)} – ${day(league.endsAt)}`;
+
+export function PlayLeagues({ initialLeagueId }: { initialLeagueId?: string }) {
+  const [location, setLocation] = useState(emptyLocation);
+  const [filters, setFilters] = useState(emptyLocation);
+  const [selected, setSelected] = useState<League>();
+  const [restore, setRestore] = useState(initialLeagueId);
+  const leagues = useResource(() => collect((cursor) => api.leagues({ ...filters, cursor })), JSON.stringify(filters));
+  const detail = selected ?? (restore ? leagues.data?.find(({ id }) => id === restore) : undefined);
+
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const next = { city: location.city.trim(), state: location.state.trim() };
+    if (next.city === filters.city && next.state === filters.state) leagues.retry();
+    setFilters(next);
+    setRestore(undefined);
+  }
+
+  if (detail) return <LeagueDetail key={detail.id} league={detail} onBack={() => {
+    setSelected(undefined);
+    setRestore(undefined);
+  }} />;
+  return <>
+    <Text variant="heading">Leagues</Text>
+    <Panel>
+      <form className="cs-stack" onSubmit={search} aria-label="Filter leagues">
+        <div className="cs-grid">
+          <Input label="City" value={location.city} onChangeText={(city) => setLocation({ ...location, city })} />
+          <Input label="State" value={location.state} onChangeText={(state) => setLocation({ ...location, state })} />
+        </div>
+        <div className="cs-cta"><Button type="submit">Search leagues</Button></div>
+      </form>
+    </Panel>
+    <PlayNotice resource={leagues} loading="Loading leagues…" error="We couldn’t load leagues." />
+    {restore && leagues.data && !detail && <Feedback error="We couldn’t load this league." />}
+    {leagues.data?.length === 0 && <Panel>
+      <Text>No leagues match these filters.</Text>
+      <div className="cs-cta"><Button variant="secondary" onPress={() => {
+        if (!filters.city && !filters.state) leagues.retry();
+        setLocation(emptyLocation);
+        setFilters(emptyLocation);
+      }}>Clear filters</Button></div>
+    </Panel>}
+    <div className="cs-grid">{leagues.data?.map((league) => <Panel key={league.id}>
+      <Text variant="subheading">{league.name}</Text>
+      <Text>{league.city}, {league.state}</Text>
+      <Text>{season(league)}</Text>
+      <Text>Entry fee: {league.feeCents ? money(league.feeCents, league.currency) : "Free"}</Text>
+      <div className="cs-cta"><Button variant="secondary" onPress={() => setSelected(league)}>View {league.name}</Button></div>
+    </Panel>)}</div>
+  </>;
+}
+
+function savedEnrollment(key: string) {
+  try { return typeof window === "undefined" ? undefined : sessionStorage.getItem(key) ?? undefined; }
+  catch { return undefined; }
+}
+
+function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }) {
+  const account = useAccount();
+  const enrollmentKey = `courtside:league:${account?.id ?? ""}:${league.id}`;
+  const attemptKey = `${enrollmentKey}:attempt`;
+  const [storedId, setStoredId] = useState(() => savedEnrollment(enrollmentKey));
+  const [created, setCreated] = useState<LeagueEnrollment>();
+  const [locked, setLocked] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const [error, setError] = useState("");
+  const write = usePlayWrite();
+  const lookup = useResource(() => api.leagueEnrollment(league.id, storedId!), storedId ?? null);
+  const divisions = useResource(() => collect((cursor) => api.leagueDivisions(league.id, { cursor })), league.id);
+  const entry = lookup.data ?? created;
+
+  async function join() {
+    if (entry || storedId || locked || refused || account?.isMinor || write.busy) return;
+    setError("");
+    let submitted = false;
+    try {
+      const next = await write.run("enroll", (makeKey) => api.createLeagueEnrollment(league.id, () => {
+        const key = sessionStorage.getItem(attemptKey) ?? makeKey();
+        sessionStorage.setItem(attemptKey, key);
+        submitted = true;
+        return key;
+      }));
+      if (!next) return;
+      setCreated(next);
+      try {
+        sessionStorage.setItem(enrollmentKey, next.id);
+        sessionStorage.removeItem(attemptKey);
+      } catch {}
+    } catch (failure) {
+      const code = errorCode(failure);
+      if (submitted && !isAmbiguous(failure) && code !== "RATE_LIMITED") {
+        try { sessionStorage.removeItem(attemptKey); } catch {}
+      }
+      if (code === "ENTITLEMENT_REQUIRED") setLocked(true);
+      else if (competitionRefused(code)) {
+        setRefused(true);
+        setError("This account isn’t eligible to join this league.");
+      } else setError(code === "LEAGUE_ENROLLMENT_UNAVAILABLE" ? "This league is full." :
+        code === "LEAGUE_ENROLLMENT_CONFLICT" ? "You already have an entry in this league." : "We couldn’t confirm your entry. Try again.");
+    }
+  }
+
+  return <div className="cs-stack">
+    <div className="cs-cta"><Button variant="secondary" disabled={write.busy} onPress={onBack}>Back to leagues</Button></div>
+    <Panel>
+      <StepTitle>{league.name}</StepTitle>
+      <Text>{league.city}, {league.state}</Text>
+      <Text>Season: {season(league)}</Text>
+      <Text>Entry fee: {league.feeCents ? money(league.feeCents, league.currency) : "Free"}</Text>
+      <Text>Your Courtside rating helps place you in a division.</Text>
+      {account?.isMinor && <Text>This account isn’t eligible to join this league.</Text>}
+      {!account?.isMinor && !entry && !storedId && !locked && !refused && <div className="cs-cta">
+        <Button loading={write.busy} onPress={join}>{write.busy ? "Joining" : "Join league"}</Button>
+      </div>}
+      {locked && <Locked name={league.name} plan={null} message="Your current plan doesn’t include entry to this league." />}
+      <Feedback error={error} />
+    </Panel>
+    <PlayNotice resource={lookup} loading="Checking entry status…" error="We couldn’t check your entry status." />
+    {entry && <EnrollmentStatus entry={entry} league={league} checking={lookup.loading}
+      onCheck={() => { if (storedId === entry.id) lookup.retry(); else setStoredId(entry.id); }} />}
+    <Panel>
+      <Text variant="heading">Divisions</Text>
+      <PlayNotice resource={divisions} loading="Loading divisions…" error="We couldn’t load divisions." />
+      {divisions.data?.length === 0 && <Text>No divisions are listed yet.</Text>}
+      {!!divisions.data?.length && <ul>{divisions.data.map((division) => <li key={division.id}>
+        {division.name} {entry?.status === "confirmed" && entry.divisionId === division.id && <Badge>Your division</Badge>}
+      </li>)}</ul>}
+    </Panel>
+    {!account?.isMinor && entry?.status === "confirmed" && entry.divisionId &&
+      <Standings leagueId={league.id} divisionId={entry.divisionId} />}
+  </div>;
+}
+
+function EnrollmentStatus({ entry, league, checking, onCheck }: {
+  entry: LeagueEnrollment; league: League; checking: boolean; onCheck: () => void;
+}) {
+  const account = useAccount();
+  const paymentKey = `courtside:league-payment:${account?.id ?? ""}:${entry.id}`;
+  const submitted = useWriteLock(paymentKey);
+  const [paying, setPaying] = useState(false);
+  const [error, setError] = useState("");
+  if (entry.status === "confirmed") return <Panel>
+    <Text variant="heading">Entry confirmed</Text>
+    <Feedback status={`You’re in ${league.name}.`} />
+  </Panel>;
+  if (entry.status !== "pending") return <Panel><Text>Entry {entry.status}.</Text></Panel>;
+  const payment = !account?.isMinor && entry.paymentState === "requires_action" && (!submitted || paying) ? entry.paymentAction : null;
+  const total = money(entry.pricing.totalCents, entry.pricing.currency);
+  return <Panel>
+    <Text variant="heading">{payment ? "Review and pay" : "Confirming your entry"}</Text>
+    {payment && <>
+      <dl className="cs-stack">
+        <div className="cs-row cs-between"><dt>Entry fee</dt><dd>{money(entry.pricing.subtotalCents, entry.pricing.currency)}</dd></div>
+        <div className="cs-row cs-between"><dt>Fees</dt><dd>{money(entry.pricing.feeCents, entry.pricing.currency)}</dd></div>
+        <div className="cs-row cs-between"><dt>Total</dt><dd>{total}</dd></div>
+      </dl>
+      <StripeCheckout clientSecret={payment.clientSecret} returnTo={`/play?league=${encodeURIComponent(league.id)}`}
+        total={total} disabled={checking} onStart={() => {
+          try {
+            if (isWriteLocked(paymentKey)) return false;
+            setWriteLock(paymentKey, true);
+            setPaying(true);
+            return true;
+          } catch {
+            setError("Secure session storage is unavailable. No payment was submitted.");
+            return false;
+          }
+        }} onValidationError={() => { setWriteLock(paymentKey, false); setPaying(false); }}
+        onSettled={() => { setPaying(false); }} />
+    </>}
+    <Feedback error={error} />
+    <div className="cs-cta"><Button variant="secondary" loading={checking} disabled={paying} onPress={onCheck}>Check status</Button></div>
+  </Panel>;
+}
+
+function Standings({ leagueId, divisionId }: { leagueId: string; divisionId: string }) {
+  const standings = useResource(() => collect((cursor) => api.divisionStandings(leagueId, divisionId, { cursor })), `${leagueId}:${divisionId}`);
+  return <Panel>
+    <Text variant="heading">Standings</Text>
+    <PlayNotice resource={standings} loading="Loading standings…" error="We couldn’t load standings." />
+    {standings.data?.length === 0 && <Text>No results yet.</Text>}
+    {!!standings.data?.length && <PlayTable label="Division standings" headers={["Rank", "Player", "Wins", "Losses"]}
+      rows={standings.data.map(({ rank, displayName, wins, losses }, index) => ({ key: String(index), cells: [rank, displayName, wins, losses] }))} />}
+  </Panel>;
+}

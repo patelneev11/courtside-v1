@@ -1,0 +1,114 @@
+"use client";
+
+import { Button, Input, Text } from "@courtside/ui/web";
+import { useState, type FormEvent } from "react";
+import { api, type LeaderboardQuery, type LeaderboardVisibility } from "@/lib/api";
+import { useAccount } from "./AppShell";
+import { collect, Feedback, Panel, SelectField, useResource } from "./Phase2";
+import { errorCode, PlayNotice, PlayTable, PlayTabs, usePlayWrite } from "./PlayShared";
+
+export function PlayLeaderboards() {
+  const account = useAccount();
+  const [tab, setTab] = useState("city");
+  const [revision, setRevision] = useState(0);
+  return <>
+    <Text variant="heading">Leaderboards</Text>
+    <Panel>
+      <Text variant="subheading">Leaderboard privacy</Text>
+      {account?.isMinor ? <Text>Your activity is private.</Text> :
+        <Visibility onChange={() => setRevision((previous) => previous + 1)} />}
+    </Panel>
+    <PlayTabs label="Leaderboard scope" value={tab} onChange={setTab} tabs={[
+      { id: "city", label: "City", content: <CityLeaderboard revision={revision} /> },
+      { id: "club", label: "Club", content: <ClubLeaderboard revision={revision} /> },
+    ]} />
+  </>;
+}
+
+function Visibility({ onChange }: { onChange: () => void }) {
+  const initial = useResource(api.leaderboardVisibility, "leaderboard-visibility");
+  const [updated, setUpdated] = useState<LeaderboardVisibility>();
+  const [refused, setRefused] = useState(false);
+  const [feedback, setFeedback] = useState<{ error?: string; status?: string }>({});
+  const write = usePlayWrite();
+  const current = updated ?? initial.data;
+
+  async function toggle(visible: boolean) {
+    setFeedback({});
+    try {
+      const next = await write.run(String(visible), (key) => api.setLeaderboardVisibility({ visible }, key));
+      if (!next) return;
+      setUpdated(next);
+      setFeedback({ status: next.visible ? "You’re visible on eligible leaderboards." : "Your activity is private." });
+      onChange();
+    } catch (failure) {
+      const code = errorCode(failure);
+      if (code === "AGE_INELIGIBLE" || code === "MINOR_LEADERBOARD_RESTRICTED") {
+        setRefused(true);
+        setFeedback({ error: "This account isn’t eligible to appear on leaderboards." });
+      } else {
+        setFeedback({ error: "We couldn’t update your leaderboard visibility. Try again." });
+        if (!visible) onChange();
+      }
+    }
+  }
+
+  return <>
+    <PlayNotice resource={initial} loading="Loading leaderboard visibility…" error="We couldn’t load your leaderboard visibility." />
+    {refused ? <Text>Your activity is private.</Text> : current && <label className="cs-row cs-check">
+      <input type="checkbox" checked={current.visible} disabled={write.busy}
+        onChange={(event) => void toggle(event.target.checked)} /> Show me on eligible leaderboards
+    </label>}
+    <Feedback loading={write.busy ? "Updating visibility…" : undefined} {...feedback} />
+  </>;
+}
+
+function CityLeaderboard({ revision }: { revision: number }) {
+  const [city, setCity] = useState("");
+  const [state, setState] = useState("");
+  const [scope, setScope] = useState<{ city: string; state: string }>();
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!city.trim() || !state.trim()) return;
+    setScope({ city: city.trim(), state: state.trim() });
+  }
+  return <>
+    <Panel><form className="cs-stack" onSubmit={search} aria-label="City leaderboard scope">
+      <div className="cs-grid">
+        <Input label="City" value={city} onChangeText={setCity} required />
+        <Input label="State" value={state} onChangeText={setState} required />
+      </div>
+      <div className="cs-cta"><Button type="submit" disabled={!city.trim() || !state.trim()}>View city rankings</Button></div>
+    </form></Panel>
+    <Rankings query={scope} name={scope && `${scope.city}, ${scope.state}`} revision={revision} />
+  </>;
+}
+
+function ClubLeaderboard({ revision }: { revision: number }) {
+  const clubs = useResource(() => collect((cursor) => api.clubs({ cursor })), "leaderboard-clubs");
+  const [id, setId] = useState("");
+  const club = clubs.data?.find((item) => item.id === id);
+  return <>
+    <Panel>
+      <PlayNotice resource={clubs} loading="Loading clubs…" error="We couldn’t load clubs." />
+      {clubs.data && <SelectField label="Club" value={id} onChange={setId}
+        options={[["", "Choose a club"], ...clubs.data.map(({ id, name }) => [id, name] as const)]} />}
+    </Panel>
+    <Rankings query={club && { clubId: club.id }} name={club?.name} revision={revision} />
+  </>;
+}
+
+function Rankings({ query, name, revision }: { query?: LeaderboardQuery; name?: string; revision: number }) {
+  const rankings = useResource(() => collect((cursor) => api.leaderboards({ ...query!, cursor })), query ? JSON.stringify([query, revision]) : null);
+  if (!query) return <Text>Choose a city or club.</Text>;
+  return <Panel>
+    <Text variant="subheading">{name} rankings</Text>
+    <PlayNotice resource={rankings} loading="Loading rankings…" error="We couldn’t load rankings."
+      status={rankings.data && `${name}: ${rankings.data.length} ranked players.`} />
+    {rankings.data?.length === 0 && <Text>No verified results for {name} yet.</Text>}
+    {!!rankings.data?.length && <PlayTable label={`${name} leaderboard`} headers={["Rank", "Player", "Courtside Elo"]}
+      rows={rankings.data.map(({ rank, displayName, courtsideRating }, index) => ({
+        key: String(index), cells: [rank, displayName, <Text key="rating" variant="metric">{Math.round(courtsideRating)}</Text>],
+      }))} />}
+  </Panel>;
+}

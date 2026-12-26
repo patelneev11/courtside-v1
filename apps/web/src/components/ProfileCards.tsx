@@ -4,7 +4,8 @@ import { Badge, Button, Input, Text } from "@courtside/ui/web";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type CoachProfile, type PlayerInput, type PlayerProfile, type SkillBand } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
-import { Confirm, Feedback, money, optionalProfile, Panel, ResourceNotice, SelectField, useResource } from "./Phase2";
+import { collect, Confirm, day, Feedback, money, optionalProfile, Panel, ResourceNotice, SelectField, useResource } from "./Phase2";
+import { PlayNotice } from "./PlayShared";
 
 const plain = (value: FormDataEntryValue | null) => typeof value === "string" && value.trim() ? value.trim() : null;
 const number = (value: FormDataEntryValue | null) => plain(value) === null ? null : Number(value);
@@ -153,13 +154,42 @@ export function PlayerCard() {
     <Definition term="Display name">{label(profile.displayName)}</Definition>
     <Definition term="UTR (self-reported)"><span className="cs-metric">{label(profile.selfReportedUtr)}</span></Definition>
     <Definition term="NTRP (self-reported)"><span className="cs-metric">{label(profile.selfReportedNtrp)}</span></Definition>
-    <Definition term="Courtside rating"><span className="cs-metric">{profile.courtsideRating}</span> <Badge>{label(profile.ratingConfidence)}</Badge></Definition>
+    <Definition term="Courtside rating"><CourtsideRating profile={profile} /></Definition>
     <Definition term="Dominant hand">{label(profile.dominantHand)}</Definition>
     <Definition term="Backhand">{label(profile.backhandStyle)}</Definition>
     <Definition term="Preferred surface">{label(profile.preferredSurface)}</Definition>
     <Definition term="Home city">{[profile.homeCity, profile.homeState, profile.homeZip].filter(Boolean).join(", ") || "Not set"}</Definition>
     <Definition term="Home radius">{profile.homeRadiusMiles ? `${profile.homeRadiusMiles} mi` : "Not set"}</Definition>
   </dl>} />;
+}
+
+function CourtsideRating({ profile }: { profile: PlayerProfile }) {
+  const [open, setOpen] = useState(false);
+  const history = useResource(() => collect((cursor) => api.ratingHistory({ cursor })), open ? profile.userId : null);
+  return <div className="cs-stack">
+    <div className="cs-row"><Text variant="metric">{Math.round(profile.courtsideRating)}</Text>
+      <Badge>{label(profile.ratingConfidence)}</Badge></div>
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cs-play-disclosure">{open ? "Hide rating history" : "View rating history"}</summary>
+      {open && <div className="cs-stack">
+        <PlayNotice resource={history} loading="Loading rating history…" error="We couldn’t load your rating history." />
+        {history.data?.length === 0 && <Text>No rated matches yet.</Text>}
+        {!!history.data?.length && <ul className="cs-stack cs-list" aria-label="Rating history">
+          {history.data.map((entry) => {
+            const delta = Math.round(entry.ratingAfter - entry.ratingBefore);
+            return <li key={entry.matchId} className="cs-stack">
+              <Text>{day(entry.appliedAt)}</Text>
+              <div className="cs-row">
+                <Text>Rating</Text><Text variant="metric">{Math.round(entry.ratingAfter)}</Text>
+                <Text>Change</Text><Text variant="metric">{delta > 0 ? "+" : ""}{delta}</Text>
+                <Badge>{label(entry.confidence)}</Badge>
+              </div>
+            </li>;
+          })}
+        </ul>}
+      </div>}
+    </details>
+  </div>;
 }
 
 export function CoachCard({ isMinor }: { isMinor: boolean }) {

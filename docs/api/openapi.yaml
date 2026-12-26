@@ -2245,7 +2245,7 @@ paths:
       tags: [AI Coach]
       summary: Read AI Coach clip feedback and HUD
       description: >-
-        Owner-only. Requires current server-recorded video and health consent covering this job. Available only for a succeeded job. URLs are short lived, private and no longer usable after revocation. Failed or expired jobs do not produce partial feedback; read status for a safe failure code.
+        Owner-only. Requires current server-recorded video and health consent covering this job. Available only for a succeeded job. Validate text and HUD before persistence or display. Do not diagnose, prescribe, dismiss pain or advise playing through injury; use a safe referral to a qualified healthcare professional when appropriate. Reject unsafe output that cannot be safely replaced. URLs are short lived, private and no longer usable after revocation. Failed or expired jobs do not produce partial feedback; read status for a safe failure code.
       parameters:
         - $ref: '#/components/parameters/JobId'
       responses:
@@ -3444,25 +3444,26 @@ components:
       required: [jobId, summary, recommendations, playbackUrl, playbackExpiresAt, hud]
       properties:
         jobId: { type: string, format: uuid }
-        summary: { type: string, minLength: 1 }
-        recommendations: { type: array, items: { type: string, minLength: 1 } }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+        recommendations: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 400 } }
         playbackUrl: { type: string, format: uri, pattern: "^https://" }
         playbackExpiresAt: { type: string, format: date-time }
         hud: { $ref: '#/components/schemas/ClipHud' }
     ClipHud:
       type: object
+      description: Validate all measurements as finite and physically plausible. Frame and marker offsets must be less than the verified clip duration.
       required: [durationMs, frames, markers]
       properties:
         durationMs: { type: integer, minimum: 1 }
-        frames: { type: array, items: { $ref: '#/components/schemas/ClipHudFrame' } }
-        markers: { type: array, items: { $ref: '#/components/schemas/ClipStrokeMarker' } }
+        frames: { type: array, maxItems: 3600, items: { $ref: '#/components/schemas/ClipHudFrame' } }
+        markers: { type: array, maxItems: 256, items: { $ref: '#/components/schemas/ClipStrokeMarker' } }
     ClipHudFrame:
       type: object
       required: [offsetMs, points, angles, racketHeadSpeedMps]
       properties:
         offsetMs: { type: integer, minimum: 0, description: Offset from the beginning of the analyzed clip. Frames are in increasing offset order. }
-        points: { type: array, items: { $ref: '#/components/schemas/ClipHudPoint' } }
-        angles: { type: array, items: { $ref: '#/components/schemas/ClipHudAngle' } }
+        points: { type: array, maxItems: 64, items: { $ref: '#/components/schemas/ClipHudPoint' } }
+        angles: { type: array, maxItems: 32, items: { $ref: '#/components/schemas/ClipHudAngle' } }
         racketHeadSpeedMps: { type: [number, 'null'], minimum: 0, description: Estimated metres per second when available. }
     ClipHudPoint:
       type: object

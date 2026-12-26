@@ -75,6 +75,11 @@ line-calling features do not change the architecture's v1 boundaries.
   caches, backups and provider copies. Purge expired or deleted data end to end,
   including late uploads and restored copies; retain only necessary
   non-identifying audit and accounting data after cleanup.
+- Treat provider output as untrusted. Filter medical advice and use a safe
+  injury referral as needed; reject output that cannot be made safe. Validate
+  HUD counts, coordinate and angle ranges, frame order, in-clip offsets and
+  physically plausible measurements before persistence or display. Require
+  independent fixed-clip and question evals before live provider activation.
 - Create a single class occurrence, invite-only by default. Existing listed
   booking and code join share one capacity and payment transaction; neither
   bypasses server-owned age or entitlement rules. New classes default to

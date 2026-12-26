@@ -6,17 +6,22 @@ import { Confirm, Feedback, Panel, ResourceNotice, SelectField, useResource } fr
 
 type Racket = { id: string; name: string; strings: string; tension: string; unit: string };
 
+function readRackets(key: string): Racket[] {
+  return JSON.parse(localStorage.getItem(key) ?? "[]");
+}
+
 export function TennisBag({ userId }: { userId: string }) {
   const storageKey = `courtside:tennis-bag:${userId}`;
-  const stored = useResource(async (): Promise<Racket[]> => JSON.parse(localStorage.getItem(storageKey) ?? "[]"), storageKey);
+  const stored = useResource(async () => readRackets(storageKey), storageKey);
   const [saved, setSaved] = useState<Racket[]>();
   const [editor, setEditor] = useState<Racket | "new">();
   const [removing, setRemoving] = useState<Racket>();
   const [error, setError] = useState("");
   const rackets = saved ?? stored.data;
 
-  function write(next: Racket[]) {
+  function write(update: (latest: Racket[]) => Racket[]) {
     try {
+      const next = update(readRackets(storageKey));
       localStorage.setItem(storageKey, JSON.stringify(next));
       setSaved(next);
       setEditor(undefined);
@@ -37,7 +42,7 @@ export function TennisBag({ userId }: { userId: string }) {
       id: editor && editor !== "new" ? editor.id : crypto.randomUUID(), name, strings: String(data.get("strings")).trim(),
       tension: String(data.get("tension")), unit: String(data.get("unit")),
     };
-    write(editor === "new" ? [...rackets, racket] : rackets.map((item) => item.id === racket.id ? racket : item));
+    write((latest) => editor === "new" ? [...latest, racket] : latest.map((item) => item.id === racket.id ? racket : item));
   }
 
   const current = editor === "new" ? undefined : editor;
@@ -66,7 +71,7 @@ export function TennisBag({ userId }: { userId: string }) {
     </form>}
     <Feedback error={removing ? undefined : error} />
     {removing && <Confirm title="Remove this racket?" confirm="Remove racket" onClose={() => { setRemoving(undefined); setError(""); }}
-      onConfirm={() => { if (rackets) write(rackets.filter((item) => item.id !== removing.id)); }}>
+      onConfirm={() => write((latest) => latest.filter((item) => item.id !== removing.id))}>
       <Text>{removing.name} will be removed from this device.</Text><Feedback error={error} />
     </Confirm>}
   </Panel>;

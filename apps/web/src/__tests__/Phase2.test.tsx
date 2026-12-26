@@ -238,6 +238,29 @@ it("stores rackets on the current device and allows removal", async () => {
   expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();
 });
 
+it.each(["add", "edit", "remove"])("preserves another tab's changes on racket %s", async (action) => {
+  const key = `courtside:tennis-bag:${account.id}`;
+  const existing = { id: "first", name: "Blade", strings: "", tension: "", unit: "lb" };
+  const other = { ...existing, id: "second", name: "Pure Aero" };
+  localStorage.setItem(key, JSON.stringify([existing]));
+  render(<TennisBag userId={account.id} />);
+  await screen.findByRole("heading", { name: "Blade" });
+  localStorage.setItem(key, JSON.stringify([existing, other]));
+  if (action === "remove") {
+    await userEvent.click(screen.getByRole("button", { name: "Remove Blade" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove racket" }));
+  } else {
+    await userEvent.click(screen.getByRole("button", { name: action === "add" ? "Add racket" : "Edit Blade" }));
+    const name = screen.getByRole("textbox", { name: "Racket" });
+    await userEvent.clear(name);
+    await userEvent.type(name, "Pro Staff");
+    await userEvent.click(screen.getByRole("button", { name: "Save racket" }));
+  }
+  const names = JSON.parse(localStorage.getItem(key)!).map((item: { name: string }) => item.name);
+  expect(names).toEqual(action === "add" ? ["Blade", "Pure Aero", "Pro Staff"] :
+    action === "edit" ? ["Pro Staff", "Pure Aero"] : ["Pure Aero"]);
+});
+
 it("shows the dashboard's published availability and does not invent payout status", async () => {
   backend({
     "/me": () => account, "/profiles/coach/me": () => coach,

@@ -194,6 +194,31 @@ BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.connected_apps SET status = ''revoked''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.workout_logs SET notes = ''done''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.drills SET completed_at = now()', 1);
+
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.reports (reporter_id, target_type, target_id, reason) VALUES (%L, ''profile'', %L, ''spam'')',
+    me, other), 1);
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.reports (reporter_id, target_type, target_id, reason) VALUES (%L, ''profile'', %L, ''spam'')',
+    other, me));
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.blocks (blocker_id, blocked_id) VALUES (%L, %L)', me, junior), 1);
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.blocks (blocker_id, blocked_id) VALUES (%L, %L)', other, me));
+  PERFORM pg_temp.expect_rows('DELETE FROM app.blocks', 1);
+  PERFORM pg_temp.expect_rows('DELETE FROM app.challenge_participants', 1);
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.challenge_participants (challenge_id, player_id)
+     VALUES (''31500000-0000-4000-8000-000000000001'', %L)', me), 1);
+  PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.challenge_participants (challenge_id, player_id)
+     VALUES (''31500000-0000-4000-8000-000000000001'', %L)', other));
+  PERFORM pg_temp.expect_denied('UPDATE app.challenge_participants SET progress = 100');
+  PERFORM pg_temp.expect_rows(format(
+    'INSERT INTO app.gauntlet_posts (author_id, kind, city, state, level_min, level_max, starts_at, ends_at)
+     VALUES (%L, ''hitting'', ''Palatine'', ''IL'', 3, 4, now(), now() + interval ''1 hour'')', me), 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.gauntlet_posts SET status = ''cancelled'' WHERE kind = ''hitting''', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.gauntlet_posts SET is_hidden = false');
+  PERFORM pg_temp.expect_rows('DELETE FROM app.follows WHERE club_id IS NOT NULL', 1);
 END;
 $$;
 \echo 'PASS: owner access, server-owned fields, consent revocation and adult-only contact'

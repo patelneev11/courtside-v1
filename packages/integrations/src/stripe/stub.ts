@@ -126,6 +126,14 @@ export function createStripeTestStub(testKey: string): StripeAdapter & {
     return subscriptions.get(id) ?? fail("subscription_not_found", "The subscription was not found.");
   }
 
+  function getMutableSubscription(id: string) {
+    const subscription = getSubscription(id);
+    if (subscription.status === "canceled" || subscription.status === "incomplete_expired") {
+      fail("invalid_subscription_state", "An ended subscription cannot be changed.");
+    }
+    return subscription;
+  }
+
   function requirePriceId(priceId: string): void {
     if (!/^price_[A-Za-z0-9_]+$/.test(priceId)) fail("invalid_price_id", "A Stripe price ID is required.");
   }
@@ -242,19 +250,16 @@ export function createStripeTestStub(testKey: string): StripeAdapter & {
     },
     cancelWebSubscription(subscriptionId, key, { cancelAtPeriodEnd = false } = {}) {
       return write("web_cancel", key, [subscriptionId, cancelAtPeriodEnd], () => {
-        const subscription = getSubscription(subscriptionId);
+        const subscription = getMutableSubscription(subscriptionId);
         if (!cancelAtPeriodEnd) subscription.status = "canceled";
-        subscription.cancelAtPeriodEnd = subscription.status !== "canceled" && cancelAtPeriodEnd;
+        subscription.cancelAtPeriodEnd = cancelAtPeriodEnd;
         return { ...subscription };
       });
     },
     updateWebSubscriptionTier(subscriptionId, priceId, key) {
       return write("web_update_tier", key, [subscriptionId, priceId], () => {
-        const subscription = getSubscription(subscriptionId);
+        const subscription = getMutableSubscription(subscriptionId);
         requirePriceId(priceId);
-        if (subscription.status === "canceled") {
-          fail("invalid_subscription_state", "A canceled subscription cannot change tier.");
-        }
         subscription.priceId = priceId;
         return { ...subscription };
       });

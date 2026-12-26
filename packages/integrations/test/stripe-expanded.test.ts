@@ -101,4 +101,19 @@ describe("Stripe phase 2 fixtures", () => {
     await expect(stripe.createBillingPortalSession({ customerId, returnUrl }, "portal")).resolves.toEqual(portal);
     await expect(checkout()).resolves.toMatchObject({ subscriptionId });
   });
+
+  it.each(["incomplete_expired", "canceled"] as const)("rejects tier changes and cancellations for %s subscriptions", async (status) => {
+    const stripe = createStripeTestStub(key);
+    const { subscriptionId } = await stripe.createWebSubscriptionCheckout(
+      { customerId: "cus_fixture", priceId: "price_starter" }, "checkout",
+    );
+    await stripe.setTestSubscriptionStatus(subscriptionId, status);
+
+    const error = { code: "invalid_subscription_state" };
+    await expect(stripe.updateWebSubscriptionTier(subscriptionId, "price_tour", "tier")).rejects.toMatchObject(error);
+    await expect(stripe.cancelWebSubscription(subscriptionId, "scheduled", { cancelAtPeriodEnd: true }))
+      .rejects.toMatchObject(error);
+    await expect(stripe.cancelWebSubscription(subscriptionId, "immediate")).rejects.toMatchObject(error);
+    await expect(stripe.getSubscriptionStatus(subscriptionId)).resolves.toEqual({ id: subscriptionId, status });
+  });
 });

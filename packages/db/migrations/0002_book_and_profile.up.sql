@@ -508,9 +508,11 @@ CREATE POLICY coach_classes_update_own ON app.coach_classes FOR UPDATE TO courts
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
     AND (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
-    AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
-    AND (court_id IS NULL OR EXISTS (
-      SELECT FROM app.courts c WHERE (c.club_id, c.id) = (coach_classes.club_id, court_id)
+    AND (status = 'cancelled' OR (
+      (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
+      AND (court_id IS NULL OR EXISTS (
+        SELECT FROM app.courts c WHERE (c.club_id, c.id) = (coach_classes.club_id, court_id)
+      ))
     ))
   );
 

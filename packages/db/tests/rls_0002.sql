@@ -424,6 +424,23 @@ $$;
 \echo 'PASS: roster and waitlist members can see their invite-only classes'
 \echo 'PASS: pending bookings and active holds hide otherwise open slots from other players'
 
+SET LOCAL ROLE courtside_service;
+UPDATE app.clubs SET is_active = false WHERE id = '20000000-0000-4000-8000-000000000001';
+UPDATE app.courts SET is_active = false WHERE id = '21000000-0000-4000-8000-000000000001';
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000003';
+
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET title = ''Closed Venue''
+    WHERE id = ''25000000-0000-4000-8000-000000000001''');
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET status = ''cancelled''
+    WHERE id = ''25000000-0000-4000-8000-000000000001''', 1);
+END;
+$$;
+\echo 'PASS: coaches can cancel their classes at inactive venues'
+
 RESET ROLE;
 
 INSERT INTO app.payments (id, payer_id, lesson_id, amount_cents, status) VALUES
@@ -439,6 +456,7 @@ DELETE FROM app.users WHERE id = '00000000-0000-4000-8000-000000000003';
 DELETE FROM app.court_bookings WHERE id = '23000000-0000-4000-8000-000000000001';
 
 SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
 
 DO $$
 BEGIN

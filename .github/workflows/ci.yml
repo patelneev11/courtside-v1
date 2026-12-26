@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install --global npm@10.8.3
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+
+  migration-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate SQL migration files before a staging database is available
+        shell: bash
+        run: |
+          shopt -s nullglob
+          migrations=(packages/db/migrations/*.sql packages/db/supabase/migrations/*.sql)
+          if (( ${#migrations[@]} == 0 )); then
+            echo "No SQL migrations found; skipping migration check."
+            exit 0
+          fi
+          for migration in "${migrations[@]}"; do
+            printf 'Checking %s\n' "$migration"
+            if ! grep -q '[^[:space:]]' "$migration"; then
+              echo "Migration is empty: $migration"
+              exit 1
+            fi
+          done
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan Git history with Gitleaks
+        shell: bash
+        run: |
+          version=8.28.0
+          asset="gitleaks_${version}_linux_x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${asset}" -o "$asset"
+          printf '%s  %s\n' a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb "$asset" | sha256sum -c -
+          tar -xzf "$asset" gitleaks
+          ./gitleaks git --redact=100 --no-banner "$GITHUB_WORKSPACE"

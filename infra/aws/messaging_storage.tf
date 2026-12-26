@@ -109,6 +109,13 @@ resource "aws_iam_role_policy" "github_deploy" {
       Action   = ["ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"]
       Resource = "*"
       }, {
+      Effect = "Allow"
+      Action = ["ecr:DescribeImages"]
+      Resource = [
+        for name in keys(local.deployables) :
+        "arn:${data.aws_partition.current.partition}:ecr:${var.aws_region}:${var.staging_account_id}:repository/${var.project}-${name}"
+      ]
+      }, {
       Effect    = "Allow"
       Action    = ["iam:PassRole"]
       Resource  = concat([for role in aws_iam_role.execution : role.arn], [for role in aws_iam_role.task : role.arn])

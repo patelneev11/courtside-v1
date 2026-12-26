@@ -250,6 +250,35 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 7 }]);
   });
 
+  it("charges an in-flight call that returns no usage after consent withdrawal", async () => {
+    const { jobId } = await work((owner) => async (input) => {
+      await coach.revoke(owner);
+      return { ...await mock.analyze(input), usage: undefined as never };
+    });
+    expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "CONSENT_REVOKED" });
+    expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 10 }]);
+  });
+
+  it("charges a revoked call on release, or in the sweep if its worker never returns", async () => {
+    const now = noon(8);
+    const [released, lost] = [await admitted(now), await admitted(now)];
+    for (const { owner, jobId } of [released, lost]) {
+      await jobs.claim(jobId, "a", now, 1000);
+      await jobs.startAttempt(jobId, "a", now);
+      await coach.revoke(owner);
+    }
+    expect(await jobs.release(released.jobId, "b", now + 10, now)).toBe(false);
+    expect(await ledger(released.jobId)).toEqual([]);
+    expect(await jobs.release(released.jobId, "a", now + 10, now)).toBe(false);
+    expect(await ledger(released.jobId)).toEqual([{ attempt: 1, cost: 10 }]);
+
+    await jobs.expireOverdue(now + 119_999);
+    expect(await ledger(lost.jobId)).toEqual([]);
+    expect((await jobs.expireOverdue(now + 120_000)).map(({ id }) => id)).not.toContain(lost.jobId);
+    expect(await ledger(lost.jobId)).toEqual([{ attempt: 1, cost: 10 }]);
+    expect(await job(lost.jobId)).toMatchObject({ status: "failed", failure_code: "CONSENT_REVOKED" });
+  });
+
   it("fails a queued job whose health grant was withdrawn", async () => {
     const { owner, jobId } = await admitted(noon(5));
     await phaseAsUser(app, owner, (db) => db.query(

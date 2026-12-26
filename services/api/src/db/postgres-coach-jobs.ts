@@ -119,6 +119,13 @@ export function expireClipJobs(pool: Pool, now: number, jobId?: string) {
         AND deadline_at <= ${at("$1")} AND ($2::uuid IS NULL OR id = $2) FOR UPDATE SKIP LOCKED`, [now, jobId ?? null],
     );
     for (const row of rows) await end(db, row.id, "expired", "deadline_exceeded", now);
+    // Revocation and purge fail jobs directly, leaving any call still in flight uncharged.
+    const { rows: unsettled } = await db.query<{ id: string }>(
+      `SELECT j.id FROM app.ai_coach_jobs j WHERE j.kind = 'clip_analysis' AND j.status = 'failed'
+        AND j.deadline_at <= ${at("$1")} AND ($2::uuid IS NULL OR j.id = $2)
+        AND j.attempts > (SELECT count(*) FROM app.ai_coach_spend_ledger l WHERE l.job_id = j.id)`, [now, jobId ?? null],
+    );
+    for (const { id } of unsettled) await chargeUnsettled(db, id, now);
     return rows;
   });
 }
@@ -163,6 +170,11 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
 
   private holdsLease(row: Row | undefined, owner: string, now: number): row is Row {
     return !!row && open(row.status) && row.lease_owner === owner && !!row.lease_expires_at && +row.lease_expires_at > now;
+  }
+
+  /** A worker reporting back on a job failed under it still owes for the calls it started. */
+  private async chargeFailed(db: PoolClient, row: Row | undefined, owner: string, now: number) {
+    if (row?.status === "failed" && row.lease_owner === owner) await chargeUnsettled(db, row.id, now);
   }
 
   async pendingOutbox() {
@@ -239,7 +251,10 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
 
   release(jobId: string, owner: string, retryAt: number, now: number) {
     return this.withJob(jobId, async (db, row, isUsable) => {
-      if (!this.holdsLease(row, owner, now)) return false;
+      if (!this.holdsLease(row, owner, now)) {
+        await this.chargeFailed(db, row, owner, now);
+        return false;
+      }
       if (!isUsable) {
         await fail(db, jobId, "consent_withdrawn", now);
         return false;
@@ -253,7 +268,10 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
 
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {
     return this.withJob(jobId, async (db, row, isUsable) => {
-      if (!this.holdsLease(row, owner, now)) return false;
+      if (!this.holdsLease(row, owner, now)) {
+        await this.chargeFailed(db, row, owner, now);
+        return false;
+      }
       if (!isUsable) await fail(db, jobId, "consent_withdrawn", now);
       else if (outcome.status !== "succeeded") {
         await end(db, jobId, outcome.status, outcome.reason === "consent_withdrawn" ? "CONSENT_REVOKED" : outcome.reason, now);

@@ -99,7 +99,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
 
   const remember = useCallback((next: ClipRecord) => {
     setRecord(next);
-    void writeClipRecord(userId, next);
+    return writeClipRecord(userId, next);
   }, [userId]);
 
   useEffect(() => {
@@ -201,6 +201,8 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   async function admit(uploadId: string, jobKey: string) {
     setWork("starting");
     try {
+      // Saved first so that a restart can replay an admission the server already accepted.
+      await remember({ uploadId, jobKey });
       const accepted = await createClipJob(token, uploadId, jobKey);
       attempt.current = undefined;
       setClip(undefined);

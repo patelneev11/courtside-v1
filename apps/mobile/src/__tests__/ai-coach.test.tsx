@@ -254,6 +254,22 @@ describe("AI Coach consent and upload", () => {
     expect(FakeUpload.sent).toHaveLength(1);
   });
 
+  it("replays an admission with the same key after closing before the response", async () => {
+    routes["POST /ai-coach/jobs"] = [() => new Promise<never>(() => {}) as unknown as Response, accepted];
+    view();
+    await startUpload();
+    act(() => FakeUpload.sent[0].finish());
+    await waitFor(() => expect(calls("POST", "/ai-coach/jobs")).toHaveLength(1));
+    cleanup();
+    view();
+    await consent();
+    click("Start analysis");
+    await screen.findByText("Analysis ready");
+    const [first, second] = keys("POST", "/ai-coach/jobs");
+    expect(second).toBe(first);
+    expect(FakeUpload.sent).toHaveLength(1);
+  });
+
   it.each([
     ["CLIP_INVALID", 422, "This clip doesn't meet the analysis requirements."],
     ["CLIP_UPLOAD_CONSUMED", 409, "This upload was already used."],

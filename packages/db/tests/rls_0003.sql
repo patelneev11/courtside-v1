@@ -803,4 +803,30 @@ END;
 $$;
 \echo 'PASS: deleted and purged jobs reject late results'
 
+-- A block does not freeze the owner's log of a shared match.
+INSERT INTO app.users (id, name, email, is_minor, age_screened_at) VALUES
+  ('00000000-0000-4000-8000-00000000000c', 'Casey', 'casey.review@example.test', false, now()),
+  ('00000000-0000-4000-8000-00000000000d', 'Drew', 'drew.review@example.test', false, now());
+INSERT INTO app.user_roles (user_id, role) VALUES
+  ('00000000-0000-4000-8000-00000000000c', 'player'), ('00000000-0000-4000-8000-00000000000d', 'player');
+INSERT INTO app.matches (id, source, player_a_id, player_b_id) VALUES
+  ('40000000-0000-4000-8000-000000000007', 'casual',
+   '00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000d');
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-00000000000c';
+INSERT INTO app.session_logs (player_id, session_type, source, match_id, starts_at, ends_at) VALUES
+  ('00000000-0000-4000-8000-00000000000c', 'match', 'manual', '40000000-0000-4000-8000-000000000007',
+   now(), now() + interval '1 hour');
+INSERT INTO app.blocks (blocker_id, blocked_id) VALUES
+  ('00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000d');
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('UPDATE app.session_logs SET ends_at = ends_at + interval ''1 minute''', 1);
+  PERFORM pg_temp.expect_denied(
+    'UPDATE app.session_logs SET match_id = ''40000000-0000-4000-8000-000000000001''');
+END;
+$$;
+RESET ROLE;
+\echo 'PASS: blocked players can edit their own match log but not link to other matches'
+
 ROLLBACK;

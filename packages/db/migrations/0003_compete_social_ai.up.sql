@@ -694,6 +694,16 @@ AS $$
   );
 $$;
 
+-- Ignores blocks, so a player can keep editing a log already linked to their match.
+CREATE FUNCTION app_private.is_match_participant(wanted uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT FROM app.matches m WHERE m.id = wanted
+      AND app.current_user_id() IN (m.player_a_id, m.player_b_id, m.partner_a_id, m.partner_b_id)
+  );
+$$;
+
 CREATE FUNCTION app_private.is_job_feedback_visible(wanted uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
@@ -935,6 +945,7 @@ $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app_private FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.purge_ai_coach_job(uuid), app.purge_clip(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.purge_ai_coach_job(uuid), app.purge_clip(uuid) TO courtside_service;
+GRANT EXECUTE ON FUNCTION app_private.is_match_participant(uuid) TO courtside_app;
 GRANT EXECUTE ON FUNCTION app_private.is_adult(uuid), app_private.is_clip_usable(uuid),
   app_private.is_job_feedback_visible(uuid) TO courtside_app, courtside_service;
 GRANT EXECUTE ON FUNCTION app_private.is_adult(uuid), app_private.is_blocked(uuid),
@@ -1324,7 +1335,7 @@ CREATE POLICY session_logs_update_own ON app.session_logs FOR UPDATE TO courtsid
     player_id = app.current_user_id()
     AND (source NOT IN ('apple_health', 'health_connect')
       OR app_private.has_consent(player_id, 'health_data'))
-    AND (match_id IS NULL OR EXISTS (SELECT FROM app.matches m WHERE m.id = session_logs.match_id))
+    AND (match_id IS NULL OR app_private.is_match_participant(match_id))
     AND (booking_id IS NULL OR EXISTS (SELECT FROM app.court_bookings b WHERE b.id = session_logs.booking_id))
     AND (lesson_id IS NULL OR EXISTS (SELECT FROM app.coach_lessons l WHERE l.id = session_logs.lesson_id))
   );

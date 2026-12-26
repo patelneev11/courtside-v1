@@ -8,6 +8,11 @@ const output = new URL("../src/client/generated.ts", import.meta.url);
 const operations = [
   ["/health", "get"], ["/auth/signup", "post"], ["/auth/csrf", "get"], ["/auth/login", "post"],
   ["/auth/logout", "post"], ["/auth/session", "get"], ["/me", "get"],
+  ["/me", "patch"], ["/profiles/player/me", "get"], ["/profiles/player/me", "put"],
+  ["/profiles/coach/me", "get"], ["/profiles/coach/me", "put"], ["/coaches", "get"],
+  ["/coaches/{coachUserId}", "get"], ["/coaches/{coachUserId}/availability", "get"], ["/me/entitlements", "get"],
+  ["/clubs", "get"], ["/clubs/{clubId}/availability", "get"], ["/classes", "get"], ["/classes/join-by-code", "post"],
+  ["/bookings", "post"], ["/bookings", "get"], ["/bookings/{bookingId}", "get"], ["/bookings/{bookingId}/cancel", "post"],
 ];
 const referenced = new Set();
 
@@ -34,13 +39,13 @@ function typeOf(schema) {
   throw new Error(`Unsupported schema: ${JSON.stringify(schema)}`);
 }
 
-function headerParameter(parameter) {
+function resolveParameter(parameter) {
   if (parameter.$ref) {
     const key = parameter.$ref.split("/").at(-1);
     parameter = spec.components.parameters?.[key];
     if (!parameter) throw new Error(`Unknown parameter: ${key}`);
   }
-  if (parameter.in !== "header") throw new Error(`Unsupported parameter: ${parameter.in} ${parameter.name}`);
+  if (parameter.in !== "header") return { ...parameter, key: parameter.name };
   const words = parameter.name.replace(/^X-/i, "").toLowerCase().split("-");
   const key = words[0] + words.slice(1).map((word) => word[0].toUpperCase() + word.slice(1)).join("");
   return { ...parameter, key };
@@ -53,18 +58,29 @@ const methods = operations.map(([path, method]) => {
     if (!response) throw new Error(`Missing success response for ${operation.operationId}`);
     const schema = response.content?.["application/json"]?.schema;
     const authenticated = (operation.security ?? spec.security ?? []).length > 0;
-    const headers = (operation.parameters ?? []).map(headerParameter);
+    const operationParameters = (operation.parameters ?? []).map(resolveParameter);
+    const headers = operationParameters.filter((parameter) => parameter.in === "header");
+    const pathParameters = operationParameters.filter((parameter) => parameter.in === "path");
+    const query = operationParameters.filter((parameter) => parameter.in === "query");
+    const queryRequired = query.some((parameter) => parameter.required);
+    const queryType = query.length && `{ ${query.map(({ key, required, schema }) =>
+      `${key}${required ? "" : "?"}: ${typeOf(schema)}`).join("; ")} }`;
     const headersRequired = headers.some((header) => header.required);
     const headerOptions = headers.length && `{ ${headers.map(({ key, required, schema }) =>
       `${key}${required ? "" : "?"}: ${typeOf(schema)}`).join("; ")} }`;
-    const optionsType = [authenticated && "SessionOptions", headerOptions].filter(Boolean).join(" & ");
-    const parameters = [body && `body: ${typeOf(body)}`,
-      optionsType && `options${headersRequired ? "" : "?"}: ${optionsType}`].filter(Boolean);
-    const args = [JSON.stringify(path), JSON.stringify(method.toUpperCase())];
+    const optionsType = [authenticated && "SessionOptions", headerOptions,
+      queryType && `{ query${queryRequired ? "" : "?"}: ${queryType} }`].filter(Boolean).join(" & ");
+    const optionsRequired = headersRequired || queryRequired;
+    const parameters = [...pathParameters.map(({ key, schema }) => `${key}: ${typeOf(schema)}`),
+      body && `body: ${typeOf(body)}`, optionsType && `options${optionsRequired ? "" : "?"}: ${optionsType}`].filter(Boolean);
+    const requestPath = pathParameters.length ? "`" + path.replace(/\{(\w+)\}/g, (_, key) => "${encodeURIComponent(" + key + ")}") + "`"
+      : JSON.stringify(path);
+    const args = [requestPath, JSON.stringify(method.toUpperCase())];
     if (body || optionsType) args.push(body ? "body" : "undefined");
     if (authenticated || headers.length) args.push(authenticated ? "options" : "undefined");
     if (headers.length) args.push(`{ ${headers.map(({ name, key }) =>
-      `${JSON.stringify(name)}: options${headersRequired ? "." : "?."}${key}`).join(", ")} }`);
+      `${JSON.stringify(name)}: options${optionsRequired ? "." : "?."}${key}`).join(", ")} }`);
+    if (query.length) args.push(...(headers.length ? [] : ["undefined"]), `options${optionsRequired ? "." : "?."}query`);
     return `    ${operation.operationId}: (${parameters.join(", ")}) => request<${schema ? typeOf(schema) : "void"}>(${args.join(", ")}),`;
 });
 referenced.add("ErrorResponse");
@@ -91,6 +107,7 @@ export class ApiClientError extends Error {
 export function createClient(baseUrl: string, fetcher: typeof fetch = fetch) {
   async function request<T>(
     path: string, method: string, body?: unknown, options?: SessionOptions, operationHeaders?: Record<string, unknown>,
+    query?: Record<string, string | number | boolean>,
   ): Promise<T> {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
@@ -99,7 +116,12 @@ export function createClient(baseUrl: string, fetcher: typeof fetch = fetch) {
       if (value !== undefined) headers.set(name, String(value));
     }
     const bearer = options?.token || (body && typeof body === "object" && "transport" in body && body.transport === "bearer");
-    const response = await fetcher(baseUrl.replace(/\\/$/, "") + path, {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    const suffix = params.size ? "?" + params.toString() : "";
+    const response = await fetcher(baseUrl.replace(/\\/$/, "") + path + suffix, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
       credentials: bearer ? "omit" : "same-origin",
     });

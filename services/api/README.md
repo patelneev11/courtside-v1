@@ -1,7 +1,8 @@
 # Courtside standalone API
 
-Run on Node.js 24. Install dependencies with the repository workspace tooling.
-In `services/api`:
+Run on Node.js 24. Install dependencies from the workspace root. The API's
+typecheck builds `@courtside/integrations`; run it before testing or building
+the API on a clean checkout. In `services/api`:
 
 ```sh
 npm run generate:client
@@ -13,13 +14,17 @@ npm start
 ```
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
-the PostgreSQL tests, apply PR #4's core migration to a disposable local database
+the PostgreSQL tests, apply both the core and Book & Profile migrations to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
-credentials. Runtime configuration:
+credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
+`courtside_service`. PostgreSQL mode requires both migrations. Runtime configuration:
 
 - `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
   Neither login should own the schema or inherit `courtside_service`.
+- `SERVICE_DATABASE_URL`: a separate login inheriting only
+  `courtside_service`. The Phase 2 grant lets it insert the initial player
+  profile and seeded rating together; later profile edits use the app login.
 - `AUTH_URL`: public API origin (HTTPS outside local development).
 - `AUTH_SECRET`: high-entropy secret for signing login CSRF cookies. Use the
   same value across API replicas.
@@ -28,6 +33,39 @@ credentials. Runtime configuration:
 Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before
 that file lands, pass its file path to `npm run generate:client -- <path>`.
 The generated client takes a base URL ending in `/api/v1` and has no server imports.
+
+Start a local booking sandbox with `BOOKING_SANDBOX=true`, `AUTH_URL`,
+`AUTH_SECRET` and a fixture `STRIPE_WEBHOOK_SECRET`. The process listens only on
+loopback, uses fake club and Stripe adapters, and does not connect to Postgres
+or contact providers. It starts with an external-link club and two paid slots
+for the following day. Paid bookings stay pending until a signed test payment
+webhook resolves them. In sandbox, set `STRIPE_WEBHOOK_ACCOUNT` to bind handled
+events to that account; omitting it accepts only platform events. Restarting
+clears all sandbox state.
+
+For the Phase 2 loopback E2E suite, set `E2E_MINOR_COACH_TOKEN` to a fresh
+synthetic bearer token, and `E2E_INTEGRATED_CLUB_ID` and
+`E2E_UNAVAILABLE_CLUB_ID` to distinct UUIDs in both the server and test
+environments. The sandbox uses those values to seed the minor coach session
+and identify the working and unavailable clubs. Set `E2E_STRIPE_WEBHOOK_SECRET` in the
+test environment to the sandbox's `STRIPE_WEBHOOK_SECRET` and sign up and log in
+as two separate adults for the player and coach tokens.
+
+Postgres booking routes require the Phase 2 migration from PR #21, in addition
+to the core schema. With a loopback `AUTH_URL` and `BOOKING_SANDBOX` unset, the
+server binds to loopback, reads seeded Postgres inventory, and uses the local
+club and Stripe fixtures. Set `STRIPE_WEBHOOK_SECRET` to enable signed fixture
+webhooks. Real provider writes are not enabled by this configuration; the
+in-process fixtures never contact live services. Use a non-loopback origin
+for non-sandbox auth deployments; unconfigured payment and club providers
+cannot perform paid or integrated reservations there.
+
+Postgres stores booking replays without their payment-action secrets.
+In local sandbox mode it reconstructs the fixture action for an authorized
+replay using the stored PaymentIntent ID. Bookings, verified Stripe event metadata and
+push/email confirmation entries remain in Postgres across restarts. The
+database enqueues confirmations in the booking status transaction, with one
+entry per booking and channel. The sandbox never sends notifications.
 
 Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a

@@ -344,6 +344,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   function openAction(next: Action, target?: OwnedClip) {
     setActionError(undefined);
     setActionTarget(target);
+    if (Platform.OS === "web") privacyHeading.current?.focus();
     setAction(next);
   }
 

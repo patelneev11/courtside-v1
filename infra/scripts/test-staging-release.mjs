@@ -55,6 +55,13 @@ test('staging deploy is manual, dry-run by default, serialized and scoped by tar
   assert.doesNotMatch(workflow, /production/);
 });
 
+test('staging records Sentry deploys only for the selected API and web targets', () => {
+  const release = section(read('../../.github/workflows/deploy-staging.yml'), 2, 'sentry-release');
+  assert.match(release, /if: \$\{\{ inputs\.target != 'ai-coach' &&/);
+  assert.match(release, /projects: \$\{\{ inputs\.target == 'all' && 'courtside-web,courtside-api' \|\| inputs\.target == 'web' && 'courtside-web' \|\| 'courtside-api' \}\}/);
+  assert.doesNotMatch(release, /courtside-mobile/);
+});
+
 test('Sentry is callable and manually dispatchable, staging-only, and defaults to dry-run', () => {
   const workflow = read('../../.github/workflows/sentry-release.yml');
   const triggers = section(workflow, 0, 'on');

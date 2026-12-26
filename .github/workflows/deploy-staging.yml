@@ -156,9 +156,10 @@ jobs:
 
   sentry-release:
     needs: [deploy-api, deploy-web, deploy-ai-coach]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success') }}
+    if: ${{ inputs.target != 'ai-coach' && !cancelled() && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success') }}
     uses: ./.github/workflows/sentry-release.yml
     with:
       dry_run: ${{ inputs.dry_run }}
       release_version: ${{ inputs.image_tag || github.sha }}
+      projects: ${{ inputs.target == 'all' && 'courtside-web,courtside-api' || inputs.target == 'web' && 'courtside-web' || 'courtside-api' }}
       environment: staging

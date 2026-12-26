@@ -437,8 +437,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/City'
         - $ref: '#/components/parameters/State'
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: List published coach profiles
@@ -492,6 +492,8 @@ paths:
         - $ref: '#/components/parameters/CoachUserId'
         - $ref: '#/components/parameters/WindowStart'
         - $ref: '#/components/parameters/WindowEnd'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: Bookable windows and the coach's display time zone.
@@ -502,12 +504,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, timezone]
+                required: [items, timezone, nextCursor]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/CoachAvailabilitySlot' }
                   timezone: { $ref: '#/components/schemas/Timezone' }
+                  nextCursor:
+                    type: [string, 'null']
+                    minLength: 1
+                    description: Opaque token for the next page, or null when there are no more results.
         '400':
           $ref: '#/components/responses/Error'
           description: 'VALIDATION_ERROR'
@@ -543,8 +549,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/City'
         - $ref: '#/components/parameters/State'
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: List clubs and booking options
@@ -572,8 +578,8 @@ paths:
         - $ref: '#/components/parameters/ClubId'
         - $ref: '#/components/parameters/WindowStart'
         - $ref: '#/components/parameters/WindowEnd'
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: Read live court availability
@@ -607,8 +613,8 @@ paths:
       description: >-
         Lists discoverable classes only. Invite-only classes, class codes and rosters are not exposed.
       parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: List discoverable class sessions
@@ -738,8 +744,8 @@ paths:
       tags: [Booking]
       summary: List bookings owned by the current account
       parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: List bookings owned by the current account
@@ -878,12 +884,12 @@ components:
       name: state
       in: query
       schema: { type: string, minLength: 1 }
-    Cursor:
+    CursorParam:
       name: cursor
       in: query
       description: Opaque nextCursor returned for the same endpoint, filters and time window.
       schema: { type: string, minLength: 1 }
-    Limit:
+    LimitParam:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 20 }

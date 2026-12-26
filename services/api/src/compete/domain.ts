@@ -12,6 +12,7 @@ export type Division = {
 };
 export type Enrollment = {
   id: string; divisionId: string; status: "pending" | "confirmed" | "cancelled" | "failed"; feeCents?: number; currency?: string;
+  seasonCompleted?: boolean;
 };
 export type Proposal = { id: string; proposedByUserId: string; startsAt: string; endsAt: string; bookingId?: string };
 export type Score = { reportedByUserId: string; reportedAt: Date; sets: SetScore[]; confirmBy: Date };
@@ -285,11 +286,11 @@ export async function dispatch(
     }
     case "enroll": {
       const row = await league();
-      const enrolling = (await tx.divisions(id)).filter((division) => division.enrolling);
       if ((await tx.enrollments(id, actor)).some((item) =>
-        ["pending", "confirmed"].includes(item.status) && enrolling.some((division) => division.id === item.divisionId))) {
+        !item.seasonCompleted && ["pending", "confirmed"].includes(item.status))) {
         fail("LEAGUE_ENROLLMENT_CONFLICT");
       }
+      const enrolling = (await tx.divisions(id)).filter((division) => division.enrolling);
       const rating = (await (await ratings(tx))(actor)).rating;
       const level = 4 + (rating - 1500) / 200;
       const distance = (d: Division) => Math.max(d.levelMin - level, level - d.levelMax, 0);

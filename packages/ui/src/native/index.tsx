@@ -28,7 +28,11 @@ function useVoiceOverAnnouncement(message?: string) {
   const previousMessage = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (Platform.OS === "ios" && message && message !== previousMessage.current) {
-      AccessibilityInfo.announceForAccessibility(message);
+      if (AccessibilityInfo.announceForAccessibilityWithOptions) {
+        AccessibilityInfo.announceForAccessibilityWithOptions(message, { queue: true });
+      } else {
+        AccessibilityInfo.announceForAccessibility(message);
+      }
     }
     previousMessage.current = message;
   }, [message]);

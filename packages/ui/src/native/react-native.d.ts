@@ -35,7 +35,10 @@ declare module "react-native" {
   };
   type ContainerProps = AccessibilityProps & { children?: ReactNode; style?: Style };
 
-  export const AccessibilityInfo: { announceForAccessibility(announcement: string): void };
+  export const AccessibilityInfo: {
+    announceForAccessibility(announcement: string): void;
+    announceForAccessibilityWithOptions?: (announcement: string, options: { queue?: boolean }) => void;
+  };
   export const Platform: { OS: string };
   export const View: ComponentType<ContainerProps>;
   export const Text: ComponentType<ContainerProps>;

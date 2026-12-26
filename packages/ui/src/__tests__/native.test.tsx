@@ -29,6 +29,7 @@ vi.mock("react-native", () => ({
 
 beforeEach(() => {
   Platform.OS = "ios";
+  AccessibilityInfo.announceForAccessibilityWithOptions = undefined;
   vi.clearAllMocks();
 });
 afterEach(cleanup);
@@ -95,6 +96,26 @@ it("announces the initial alert and changed text on iOS", () => {
     ["Could not save."],
     ["Profile saved. Continue to your account."],
   ]);
+});
+
+it("queues simultaneous validation errors when the iOS API supports it", () => {
+  const announceWithOptions = vi.fn();
+  AccessibilityInfo.announceForAccessibilityWithOptions = announceWithOptions;
+  const fields = (emailError?: string, passwordError?: string) => (
+    <>
+      <Input label="Email" error={emailError} />
+      <Input label="Password" error={passwordError} />
+    </>
+  );
+  const { rerender } = render(fields());
+
+  rerender(fields("Email is required.", "Password is required."));
+
+  expect(announceWithOptions.mock.calls).toEqual([
+    ["Email is required.", { queue: true }],
+    ["Password is required.", { queue: true }],
+  ]);
+  expect(AccessibilityInfo.announceForAccessibility).not.toHaveBeenCalled();
 });
 
 it("keeps Android live-region behavior without also announcing through the iOS path", () => {

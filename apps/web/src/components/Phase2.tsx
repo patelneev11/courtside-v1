@@ -95,6 +95,9 @@ export function Confirm({ title, children, confirm, busy, locked, onConfirm, onC
     node.querySelector<HTMLButtonElement>("button")?.focus();
     return () => { node.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
+  useEffect(() => {
+    if (!busy && !dialog.current?.contains(document.activeElement)) dialog.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [busy]);
   return <dialog ref={dialog} aria-labelledby={id} className="cs-dialog" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="cs-stack">
       <h2 id={id}>{title}</h2>

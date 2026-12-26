@@ -3,7 +3,12 @@ import type { Theme } from "./tokens/index.js";
 import type { AlertProps, BadgeProps, ButtonProps, TextProps } from "./types.js";
 
 export function typography(variant: NonNullable<TextProps["variant"]>) {
-  return { ...typeScale[variant], fontFamily: fonts[variant === "metric" ? "mono" : "sans"] };
+  const scale = typeScale[variant];
+  return {
+    ...scale,
+    letterSpacing: "letterSpacing" in scale ? scale.letterSpacing : undefined,
+    fontFamily: fonts[variant === "metric" ? "mono" : "sans"],
+  };
 }
 
 export function buttonColors(theme: Theme, variant: ButtonProps["variant"]) {

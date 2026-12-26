@@ -4,15 +4,20 @@ import {
   AccessibilityInfo, ActivityIndicator, findNodeHandle, Image, Modal as NativeModal, Platform, Pressable, Text as NativeText,
   TextInput, View,
 } from "react-native";
-import { getTheme, maxWidth, minTouchTarget, radii, spacing } from "../tokens/index.js";
+import { fonts, getTheme, maxWidth, minTouchTarget, radii, spacing } from "../tokens/index.js";
 import type { Theme } from "../tokens/index.js";
+import { iconNames, iconPaths, iconSizes } from "../tokens/icons.js";
+import { logoSizes } from "../logo.js";
 import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, selectionColors, typography } from "../styles.js";
 import type {
-  AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, InputProps, ModalProps,
+  AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, IconProps, InputProps, LogoProps, ModalProps,
   PillProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
 } from "../types.js";
+import { emblemImage } from "./emblem-image.js";
+import { iconStrokes } from "./icon-strokes.js";
 
 export type * from "../types.js";
+export { iconNames };
 
 const ThemeContext = createContext<Theme>(getTheme("light"));
 const ForegroundContext = createContext<string | undefined>(undefined);
@@ -71,11 +76,62 @@ export function Card({ children }: ContentProps) {
 export function Text({ variant = "body", children }: TextProps) {
   const theme = useTheme();
   const color = useContext(ForegroundContext) ?? theme.text;
-  const heading = variant === "display" || variant === "heading" || variant === "subheading";
+  const heading = variant === "hero" || variant === "display" || variant === "heading" || variant === "subheading";
   return (
     <NativeText accessibilityRole={heading ? "header" : undefined} style={{ ...textStyle(variant), color }}>
       {children}
     </NativeText>
+  );
+}
+
+export function Logo({ variant = "full", size = "md", accessibilityLabel = "Courtside" }: LogoProps) {
+  const theme = useTheme();
+  const dimension = logoSizes[size];
+  return (
+    <View accessible accessibilityRole="image" accessibilityLabel={accessibilityLabel} style={{
+      alignSelf: "flex-start", flexDirection: variant === "lockup" ? "row" : "column",
+      alignItems: "center", gap: dimension / 8,
+    }}>
+      {variant !== "wordmark" && (
+        <Image accessible={false} source={{ uri: emblemImage }} style={{
+          width: dimension, height: dimension * 84 / 87, tintColor: theme.primary,
+        }} />
+      )}
+      {variant !== "emblem" && (
+        <NativeText accessible={false} style={{
+          color: theme === getTheme("dark") ? theme.text : theme.accent,
+          fontFamily: Platform.OS === "android" ? "serif" : fonts.serif[0],
+          fontSize: dimension * (variant === "lockup" ? 0.6 : 0.72), fontWeight: "700",
+        }}>courtside</NativeText>
+      )}
+    </View>
+  );
+}
+
+const nativeIconStrokes = Object.fromEntries(iconNames.map((name) => [name, iconStrokes(iconPaths[name])]));
+
+export function Icon({ name, size = "md", color, strokeWidth = 1.5, accessibilityLabel }: IconProps) {
+  const theme = useTheme();
+  const foreground = useContext(ForegroundContext);
+  const dimension = typeof size === "number" ? size : iconSizes[size];
+  const scale = dimension / 24;
+  const stroke = strokeWidth * scale;
+  return (
+    <View accessible={!!accessibilityLabel} accessibilityRole={accessibilityLabel ? "image" : undefined}
+      accessibilityLabel={accessibilityLabel} style={{ width: dimension, height: dimension, overflow: "hidden" }}>
+      {nativeIconStrokes[name].map(([[x1, y1], [x2, y2]], index) => {
+        const width = Math.hypot(x2 - x1, y2 - y1) * scale + stroke;
+        return (
+          <View key={index} style={{
+            position: "absolute", left: (x1 + x2) / 2 * scale - width / 2,
+            top: (y1 + y2) / 2 * scale - stroke / 2,
+            width, height: stroke, borderRadius: stroke / 2,
+            backgroundColor: color ?? foreground ?? theme.text,
+            transform: [{ rotate: `${Math.atan2(y2 - y1, x2 - x1)}rad` }],
+          }} />
+        );
+      })}
+    </View>
   );
 }
 

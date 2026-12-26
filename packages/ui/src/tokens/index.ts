@@ -1,3 +1,6 @@
+export { iconNames } from "./icons.js";
+export type { IconName } from "./icons.js";
+
 export const palette = {
   day: {
     background: "#F9F9F7",
@@ -28,12 +31,15 @@ export const palette = {
 export const fonts = {
   sans: ["Inter", "Plus Jakarta Sans", "-apple-system", "BlinkMacSystemFont", "SF Pro", "sans-serif"],
   mono: ["JetBrains Mono", "ui-monospace", "monospace"],
+  serif: ["Georgia", "Iowan Old Style", "Times New Roman", "serif"],
 } as const;
 
 export const typeScale = {
-  display: { fontSize: 36, lineHeight: 44, fontWeight: "700" },
-  heading: { fontSize: 26, lineHeight: 34, fontWeight: "700" },
+  hero: { fontSize: 56, lineHeight: 60, fontWeight: "800", letterSpacing: -1.68 },
+  display: { fontSize: 40, lineHeight: 44, fontWeight: "800", letterSpacing: -1.0 },
+  heading: { fontSize: 28, lineHeight: 34, fontWeight: "700", letterSpacing: -0.56 },
   subheading: { fontSize: 20, lineHeight: 28, fontWeight: "600" },
+  kicker: { fontSize: 12, lineHeight: 16, fontWeight: "700", letterSpacing: 1.2 },
   body: { fontSize: 16, lineHeight: 24, fontWeight: "400" },
   label: { fontSize: 14, lineHeight: 20, fontWeight: "600" },
   caption: { fontSize: 13, lineHeight: 18, fontWeight: "400" },
@@ -44,6 +50,18 @@ export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as cons
 export const radii = { control: 8, card: 16, pill: 999 } as const;
 export const minTouchTarget = 44;
 export const maxWidth = { content: 480 } as const;
+
+export const motion = {
+  duration: { instant: 80, fast: 150, normal: 240, slow: 380, expressive: 520 },
+  easing: {
+    standard: "cubic-bezier(0.2, 0, 0, 1)",
+    emphasize: "cubic-bezier(0.16, 1, 0.3, 1)",
+    exit: "cubic-bezier(0.4, 0, 1, 1)",
+    spring: "cubic-bezier(0.34, 1.56, 0.64, 1)",
+  },
+  spring: { snappy: { stiffness: 420, damping: 32, mass: 1 }, gentle: { stiffness: 260, damping: 26, mass: 1 } },
+  reducedMotion: { duration: 0, easing: "linear" },
+} as const;
 
 export type ThemeMode = "light" | "dark";
 export type Theme = (typeof palette)[keyof typeof palette];
@@ -67,5 +85,9 @@ export function toCssVariables(mode: ThemeMode): Record<`--${string}`, string> {
     `--cs-font-${name}`,
     family.map((font) => font.includes(" ") ? `"${font}"` : font).join(", "),
   ]);
-  return Object.fromEntries([...colors, ...sizes, ...families]);
+  const animations = [
+    ...Object.entries(motion.duration).map(([name, value]) => [`--cs-duration-${name}`, `${value}ms`]),
+    ...Object.entries(motion.easing).map(([name, value]) => [`--cs-easing-${name}`, value]),
+  ];
+  return Object.fromEntries([...colors, ...sizes, ...families, ...animations]);
 }

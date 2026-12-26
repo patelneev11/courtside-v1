@@ -17,7 +17,7 @@ function runSmoke(overrides = {}) {
   });
 }
 
-const form = ({ hideServerError, customValidation }) => `<!doctype html>
+const form = ({ hideServerError, customValidation, disableInvalidSubmit }) => `<!doctype html>
 <html lang="en">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <form ${customValidation ? 'novalidate' : ''}>
@@ -30,6 +30,13 @@ const form = ({ hideServerError, customValidation }) => `<!doctype html>
 <p data-testid="signup-success" hidden>Account created</p>
 <p data-testid="signup-server-error" role="alert" hidden>Could not sign up</p>
 <script>
+  if (${disableInvalidSubmit}) {
+    document.forms[0].addEventListener('input', (event) => {
+      const { email, password } = event.currentTarget.elements;
+      event.currentTarget.querySelector('button').disabled = !email.validity.valid || !password.validity.valid;
+      document.querySelector('[data-testid="signup-email-error"]').hidden = !email.validity.typeMismatch;
+    });
+  }
   document.forms[0].addEventListener('submit', async (event) => {
     event.preventDefault();
     const { email, password } = event.target.elements;
@@ -62,7 +69,11 @@ function fixture(accounts) {
   return createServer(async (req, res) => {
     if (req.method === 'GET' && ['/web', '/mobile', '/quiet-web'].includes(req.url)) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(form({ hideServerError: req.url === '/quiet-web', customValidation: req.url === '/mobile' }));
+      res.end(form({
+        hideServerError: req.url === '/quiet-web',
+        customValidation: req.url !== '/web',
+        disableInvalidSubmit: req.url === '/mobile',
+      }));
     } else if (req.method === 'POST' && ['/web/submit', '/mobile/submit', '/quiet-web/submit'].includes(req.url)) {
       req.setEncoding('utf8');
       let body = '';

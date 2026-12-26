@@ -48,22 +48,34 @@ async function withForm(target, exercise) {
   }
 }
 
-async function submit(form, { email = uniqueEmail(), secret = password } = {}) {
+async function fillCredentials(form, { email = uniqueEmail(), secret = password } = {}) {
   await fill(form.email, email, 'email');
   await fill(form.password, secret, 'password');
+}
+
+async function submit(form) {
+  await fillCredentials(form);
   await form.submit.click();
 }
 
-async function expectRejection(form, field, error, validity, overrides) {
+async function expectRejection(page, form, field, error, validity, overrides) {
+  const signUpUrl = page.url();
   await error.waitFor({ state: 'hidden' });
   await field.evaluate((element, flag) => {
     element.addEventListener('invalid', () => {
       if (element.validity[flag]) element.dataset.e2eSignupInvalid = 'true';
     }, { once: true });
   }, validity);
-  await submit(form, overrides);
-  if (await field.getAttribute('data-e2e-signup-invalid') !== 'true') {
-    await error.waitFor({ state: 'visible' });
+  await fillCredentials(form, overrides);
+  await form.submit.waitFor({ state: 'visible' });
+  if (await form.submit.isDisabled()) {
+    assert(await error.isVisible() || (page.url() === signUpUrl && await field.isVisible()),
+      'Submit is disabled, but the sign-up form and field error are not visible');
+  } else {
+    await form.submit.click();
+    if (await field.getAttribute('data-e2e-signup-invalid') !== 'true') {
+      await error.waitFor({ state: 'visible' });
+    }
   }
   assert.equal(await form.success.isVisible(), false, 'Sign-up incorrectly reported success');
 }
@@ -78,14 +90,14 @@ for (const target of targets) {
     });
 
     it('rejects an invalid email', async () => {
-      await withForm(target, async (_page, form) => {
-        await expectRejection(form, form.email, form.invalidEmail, 'typeMismatch', { email: 'not-an-email' });
+      await withForm(target, async (page, form) => {
+        await expectRejection(page, form, form.email, form.invalidEmail, 'typeMismatch', { email: 'not-an-email' });
       });
     });
 
     it('rejects a missing password', async () => {
-      await withForm(target, async (_page, form) => {
-        await expectRejection(form, form.password, form.missingPassword, 'valueMissing', { secret: '' });
+      await withForm(target, async (page, form) => {
+        await expectRejection(page, form, form.password, form.missingPassword, 'valueMissing', { secret: '' });
       });
     });
 

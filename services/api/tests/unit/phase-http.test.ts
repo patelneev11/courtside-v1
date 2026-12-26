@@ -30,14 +30,12 @@ describe("quota Retry-After", () => {
 });
 
 describe("write receipts", () => {
-  it("blocks concurrent matching writes, caps live receipts, and frees expired entries", async () => {
+  it("preserves pending writes, evicts the oldest completed receipt, and expires receipts", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
     try {
       const mutate = mutations(new MemoryActivityStore(1), () => 0);
-      const setHeader = vi.fn();
       const context = {
         actor: { id: "player" }, request: { method: "PUT", headers: { "idempotency-key": "consent-1" } },
-        response: { setHeader },
         url: new URL("https://example.test/api/v1/ai-coach/consent"),
       } as unknown as Context;
       let finish!: () => void;
@@ -46,16 +44,22 @@ describe("write receipts", () => {
       const first = mutate(context, { version: "v1" }, write);
       await expect(mutate(context, { version: "v1" }, write)).rejects.toMatchObject({ code: "IDEMPOTENCY_IN_PROGRESS" });
       await expect(mutate(context, { version: "v2" }, write)).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+      const withKey = (key: string) => ({
+        ...context, request: { ...context.request, headers: { "idempotency-key": key } },
+      }) as unknown as Context;
+      const another = withKey("consent-2");
+      const otherWrite = vi.fn(() => noContent);
+      await expect(mutate(another, null, otherWrite)).resolves.toEqual(noContent);
+      await expect(mutate(context, { version: "v1" }, write)).rejects.toMatchObject({ code: "IDEMPOTENCY_IN_PROGRESS" });
       finish();
       await expect(first).resolves.toEqual(noContent);
-      const another = { ...context, request: { ...context.request, headers: { "idempotency-key": "consent-2" } } } as unknown as Context;
-      await expect(mutate(another, { version: "v1" }, write)).rejects.toMatchObject({ code: "RATE_LIMITED" });
-      expect(setHeader).toHaveBeenCalledWith("Retry-After", 60);
       await expect(mutate(context, { version: "v1" }, write)).resolves.toEqual(noContent);
       expect(write).toHaveBeenCalledTimes(1);
+      await expect(mutate(another, null, otherWrite)).resolves.toEqual(noContent);
+      expect(otherWrite).toHaveBeenCalledTimes(2);
       clock.mockReturnValue(86_402_000);
-      await expect(mutate(another, { version: "v1" }, write)).resolves.toEqual(noContent);
-      expect(write).toHaveBeenCalledTimes(2);
+      await expect(mutate(another, null, otherWrite)).resolves.toEqual(noContent);
+      expect(otherWrite).toHaveBeenCalledTimes(3);
     } finally {
       clock.mockRestore();
     }

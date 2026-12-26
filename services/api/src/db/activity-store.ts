@@ -29,7 +29,6 @@ export interface ActivityStore {
   visible(userId: string): boolean;
   setVisible(userId: string, visible: boolean): void;
   receipt(key: string, now: number): Receipt | undefined;
-  reserveReceipt(key: string, receipt: Receipt, now: number): boolean;
   saveReceipt(key: string, receipt: Receipt): void;
   clearReceipt(key: string): void;
 }
@@ -44,6 +43,7 @@ export class MemoryActivityStore implements ActivityStore {
   private readonly rankings = new Map<string, VerifiedRating[]>();
   private readonly optedIn = new Set<string>();
   private readonly receipts = new Map<string, Receipt>();
+  private readonly pendingReceipts = new Map<string, Receipt>();
   private nextSweep = 0;
 
   constructor(private readonly maxReceipts = 10_000) {}
@@ -103,24 +103,35 @@ export class MemoryActivityStore implements ActivityStore {
   }
 
   receipt(key: string, now: number) {
+    const pending = this.pendingReceipts.get(key);
+    if (pending) return pending;
     if (now >= this.nextSweep) this.pruneReceipts(now);
     const receipt = this.receipts.get(key);
-    return receipt && (!receipt.response || receipt.expiresAt > now) ? receipt : undefined;
+    if (receipt && receipt.expiresAt <= now) {
+      this.receipts.delete(key);
+      return undefined;
+    }
+    return receipt;
   }
 
   private pruneReceipts(now: number) {
     for (const [key, receipt] of this.receipts) {
-      if (receipt.response && receipt.expiresAt <= now) this.receipts.delete(key);
+      if (receipt.expiresAt <= now) this.receipts.delete(key);
     }
     this.nextSweep = now + 60_000;
   }
 
-  reserveReceipt(key: string, receipt: Receipt, now: number) {
-    if (this.receipts.size >= this.maxReceipts) this.pruneReceipts(now);
-    if (this.receipts.size >= this.maxReceipts) return false;
+  saveReceipt(key: string, receipt: Receipt) {
+    if (!receipt.response) {
+      this.pendingReceipts.set(key, receipt);
+      return;
+    }
+    this.pendingReceipts.delete(key);
     this.receipts.set(key, receipt);
-    return true;
+    if (this.receipts.size > this.maxReceipts) {
+      const oldest = this.receipts.keys().next();
+      if (!oldest.done) this.receipts.delete(oldest.value);
+    }
   }
-  saveReceipt(key: string, receipt: Receipt) { this.receipts.set(key, receipt); }
-  clearReceipt(key: string) { this.receipts.delete(key); }
+  clearReceipt(key: string) { this.pendingReceipts.delete(key); }
 }

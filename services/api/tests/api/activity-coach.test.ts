@@ -36,7 +36,8 @@ async function actor(name: string, screening: "adult" | "minor" | "unknown" = "a
   return { id, token };
 }
 
-async function start(provider?: ClipProvider, perActor = 30) {
+async function start(provider?: ClipProvider, perActor = 30, maxReceipts?: number) {
+  if (maxReceipts !== undefined) activity = new MemoryActivityStore(maxReceipts);
   server = createApiServer({
     store: auth, activity, coach: { store: coach, termsFor: () => terms, provider }, origin,
     authSecret: "test-only-key", activityRateLimit: { perActor, windowMs: 60_000 },
@@ -283,6 +284,42 @@ describe("AI Coach sandbox", () => {
     await response(request("DELETE", grantPath, player, undefined, "withdrawal"), 204);
     const throttled = await error(request("DELETE", grantPath, player), 429, "RATE_LIMITED");
     expect(Number(throttled.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+
+  it.each(["expired", "evicted"])("does not restore revoked consent with an %s grant receipt", async (mode) => {
+    await start(undefined, 30, mode === "evicted" ? 1 : undefined);
+    const time = Date.now();
+    await auth.updateSession({ sessionToken: player.token, expires: new Date(time + 48 * 60 * 60 * 1000) });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(time);
+    try {
+      await grant(player, "initial");
+      await grant(player, "already-active");
+      await response(request("DELETE", grantPath, player), 204);
+      if (mode === "expired") clock.mockReturnValue(time + 24 * 60 * 60 * 1000 + 1);
+      await grant(player, "initial");
+      await grant(player, "already-active");
+      expect(coach.current(player.id)).toBeUndefined();
+      await grant(player, "fresh");
+      expect(coach.current(player.id)).toBeDefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("withdraws consent after exhausting the activity write budget", async () => {
+    await start(undefined, 1, 1);
+    await grant(player);
+    await error(request("PUT", grantPath, player, consent), 429, "RATE_LIMITED");
+    await response(request("DELETE", grantPath, player), 204);
+    expect(coach.current(player.id)).toBeUndefined();
+  });
+
+  it("deletes a clip even when the receipt cache is full", async () => {
+    await start(undefined, 30, 1);
+    await grant(player);
+    const clip = await upload(player, false);
+    await response(request("DELETE", "/ai-coach/clips/" + clip.id, player), 204);
+    await error(request("POST", jobsPath, player, { uploadId: clip.id }), 404, "CLIP_UPLOAD_NOT_FOUND");
   });
 
   it("presigns, verifies completion, admits once, polls safe output, and invalidates playback on withdrawal", async () => {

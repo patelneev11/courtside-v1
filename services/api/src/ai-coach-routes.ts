@@ -91,7 +91,10 @@ function sandboxProvider(): ClipProvider {
   } };
 }
 
-export function coachRoutes(getAccount: (id: string) => Promise<AccountRecord | null>, mutate: Mutate, options: CoachOptions = {}) {
+export function coachRoutes(
+  getAccount: (id: string) => Promise<AccountRecord | null>, mutate: Mutate,
+  limitWithdrawal: (actor: string) => number, options: CoachOptions = {},
+) {
   const store = options.store ?? new SandboxCoachStore(options.policyVersion ?? "v1");
   store.setEligibilityCheck(async (id) => {
     const account = await getAccount(id);
@@ -153,8 +156,8 @@ export function coachRoutes(getAccount: (id: string) => Promise<AccountRecord | 
     routes: [
       route("PUT", "/ai-coach/consent", async (ctx) => {
         const input = parse(consentInput, await ctx.readJson());
-        return mutate(ctx, input, () => {
-          store.grant(ctx.actor.id);
+        return mutate(ctx, input, (scope) => {
+          store.grant(ctx.actor.id, scope);
           return noContent;
         }, { limited: true, authorize: () => {
           requireAdult(ctx.actor, "MINOR_AI_COACH_RESTRICTED");
@@ -164,7 +167,7 @@ export function coachRoutes(getAccount: (id: string) => Promise<AccountRecord | 
       route("DELETE", "/ai-coach/consent", (ctx) => mutate(ctx, null, () => {
         store.revoke(ctx.actor.id);
         return noContent;
-      }, { limited: true })),
+      }, { limited: true, rateLimit: limitWithdrawal })),
       route("POST", "/ai-coach/clips/uploads", async (ctx) => {
         const input = parse(clipUploadRequestSchema, await ctx.readJson());
         const terms = termsFor(ctx.actor);

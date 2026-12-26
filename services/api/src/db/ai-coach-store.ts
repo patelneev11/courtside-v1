@@ -10,7 +10,7 @@ type Measurement = Parameters<InMemoryClipUploads["complete"]>[1];
 
 export interface CoachLifecycleStore {
   current(ownerId: string): Grant | undefined;
-  grant(ownerId: string): Grant;
+  grant(ownerId: string, key: string): void;
   revoke(ownerId: string): void;
   clip(id: string): ClipRecord | undefined;
   job(id: string): JobRecord | undefined;
@@ -81,6 +81,7 @@ class FencedJobs extends InMemoryJobStore {
 
 export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly grants = new Map<string, Grant>();
+  private readonly consumedGrantKeys = new Set<string>();
   private readonly clips = new Map<string, ClipRecord>();
   private readonly jobs = new Map<string, JobRecord>();
   private readonly uploadJobs = new Map<string, JobRecord>();
@@ -121,12 +122,12 @@ export class SandboxCoachStore implements CoachLifecycleStore {
     return grant?.revokedAt === undefined && grant?.policyVersion === this.policyVersion ? grant : undefined;
   }
 
-  grant(ownerId: string) {
-    const current = this.current(ownerId);
-    if (current) return current;
+  grant(ownerId: string, key: string) {
+    if (this.consumedGrantKeys.has(key)) return;
+    this.consumedGrantKeys.add(key);
+    if (this.current(ownerId)) return;
     const grant = { id: randomUUID(), policyVersion: this.policyVersion, grantedAt: Date.now() };
     this.grants.set(ownerId, grant);
-    return grant;
   }
 
   revoke(ownerId: string) {

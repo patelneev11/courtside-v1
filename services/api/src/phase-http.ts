@@ -46,8 +46,8 @@ export function requireAdult(actor: AccountRecord, minor: MinorCode) {
 const receiptLifetimeMs = 24 * 60 * 60 * 1000;
 export function mutations(store: ActivityStore, rateLimit: (actor: string) => number) {
   return async (
-    ctx: Context, input: unknown, execute: () => Reply | Promise<Reply>,
-    options: { limited?: boolean; authorize?: (replay?: Reply) => void } = {},
+    ctx: Context, input: unknown, execute: (scope: string) => Reply | Promise<Reply>,
+    options: { limited?: boolean; authorize?: (replay?: Reply) => void; rateLimit?: (actor: string) => number } = {},
   ) => {
     const key = ctx.request.headers["idempotency-key"];
     if (typeof key !== "string" || !key.length || key.length > 255) throw new ApiError("VALIDATION_ERROR");
@@ -66,18 +66,15 @@ export function mutations(store: ActivityStore, rateLimit: (actor: string) => nu
       return receipt.response;
     }
     if (options.limited) {
-      const retry = rateLimit(ctx.actor.id);
+      const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
       if (retry) {
         ctx.response.setHeader("Retry-After", retry);
         throw new ApiError("RATE_LIMITED");
       }
     }
-    if (!store.reserveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs }, now)) {
-      ctx.response.setHeader("Retry-After", 60);
-      throw new ApiError("RATE_LIMITED");
-    }
+    store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });
     try {
-      const response = await execute();
+      const response = await execute(scope);
       store.saveReceipt(scope, {
         fingerprint, response, expiresAt: Date.now() + receiptLifetimeMs,
       });

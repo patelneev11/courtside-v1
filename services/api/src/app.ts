@@ -74,11 +74,13 @@ export function createApiServer({
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
-  const limitActivity = createAuthRateLimiter({
+  const activityBudget = {
     perIp: activityRateLimit.perActor, perEmail: activityRateLimit.perActor, windowMs: activityRateLimit.windowMs,
-  });
+  };
+  const limitActivity = createAuthRateLimiter(activityBudget);
+  const limitWithdrawal = createAuthRateLimiter(activityBudget);
   const mutate = mutations(activity, limitActivity);
-  const coaching = coachRoutes((id) => store.getAccount(id), mutate, coach);
+  const coaching = coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, coach);
   const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;

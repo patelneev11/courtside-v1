@@ -52,7 +52,7 @@ CREATE TABLE app.enrollments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   division_id uuid NOT NULL REFERENCES app.divisions(id) ON DELETE CASCADE,
   player_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
-  partner_id uuid REFERENCES app.users(id) ON DELETE CASCADE,
+  partner_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled', 'failed')),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -64,8 +64,8 @@ CREATE TABLE app.weekly_pairings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   division_id uuid NOT NULL REFERENCES app.divisions(id) ON DELETE CASCADE,
   week_number smallint NOT NULL CHECK (week_number BETWEEN 1 AND 8),
-  player_a_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
-  player_b_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  player_a_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
+  player_b_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
   window_starts_at timestamptz NOT NULL,
   window_ends_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -81,10 +81,10 @@ CREATE TABLE app.matches (
   source text NOT NULL CHECK (source IN ('league', 'playoff', 'gauntlet', 'casual')),
   division_id uuid REFERENCES app.divisions(id) ON DELETE CASCADE,
   pairing_id uuid UNIQUE,
-  player_a_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
-  player_b_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
-  partner_a_id uuid REFERENCES app.users(id) ON DELETE CASCADE,
-  partner_b_id uuid REFERENCES app.users(id) ON DELETE CASCADE,
+  player_a_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
+  player_b_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
+  partner_a_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
+  partner_b_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'unscheduled' CHECK (status IN
     ('unscheduled', 'scheduled', 'awaiting_confirmation', 'disputed', 'confirmed', 'forfeited')),
   scheduled_starts_at timestamptz,
@@ -106,17 +106,17 @@ CREATE TABLE app.matches (
 CREATE TABLE app.match_score_confirmations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   match_id uuid NOT NULL REFERENCES app.matches(id) ON DELETE CASCADE,
-  reported_by uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  reported_by uuid REFERENCES app.users(id) ON DELETE SET NULL,
   sets jsonb NOT NULL CHECK (jsonb_typeof(sets) = 'array'),
-  winner_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  winner_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'disputed', 'superseded')),
   confirm_by timestamptz NOT NULL DEFAULT now() + interval '48 hours',
-  responded_by uuid REFERENCES app.users(id) ON DELETE CASCADE,
+  responded_by uuid REFERENCES app.users(id) ON DELETE SET NULL,
   responded_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (responded_by <> reported_by),
-  CHECK ((responded_by IS NULL) = (responded_at IS NULL))
+  CHECK (responded_by IS NULL OR responded_at IS NOT NULL)
 );
 
 CREATE TABLE app.standings (
@@ -149,8 +149,8 @@ CREATE TABLE app.playoff_bracket_matches (
   bracket_id uuid NOT NULL REFERENCES app.playoff_brackets(id) ON DELETE CASCADE,
   round smallint NOT NULL CHECK (round > 0),
   slot smallint NOT NULL CHECK (slot > 0),
-  player_a_id uuid REFERENCES app.users(id) ON DELETE CASCADE,
-  player_b_id uuid REFERENCES app.users(id) ON DELETE CASCADE,
+  player_a_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
+  player_b_id uuid REFERENCES app.users(id) ON DELETE SET NULL,
   match_id uuid UNIQUE REFERENCES app.matches(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -660,6 +660,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   record_data jsonb := to_jsonb(NEW);
+  old_data jsonb := CASE WHEN TG_OP = 'UPDATE' THEN to_jsonb(OLD) END;
   junior boolean := false;
   column_name text;
   subject uuid;
@@ -668,12 +669,31 @@ BEGIN
     SELECT is_junior INTO STRICT junior FROM app.divisions WHERE id = (record_data ->> 'division_id')::uuid;
   END IF;
   FOREACH column_name IN ARRAY TG_ARGV LOOP
+    -- Unchanged players are not re-checked, so deleting one account never fails on another's age.
+    CONTINUE WHEN old_data ->> column_name = record_data ->> column_name
+      AND old_data ->> 'division_id' IS NOT DISTINCT FROM record_data ->> 'division_id';
     subject := (record_data ->> column_name)::uuid;
     IF subject IS NOT NULL AND app_private.is_adult(subject) = junior THEN
       RAISE EXCEPTION 'Age group not allowed in %', TG_TABLE_NAME USING ERRCODE = 'check_violation';
     END IF;
   END LOOP;
   RETURN NEW;
+END;
+$$;
+
+-- These columns are nullable only so that account deletion can clear them.
+CREATE FUNCTION app_private.require_on_insert() RETURNS trigger
+LANGUAGE plpgsql SET search_path = ''
+AS $$
+DECLARE
+  column_name text;
+BEGIN
+  FOREACH column_name IN ARRAY TG_ARGV LOOP
+    IF to_jsonb(NEW) ->> column_name IS NULL THEN
+      RAISE EXCEPTION '% is required in %', column_name, TG_TABLE_NAME USING ERRCODE = 'not_null_violation';
+    END IF;
+  END LOOP;
+  RETURN NULL;
 END;
 $$;
 
@@ -722,6 +742,12 @@ CREATE TRIGGER matches_age
   BEFORE INSERT OR UPDATE OF division_id, player_a_id, player_b_id, partner_a_id, partner_b_id
   ON app.matches FOR EACH ROW
   EXECUTE FUNCTION app_private.enforce_age_separation('player_a_id', 'player_b_id', 'partner_a_id', 'partner_b_id');
+CREATE TRIGGER weekly_pairings_players AFTER INSERT ON app.weekly_pairings
+  FOR EACH ROW EXECUTE FUNCTION app_private.require_on_insert('player_a_id', 'player_b_id');
+CREATE TRIGGER matches_players AFTER INSERT ON app.matches
+  FOR EACH ROW EXECUTE FUNCTION app_private.require_on_insert('player_a_id', 'player_b_id');
+CREATE TRIGGER match_score_confirmations_players AFTER INSERT ON app.match_score_confirmations
+  FOR EACH ROW EXECUTE FUNCTION app_private.require_on_insert('reported_by', 'winner_id');
 CREATE TRIGGER gauntlet_posts_age BEFORE INSERT OR UPDATE OF author_id ON app.gauntlet_posts
   FOR EACH ROW EXECUTE FUNCTION app_private.enforce_age_separation('author_id');
 CREATE TRIGGER gauntlet_entries_age BEFORE INSERT OR UPDATE OF player_id ON app.gauntlet_entries

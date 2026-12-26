@@ -428,4 +428,48 @@ END;
 $$;
 \echo 'PASS: revoked video consent blocks late results and deleted clips hide their analyses'
 
+RESET ROLE;
+
+DO $$
+DECLARE
+  survivor constant uuid := '00000000-0000-4000-8000-000000000001';
+  leaver constant uuid := '00000000-0000-4000-8000-000000000002';
+  league_match constant uuid := '30400000-0000-4000-8000-000000000001';
+BEGIN
+  UPDATE app.enrollments SET partner_id = leaver
+    WHERE player_id = survivor AND division_id = '30200000-0000-4000-8000-000000000001';
+  -- A survivor whose age group has since changed must not block the deletion.
+  UPDATE app.users SET is_minor = true WHERE id = survivor;
+  DELETE FROM app.users WHERE id = leaver;
+  UPDATE app.users SET is_minor = false WHERE id = survivor;
+
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.matches WHERE id = %L AND player_a_id = %L AND player_b_id IS NULL
+     AND status = ''confirmed'' AND winner_id = %L', league_match, survivor, leaver), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.rating_history WHERE player_id = %L', survivor), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.match_score_confirmations WHERE match_id = %L AND reported_by = %L
+     AND winner_id IS NULL AND responded_by IS NULL', league_match, survivor), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.weekly_pairings WHERE player_a_id = %L', survivor), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.enrollments WHERE player_id = %L AND partner_id IS NULL
+     AND division_id = ''30200000-0000-4000-8000-000000000001''', survivor), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT 1 FROM app.playoff_bracket_matches WHERE player_b_id = %L AND player_a_id IS NULL', survivor), 1);
+  PERFORM pg_temp.expect_error(format(
+    'INSERT INTO app.matches (source, player_a_id) VALUES (''casual'', %L)', survivor), '23502');
+END;
+$$;
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
+
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.matches WHERE id = ''30400000-0000-4000-8000-000000000001''', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.rating_history', 1);
+END;
+$$;
+\echo 'PASS: deleting an account keeps the other player''s matches, ratings and bracket history'
+
 ROLLBACK;

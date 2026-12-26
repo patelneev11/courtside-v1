@@ -192,8 +192,10 @@ export function Pill({ children, selected = false, disabled = false, onPress, ac
     paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: disabled ? 0.65 : 1,
   };
   const content = <>
-    {selected && <NativeText accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-      style={{ ...textStyle("label"), color }}>✓</NativeText>}
+    {selected && <View
+      testID="courtside-pill-selection" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={{ width: 6, height: 10, borderRightWidth: 2, borderBottomWidth: 2, borderColor: color, transform: [{ rotate: "45deg" }] }}
+    />}
     <NativeText style={{ ...textStyle("label"), color }}>
       <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
     </NativeText>

@@ -5,8 +5,10 @@ declare module "react-native" {
     alignItems?: "center" | "baseline";
     alignSelf?: "flex-start" | "center";
     backgroundColor?: string;
+    borderBottomWidth?: number;
     borderColor?: string;
     borderRadius?: number;
+    borderRightWidth?: number;
     borderStartWidth?: number;
     borderTopLeftRadius?: number;
     borderTopRightRadius?: number;
@@ -31,6 +33,7 @@ declare module "react-native" {
     paddingVertical?: number;
     textAlign?: "center";
     textDecorationLine?: "underline";
+    transform?: { rotate: string }[];
     width?: number | "100%";
   };
   type AccessibilityProps = {
@@ -53,7 +56,7 @@ declare module "react-native" {
   };
   export function findNodeHandle(component: unknown): number | null;
   export const Platform: { OS: string };
-  export const View: ComponentType<ContainerProps>;
+  export const View: ComponentType<ContainerProps & { testID?: string }>;
   export const Text: ComponentType<ContainerProps & RefAttributes<unknown>>;
   export const Pressable: ComponentType<Omit<ContainerProps, "style"> & {
     disabled?: boolean;

@@ -32,12 +32,8 @@ vi.mock("react-native", () => ({
   ),
   Text: forwardRef<HTMLSpanElement, MockContainer & {
     accessibilityLiveRegion?: "assertive" | "polite";
-    accessibilityElementsHidden?: boolean;
-    importantForAccessibility?: string;
-  }>(function Text({ accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityElementsHidden,
-    importantForAccessibility, children, style }, ref) {
+  }>(function Text({ accessibilityLabel, accessibilityLiveRegion, accessibilityRole, children, style }, ref) {
     return <span ref={ref} role={accessibilityRole === "header" ? "heading" : undefined} aria-label={accessibilityLabel}
-      aria-hidden={accessibilityElementsHidden} data-important-for-accessibility={importantForAccessibility}
       aria-live={accessibilityLiveRegion} style={style}>{children}</span>;
   }),
   TextInput: forwardRef<HTMLInputElement, MockContainer & {
@@ -50,10 +46,15 @@ vi.mock("react-native", () => ({
     return <input ref={ref} aria-label={accessibilityLabel} data-hint={accessibilityHint} autoComplete={autoComplete}
       data-keyboard={keyboardType} type={secureTextEntry ? "password" : "text"} style={style} />;
   }),
-  View: ({ accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal, children, style }: MockContainer & {
+  View: ({ accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal,
+    importantForAccessibility, testID, children, style }: MockContainer & {
+    accessibilityElementsHidden?: boolean;
     accessibilityLiveRegion?: "assertive" | "polite";
+    importantForAccessibility?: string;
+    testID?: string;
   }) => (
     <div role={accessibilityRole === "image" ? "img" : accessibilityRole}
+      aria-hidden={accessibilityElementsHidden} data-important-for-accessibility={importantForAccessibility} data-testid={testID}
       aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} data-modal={accessibilityViewIsModal} style={style}>{children}</div>
   ),
   Image: ({ accessibilityLabel, source, style }: MockContainer & { source: { uri: string } }) => (
@@ -111,10 +112,14 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     expect(selected).toHaveAttribute("data-selected", "true");
     expect(selected).toHaveStyle({ minWidth: "44px", minHeight: "44px", backgroundColor: theme.primary });
     expect(screen.getByText("Singles")).toHaveStyle({ color: theme.onPrimary });
-    expect(screen.getByText("✓")).toHaveAttribute("aria-hidden", "true");
-    expect(screen.getByText("✓")).toHaveAttribute("data-important-for-accessibility", "no-hide-descendants");
-    expect(selected).toHaveTextContent("✓");
+    const indicator = screen.getByTestId("courtside-pill-selection");
+    expect(selected).toContainElement(indicator);
+    expect(indicator).toHaveAttribute("aria-hidden", "true");
+    expect(indicator).toHaveAttribute("data-important-for-accessibility", "no-hide-descendants");
+    expect(indicator).toHaveStyle({ borderRightWidth: "2px", borderBottomWidth: "2px", borderColor: theme.onPrimary });
+    expect(selected).not.toHaveTextContent("✓");
     expect(inactive).not.toHaveTextContent("✓");
+    expect(inactive).not.toContainElement(indicator);
     expect(inactive).toHaveAttribute("data-selected", "false");
     expect(inactive).toHaveStyle({ backgroundColor: theme.surface, borderColor: theme.border });
     expect(screen.getByText("Doubles")).toHaveStyle({ color: theme.text });
@@ -123,6 +128,14 @@ describe.each(["light", "dark"] as const)("%s Phase 2 native components", (mode)
     fireEvent.click(disabled);
     fireEvent.click(selected);
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the decorative selection indicator out of the fallback Pill name", () => {
+    render(<ThemeProvider mode={mode}><Pill selected onPress={vi.fn()}>Singles</Pill></ThemeProvider>);
+    const pill = screen.getByRole("button", { name: "Singles" });
+    expect(pill).not.toHaveAttribute("aria-label");
+    expect(pill).toContainElement(screen.getByTestId("courtside-pill-selection"));
+    expect(pill.textContent).toBe("Singles");
   });
 
   it("exposes named tabs and handles selection and empty lists", () => {

@@ -177,9 +177,9 @@ GRANT SELECT,
 GRANT SELECT (user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
     home_city, home_state, home_zip, is_public, subscription_tier, created_at, updated_at),
   INSERT (user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
-    home_city, home_state, is_public),
+    home_city, home_state, home_zip, is_public),
   UPDATE (display_name, bio, certifications, playing_background, hourly_rate_cents,
-    home_city, home_state, is_public)
+    home_city, home_state, home_zip, is_public)
   ON app.coach_profiles TO courtside_app;
 
 CREATE POLICY users_read_own ON app.users FOR SELECT TO courtside_app

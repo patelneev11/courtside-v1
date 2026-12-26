@@ -175,6 +175,8 @@ BEGIN
     'SELECT stripe_connect_account_id FROM app.coach_profiles WHERE user_id = %L', published));
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.coach_profiles SET display_name = ''blocked'' WHERE user_id IN (%L, %L)', draft, published), 0);
+  PERFORM pg_temp.expect_rows(format(
+    'UPDATE app.coach_profiles SET home_zip = ''60004'' WHERE user_id IN (%L, %L)', draft, published), 0);
   PERFORM pg_temp.expect_denied(format('DELETE FROM app.coach_profiles WHERE user_id IN (%L, %L)', draft, published));
 
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.user_roles VALUES (%L, ''admin'')', own));
@@ -217,13 +219,21 @@ DO $$
 DECLARE
   own constant uuid := '00000000-0000-4000-8000-000000000001';
 BEGIN
-  PERFORM pg_temp.expect_rows('INSERT INTO app.coach_profiles (user_id) VALUES (app.current_user_id())', 1);
+  PERFORM pg_temp.expect_rows('INSERT INTO app.coach_profiles (user_id, home_zip)
+    VALUES (app.current_user_id(), ''60193'') RETURNING home_zip', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_profiles
+    WHERE user_id = app.current_user_id() AND home_zip = ''60193''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET home_zip = ''60194''
+    WHERE user_id = app.current_user_id()', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_profiles
+    WHERE user_id = app.current_user_id() AND home_zip = ''60194''', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET is_public = true WHERE user_id = app.current_user_id()', 1);
   PERFORM set_config('app.current_user_id', own::text, true);
   PERFORM pg_temp.expect_rows(format('INSERT INTO app.player_profiles (user_id) VALUES (%L)', own), 1);
 END;
 $$;
 \echo 'PASS: players and coaches can create their own profiles'
+\echo 'PASS: coaches can set and update their own home ZIP'
 
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000005';
 DO $$

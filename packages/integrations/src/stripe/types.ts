@@ -30,7 +30,7 @@ export interface StripeWebhookEvent {
 
 export type StripeWebhookOutcome =
   | { status: "accepted"; event: StripeWebhookEvent }
-  | { status: "ignored"; eventId: string; reason: "duplicate" | "unknown_event" };
+  | { status: "ignored"; eventId: string; reason: "unknown_event" };
 
 export type StripeSubscriptionStatus =
   | "incomplete"
@@ -68,6 +68,7 @@ export interface StripeAdapter {
     idempotencyKey: string,
   ): Promise<{ id: string; url: string; subscriptionId: string }>;
   getSubscriptionStatus(subscriptionId: string): Promise<{ id: string; status: StripeSubscriptionStatus }>;
+  /** The API callback durably deduplicates accepted event IDs with successful processing. */
   verifyAndParseWebhookEvent(
     rawBody: string | Uint8Array,
     signatureHeader: string,

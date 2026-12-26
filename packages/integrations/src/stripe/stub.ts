@@ -86,10 +86,11 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
   const { fail, read, write, id, requirePaymentMethodId, requireAmount } = createTestOperations("stripe", testKey);
   const payments = new Map<string, StripePaymentIntent & { refunded?: boolean }>();
   const subscriptions = new Set<string>();
-  const seenWebhookEvents = new Set<string>();
 
   function requireCustomerId(customerId: string): void {
-    if (!customerId.trim()) fail("invalid_customer_id", "A Stripe customer ID is required.");
+    if (!/^cus_[A-Za-z0-9_]+$/.test(customerId)) {
+      fail("invalid_customer_id", "A valid Stripe customer ID is required.");
+    }
   }
 
   function getPayment(id: string) {
@@ -202,10 +203,6 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
         if (!supportedWebhookTypes.has(event.type)) {
           return { status: "ignored", eventId: event.id, reason: "unknown_event" };
         }
-        if (seenWebhookEvents.has(event.id)) {
-          return { status: "ignored", eventId: event.id, reason: "duplicate" };
-        }
-        seenWebhookEvents.add(event.id);
         return { status: "accepted", event };
       });
     },

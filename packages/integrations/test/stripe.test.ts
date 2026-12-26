@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createStripeConnectExpressTestStub, createStripeTestStub } from "../src/index.js";
+import type { StripeWebhookOutcome } from "../src/index.js";
 
 const testKey = "sk_test_fixture";
 const booking = { bookingId: "booking_1", customerId: "cus_fixture", amountMinor: 1501, currency: "usd" };
@@ -49,9 +50,9 @@ describe("Stripe test stubs", () => {
     await expect(stripe.cancelPaymentIntent("missing")).rejects.toMatchObject({ code: "payment_not_found" });
   });
 
-  it("rejects empty customer IDs and expired-card fixtures without retrying", async () => {
+  it("rejects invalid customer IDs and expired-card fixtures without retrying", async () => {
     const stripe = createStripeTestStub(testKey);
-    for (const customerId of ["", " "]) {
+    for (const customerId of ["", " ", "not_a_customer_id", "cus_", "cus_fixture with spaces"]) {
       await expect(stripe.createBookingPaymentIntent({ ...booking, customerId }, "invalid"))
         .rejects.toMatchObject({ code: "invalid_customer_id", retryable: false });
       await expect(stripe.attachSavedPaymentMethod(customerId, "pm_fixture", "attach"))
@@ -121,8 +122,6 @@ describe("Stripe test stubs", () => {
 
     await expect(stripe.verifyAndParseWebhookEvent(Buffer.from(raw), `${sign(raw)},v1=${"0".repeat(64)}`, secret))
       .resolves.toEqual({ status: "accepted", event });
-    await expect(stripe.verifyAndParseWebhookEvent(raw, sign(raw), secret))
-      .resolves.toEqual({ status: "ignored", eventId: event.id, reason: "duplicate" });
     const unknown = { ...event, id: "evt_unknown", type: "unsupported.event" };
     const unknownRaw = JSON.stringify(unknown);
     await expect(stripe.verifyAndParseWebhookEvent(unknownRaw, sign(unknownRaw), secret))
@@ -138,5 +137,34 @@ describe("Stripe test stubs", () => {
     const live = JSON.stringify({ ...event, livemode: true });
     await expect(stripe.verifyAndParseWebhookEvent(live, sign(live), secret))
       .rejects.toMatchObject({ code: "invalid_webhook_event" });
+  });
+
+  it("re-parses redeliveries and leaves deduplication to the caller after a successful commit", async () => {
+    const stripe = createStripeTestStub(testKey);
+    const secret = "whsec_fixture";
+    const event = { id: "evt_redelivery", type: "payment_intent.succeeded", data: { object: {} }, livemode: false };
+    const raw = JSON.stringify(event);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const digest = createHmac("sha256", secret).update(`${timestamp}.${raw}`).digest("hex");
+    const signature = `t=${timestamp},v1=${digest}`;
+    const committedEventIds = new Set<string>();
+    function processWithFixtureStore(outcome: StripeWebhookOutcome, failCommit = false) {
+      if (outcome.status !== "accepted") throw new Error("Expected an accepted event");
+      if (committedEventIds.has(outcome.event.id)) return "already_committed";
+      if (failCommit) throw new Error("Fixture commit failed");
+      committedEventIds.add(outcome.event.id);
+      return "committed";
+    }
+
+    const first = await stripe.verifyAndParseWebhookEvent(raw, signature, secret);
+    expect(() => processWithFixtureStore(first, true)).toThrow("Fixture commit failed");
+    const retry = await stripe.verifyAndParseWebhookEvent(raw, signature, secret);
+    expect(retry).toEqual({ status: "accepted", event });
+    expect(processWithFixtureStore(retry)).toBe("committed");
+    for (const adapter of [stripe, createStripeTestStub(testKey)]) {
+      const duplicate = await adapter.verifyAndParseWebhookEvent(raw, signature, secret);
+      expect(duplicate).toEqual({ status: "accepted", event });
+      expect(processWithFixtureStore(duplicate)).toBe("already_committed");
+    }
   });
 });

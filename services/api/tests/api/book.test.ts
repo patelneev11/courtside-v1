@@ -129,6 +129,46 @@ it("discovers approved clubs and live slots, but never treats a deep-link or out
   expect(unavailable.mock.calls.length).toBeGreaterThan(1);
 });
 
+it("hides expired court slots and rejects booking a previously advertised slot without payment", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.parse(startsAt) - 1_000);
+    const player = await fixture();
+    expect(await (await availability(player)).json()).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ slotRef: court.slotRef })]),
+    });
+
+    vi.setSystemTime(endsAt);
+    const activePlayer = await fixture();
+    const payment = vi.spyOn(stripe, "createBookingPaymentIntent");
+    const slots = await availability(activePlayer);
+    expect(slots.status).toBe(200);
+    expect.soft(await slots.json()).toEqual({ items: [], nextCursor: null });
+    const response = await create(activePlayer);
+    expect.soft(response.status).toBe(409);
+    expect.soft(await response.json()).toMatchObject({ error: { code: "BOOKING_UNAVAILABLE" } });
+    expect(payment).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("rejects new holds and bookings after a court slot ends, including conversion of an existing hold", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.parse(startsAt) - 1_000);
+    const hold = await club.hold("c1", "hold-before-expiry");
+    if (hold.status !== "held") throw new Error("Expected live slot to be held");
+
+    vi.setSystemTime(endsAt);
+    expect.soft(await club.hold("c2", "hold-after-expiry")).toEqual({ status: "unavailable" });
+    expect.soft(await club.book("c3", "book-after-expiry")).toEqual({ status: "unavailable" });
+    expect(await club.book(hold.holdRef, "convert-after-expiry")).toEqual({ status: "unavailable" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("holds, authorizes, books and captures in order; replays without duplicating a charge or outbox event", async () => {
   const player = await fixture();
   const other = await fixture();

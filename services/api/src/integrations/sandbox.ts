@@ -15,6 +15,7 @@ export function createSandboxClub(clubId: string, slots: readonly ClubSlot[] = [
   const booked = new Map<string, string>();
   const requests = new Map<string, ClubReconciliationResult>();
   const bookedRefs = new Map<string, ClubReconciliationResult>();
+  const isLive = (slot: ClubSlot) => Date.parse(slot.endAt) > Date.now();
   const occupied = (slotRef: string) => [...held.values(), ...booked.values()].includes(slotRef);
 
   function write<T extends ClubHeld | ClubBooked | ClubCancelled>(
@@ -37,12 +38,13 @@ export function createSandboxClub(clubId: string, slots: readonly ClubSlot[] = [
     async getAvailability({ startAt, endAt }: ClubAvailabilityWindow) {
       if (external) return { status: "deep_link", deepLinkUrl: external, collectsPayment: false, providesConfirmation: false };
       return { status: "available", slots: slots.filter((slot) =>
-        Date.parse(slot.startAt) >= Date.parse(startAt) && Date.parse(slot.startAt) < Date.parse(endAt) && !occupied(slot.slotRef)) };
+        isLive(slot) && Date.parse(slot.startAt) >= Date.parse(startAt) && Date.parse(slot.startAt) < Date.parse(endAt)
+        && !occupied(slot.slotRef)) };
     },
     async hold(slotRef, requestId) {
       return write<ClubHeld>("hold", requestId, () => {
         if (external) return { status: "unsupported" };
-        if (!slots.some((slot) => slot.slotRef === slotRef) || occupied(slotRef)) return { status: "unavailable" };
+        if (!slots.some((slot) => slot.slotRef === slotRef && isLive(slot)) || occupied(slotRef)) return { status: "unavailable" };
         const holdRef = `hold_${randomUUID()}`;
         held.set(holdRef, slotRef);
         return { status: "held", holdRef };
@@ -53,7 +55,9 @@ export function createSandboxClub(clubId: string, slots: readonly ClubSlot[] = [
         if (external) return { status: "unsupported" };
         const heldSlot = held.get(ref);
         const slotRef = heldSlot ?? ref;
-        if (!slots.some((slot) => slot.slotRef === slotRef) || (!heldSlot && occupied(slotRef))) return { status: "unavailable" };
+        if (!slots.some((slot) => slot.slotRef === slotRef && isLive(slot)) || (!heldSlot && occupied(slotRef))) {
+          return { status: "unavailable" };
+        }
         const bookingRef = `booking_${randomUUID()}`;
         held.delete(ref);
         booked.set(bookingRef, slotRef);

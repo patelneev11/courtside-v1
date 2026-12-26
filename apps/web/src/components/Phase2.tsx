@@ -82,8 +82,8 @@ export function SelectField({ label, name, value, defaultValue, onChange, option
   </select>{error && <span id={`${id}-error`} className="cs-field-error">{error}</span>}</div>;
 }
 
-export function Confirm({ title, children, confirm, busy, locked, onConfirm, onClose }: {
-  title: string; children: ReactNode; confirm: string; busy?: boolean; locked?: boolean; onConfirm: () => void; onClose: () => void;
+export function Confirm({ title, children, confirm, busy, locked, onConfirm, onClose, busyLabel = "Cancelling" }: {
+  title: string; children: ReactNode; confirm: string; busy?: boolean; locked?: boolean; onConfirm: () => void; onClose: () => void; busyLabel?: string;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -101,16 +101,18 @@ export function Confirm({ title, children, confirm, busy, locked, onConfirm, onC
       {children}
       <div className="cs-row cs-cta">
         <Button variant="secondary" disabled={busy || locked} onPress={onClose}>{title === "Cancel this booking?" ? "Keep booking" : "Go back"}</Button>
-        <Button loading={busy} disabled={locked} onPress={onConfirm}>{busy ? "Cancelling" : confirm}</Button>
+        <Button loading={busy} disabled={locked} onPress={onConfirm}>{busy ? busyLabel : confirm}</Button>
       </div>
     </div>
   </dialog>;
 }
 
-export function Locked({ name }: { name: string }) {
-  return <div role="group" aria-label={`${name}, locked, Grand Slam priority`} className="cs-stack">
-    <div><Badge variant="accent">Grand Slam</Badge></div>
-    <Text>Grand Slam members can book this now.</Text>
+export function Locked({ name, plan = "Grand Slam", message = "Grand Slam members can book this now." }: {
+  name: string; plan?: string | null; message?: string;
+}) {
+  return <div role="group" aria-label={`${name}, locked${plan ? `, ${plan} priority` : ""}`} className="cs-stack">
+    {plan && <div><Badge variant="accent">{plan}</Badge></div>}
+    <Text>{message}</Text>
     <div className="cs-cta"><Link className="cs-link cs-action" href="/profile#membership">View current plan</Link></div>
   </div>;
 }

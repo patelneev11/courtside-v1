@@ -1,100 +1,125 @@
 # AI Coach and Classes
 
-Phases 5–6, player **AI Coach** and coach **Schedule and classes** and **Earnings** on web and mobile. Read the [shared conventions](README.md) first. [ADR 0006](../adr/0006-ai-coach-jobs.md) governs clip jobs; [ADR 0004](../adr/0004-payments.md) governs payment rails. Not covered: SMS/MMS, chat, the coach's one-to-one video studio, tutorials or other analytics.
+Web and mobile: **Schedule and classes** and **Earnings** for coaches in Phase 5; player **AI Coach** is in the Phase 3–5 API contract but ships in Phase 6 per [architecture](../architecture.md). Read the [shared conventions](README.md), [OpenAPI contract](../api/openapi.yaml), [ADR 0006](../adr/0006-ai-coach-jobs.md) and [ADR 0004](../adr/0004-payments.md). SMS/MMS, chat, live line calling and other analytics are out of scope.
 
 ## Navigation and access
 
-Players open **AI Coach** from player navigation. Coaches open **Schedule and classes** or **Earnings** from Coach home. Coach screens require the authorized coach role; the API enforces ownership and age screening. Follow the [minor privacy defaults](feed-and-ratings.md#privacy-for-ages-1317) and the class booking age rules in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11). Class codes do not bypass eligibility.
+Open AI Coach from player navigation, and Schedule and classes or Earnings from Coach home. The server owns role, age screening, consent and entitlements. Follow the [minor privacy rules](feed-and-ratings.md#privacy-for-ages-1317). Class codes do not bypass eligibility. A quota, spend cap, consent requirement or unavailable service is not a tier lock. Follow the [shared upgrade rules](README.md#open-decisions); no digital purchase action is part of this contract.
 
-Use the shared tier lock only when the API denies access by plan. Qualis has a capped clip allowance; Masters and Grand Slam use the server's approved allowances and feature flags. Enable personalized drill generation only for entitled Masters or Grand Slam accounts. Do not promise unlimited analyses on any tier. A quota reset or temporary capacity limit is not itself a tier lock. Web digital upgrades use Stripe Billing; native upgrades follow the store billing founder gate in the [shared open decisions](README.md#open-decisions).
+## 1. AI Coach consent
 
-## 1. Clip upload
+Before upload or admission, show the approved, versioned notice for video and health processing for clip analysis. Only a screened adult player can grant consent. `PUT /api/v1/ai-coach/consent` uses `GrantAiCoachConsentInput`: `policyVersion` and affirmative `video: true` and `health: true`. Use labelled, unchecked controls. Do not infer a grant from signup, a previous upload or a local flag.
 
-Title **Analyze a clip**. Primary "Choose a clip" opens the system picker. The helper shows accepted formats, "Up to {size}" and "Up to {duration}" from API configuration. After selection, show file name, duration and size, with "Choose another clip". Validate early when metadata is available; the API is authoritative. Do not offer upload before configured limits are known.
-
-Show remaining analyses and reset date when returned. Primary "Upload clip" starts transfer. Show determinate progress only for known bytes, with a labelled progress indicator ("Uploading clip, {percent}%"); otherwise show "Uploading clip…". Cancel is available during transfer. An upload is not an admitted analysis; only the server admits a job after upload completes. If the response is lost, check existing admission using the same submission key before creating another job.
+"Withdraw consent" calls `DELETE /api/v1/ai-coach/consent` for the owner, even after eligibility or entitlement changes. Explain that withdrawal stops new use and fences upload grants, dispatch, retries, playback and publication, including in-flight results. A new grant does not restore old work. Withdrawal does not delete media; link to the separate clip deletion action.
 
 | State | Behavior |
 | --- | --- |
-| Empty | No clip selected. Show the limits and "Choose a clip". |
-| Loading | "Loading clip limits…" or upload progress; then "Starting analysis…". Block double submit. |
-| Error | "This clip is larger than {size}." / "This clip is longer than {duration}." / "Choose a supported video file." Transfer failure: "We couldn't upload your clip." with "Try again" and selection retained if readable. Quota reached: "You've used your analyses for this period." Show "Resets {date}." when provided. Capacity: "Analysis is unavailable right now. Try again later." |
-| Success | Open **Clip analysis** only when the API returns the admitted job. |
-| Locked by tier | If the API denies analysis by tier, show the shared lock instead of Upload. |
+| Empty | Show the notice and unchecked choices when a grant is needed. |
+| Loading | "Saving consent…" / "Withdrawing consent…". Prevent repeat submit. |
+| Error | `CONSENT_VERSION_MISMATCH`: reload the notice and ask again; never carry old choices forward. `CONSENT_REQUIRED`: explain which action needs consent. For `AGE_INELIGIBLE` or `MINOR_AI_COACH_RESTRICTED`, explain privately without offering grant or upload. |
+| Success | After a grant, continue to upload if entitled. After withdrawal, clear playback and feedback from view and leave deletion available. |
+| Locked by tier | N/A for withdrawal. For `ENTITLEMENT_REQUIRED`, use the shared lock on upload/admission, not on consent management. |
 
-Announce upload milestones, cancellation and completion, not each percentage change. Size, duration, percentage and reset date use Inter.
+## 2. Clip upload and deletion
 
-## 2. Analysis progress
+Title **Analyze a clip**. "Choose a clip" opens the system picker. Show the selected file and supported limits only from approved configuration; do not hard-code formats, size, duration or allowance. Once eligible and consented, request a grant with `POST /api/v1/ai-coach/clips/uploads`: `CreateClipUploadInput.contentType` and `sizeBytes` (at least 1). `ClipUpload` returns `id`, HTTPS `uploadUrl`, `contentType` and `expiresAt`. Direct PUT uses the returned Content-Type without Courtside credentials. Reuse a valid grant after failed transfer; an expired grant needs a new upload request and key. Keep the URL private and out of logs.
 
-Title **Clip analysis**. Poll the authorized status for the admitted job. Show "Waiting to analyze" while queued and "Analyzing your clip" while running; do not turn queue time into a percentage. "Check status" refreshes that job. The player can leave and reopen it without submitting again. Pause polling when the view is not active or is offline, resume on return and stop on a terminal status. A connection loss is not a failed job.
-
-ADR 0006's clip deadline is under 120 seconds from admission, including queue time (not upload). The worker has a 90-second attempt limit and may retry once only within the deadline and cost budget. Let the server report timeout or failure. A retry of the status check is not another analysis; show "Try analysis again" only if the API allows a new attempt and shows its quota effect.
+Show labelled determinate progress only for known bytes. Offer "Cancel upload" to stop the local transfer; do not imply that this deletes the clip. "Delete clip" calls `DELETE /api/v1/ai-coach/clips/{uploadId}`, owner-only even without active consent or entitlement. On success, the server has hidden the clip and related jobs/feedback, invalidated media access and queued durable purge. Queued or in-flight work cannot restore it.
 
 | State | Behavior |
 | --- | --- |
-| Empty | No job selected: "Choose a clip to start." with "Analyze a clip". |
-| Loading | "Checking analysis status…" initially; then show the queued or running status. |
-| Error | Poll failure: "We couldn't check your analysis. Don't upload again." with "Check status". Terminal timeout: "Analysis took too long." Other terminal failure: "We couldn't analyze this clip." Show only actions the API allows. |
-| Success | "Analysis ready." with "View feedback". Do not claim a result before the API returns it. |
-| Locked by tier | N/A for status of an admitted job. Check entitlement before admission, not in place of status. |
+| Empty | No clip chosen; show "Choose a clip". |
+| Loading | "Preparing upload…" / "Uploading clip…" / "Deleting clip…". Announce milestones, not each percentage change. |
+| Error | `CLIP_UPLOAD_UNAVAILABLE`: retry safely when available; retain selection after a transfer error. `CLIP_UPLOAD_NOT_FOUND`: "This clip is unavailable." `AI_COACH_DELETION_UNAVAILABLE`: "We couldn't delete this clip." Don't claim deletion, and allow a safe retry. Use the consent and access messages above when applicable. |
+| Success | Upload completion is not analysis admission and consumes no analysis quota. After deletion, dismiss clip and job views and announce "Clip deleted." |
+| Locked by tier | `ENTITLEMENT_REQUIRED` locks upload, not deletion. |
 
-Announce meaningful status changes once. Do not move focus on each poll.
+## 3. Job admission, quota and progress
 
-## 3. Clip feedback
+After transfer, `POST /api/v1/ai-coach/jobs` takes `CreateClipJobInput.uploadId`. The server verifies the actual clip and atomically admits one job with quota and spend reservation. `202` returns `ClipJobAccepted.jobId` and a private status resource in `Location`. If the response is lost, recover with the same submission key and upload; don't transfer again or double-charge quota. Limit rejections admit no job or reservation. Retry only after the server's delay, using the same key and upload if still valid; if expired, start with a new upload and key.
 
-Title **Clip feedback**. In order: **Key takeaways** (plain-language list), **Clip and movement** (player and biomechanical HUD), **Drill recommendations** (name, what to practice, instructions and any reps or duration). Display analysis as coaching guidance. If a measurement is missing, show "Not measured", not zero or an invented value. Show an API-gated "Generate drills" action separately from existing recommendations.
+| Refusal | Screen behavior |
+| --- | --- |
+| `CLIP_UPLOAD_INCOMPLETE` | "The upload isn't complete." Finish transfer before submitting again. |
+| `CLIP_UPLOAD_EXPIRED` | "The upload expired." Request a new grant and use a new key. |
+| `CLIP_UPLOAD_CONSUMED` | "This upload was already used." Recover an existing job if returned or known; never admit another from this upload. |
+| `CLIP_UPLOAD_NOT_FOUND` | "This clip is unavailable." Do not expose ownership. |
+| `CLIP_INVALID` (422) | "This clip doesn't meet the analysis requirements." Show applicable approved limits and offer another clip. |
+| `RATE_LIMITED` (429) | "Too many requests. Try again later." Honor `Retry-After`. |
+| `AI_COACH_QUOTA_EXHAUSTED` (429) | "You've used this month's analyses." Honor `Retry-After` to the next UTC month. |
+| `AI_COACH_USER_SPEND_CAP` (429) | "Analysis has reached your account's monthly limit." Honor `Retry-After`; don't describe it as a clip count. |
+| `AI_COACH_CAPACITY_UNAVAILABLE` (503) | "Analysis is temporarily unavailable." Honor `Retry-After` if supplied; no automatic retry without it. |
 
-The clip does not autoplay. A scrubber and labelled previous/next frame controls move through the clip; offer named phase markers such as "Unit turn", "Contact" and "Follow-through" when returned. Callouts can show shoulder rotation, hip turn, knee bend, contact height or racket speed with units. Use `metric` only for biomechanical readings; dates, timestamps, counts and drill durations use Inter. The HUD uses theme tokens; pair overlay colors with labels and a readable text list of callouts grouped by phase. Keep text on a contrast-checked `surface` rather than relying on video contrast.
+Title **Clip analysis**. Poll `GET /api/v1/ai-coach/jobs/{jobId}` for owner-only `ClipJob` status; pause while offline or away and stop on a terminal response. Show `queued` as "Waiting to analyze", `running` as "Analyzing your clip" and `succeeded` as "Analysis ready". No percentage for queue or analysis time. The target is under 120 seconds from job admission (`admittedAt`), after the upload completes, including queue time. Use the server's `deadlineAt`; only the server decides when work expires. A worker attempt is limited to 90 seconds, with at most one safe backoff retry within deadline, spend and consent.
 
-Any side-by-side reference pose, drill diagram or human-form overlay uses filled athletic silhouettes, never stick figures. The visual comparison is supplemental to text. HUD toggles have selected states; frame and phase actions work without dragging, and reduced motion disables decorative animations.
+For a 403 `AGE_INELIGIBLE` or `MINOR_AI_COACH_RESTRICTED` on status or feedback, stop polling and playback immediately, clear protected feedback from view, and show private copy: "Clip analysis requires age screening." or "Clip analysis is available only to adults." respectively. These are not transient failures; do not offer "Check status" as a retry. For known owned jobs and clips, keep "Delete analysis" (`DELETE /api/v1/ai-coach/jobs/{jobId}`) and "Delete clip" (`DELETE /api/v1/ai-coach/clips/{uploadId}`) reachable without fetching protected data.
+
+`DELETE /api/v1/ai-coach/jobs/{jobId}` hides the job and feedback, revokes playback and queues job-data purge, not source-clip deletion. Allow it for the owner after loss of consent or entitlement. It does not let the same upload start another job.
 
 | State | Behavior |
 | --- | --- |
-| Empty | No result: "No feedback yet." A missing section shows "No movement details for this clip." or "No drills for this clip." as applicable. |
-| Loading | "Loading feedback…" with decorative skeletons. |
-| Error | "We couldn't load your feedback." with "Try again". If video cannot play, keep the takeaways and callout list visible. |
-| Success | Show the saved feedback and available playback controls. |
-| Locked by tier | Show a shared lock on an API-gated feature such as personalized drill generation, not over ordinary feedback returned for the job. |
+| Empty | "Choose a clip to start." Link to Analyze a clip. |
+| Loading | "Starting analysis…" / "Checking analysis status…" or the returned queued/running status. Announce changes once and retain focus. |
+| Error | Transient poll failure: "We couldn't check your analysis. Don't upload again." Offer "Check status". For 403 age restrictions, stop polling and keep deletion available as above. On `failed` or `expired`, map `ANALYSIS_FAILED`, `DEADLINE_EXCEEDED` or `CONSENT_REVOKED` to "We couldn't analyze this clip.", "Analysis took too long." or "Consent was withdrawn." Use generic failure copy for null. `AI_COACH_JOB_NOT_FOUND`: "This analysis is unavailable." For `AI_COACH_DELETION_UNAVAILABLE`, don't claim the job was deleted. |
+| Success | Offer "View feedback" on success. After confirmed deletion, return to an available view and announce "Analysis deleted." |
+| Locked by tier | Apply `ENTITLEMENT_REQUIRED` to new admission, not status or deletion. |
 
-## 4. Create and manage classes
+## 4. Clip feedback
 
-Title **Schedule and classes**. Show upcoming sessions grouped by date; each card lists title, time and zone, "Booked {count} of {cap}", waitlist count when enabled and status. "Create class" opens a labelled form: Name, Venue, Date, Start and end time, Time zone, Player cap, Price and currency, and Visibility (**Listed** or **Invite only**). For recurring clinics, show repeat options the API supports and preview the affected dates before saving. Do not invent defaults for recurrence or edit scope.
+`GET /api/v1/ai-coach/jobs/{jobId}/feedback` requires a `succeeded` job and current consent covering that job. `ClipFeedback` returns `summary`, up to eight string `recommendations`, private short-lived `playbackUrl` and `playbackExpiresAt`, and a validated `ClipHud`. No autoplay. Keep the summary and recommendations readable without the video. Do not show partial results, raw provider text or medical advice. Use a safe referral to a qualified health professional when appropriate; never diagnose or advise playing through pain.
 
-Session detail has **Roster** and **Waitlist**, visible only to authorized staff. Show permitted enrollment fields, booking status and seat counts; never show ages, minor flags or private player activity. Do not expose a minor's participation in these views while the roster policy is open. Waitlisted players are not booked or charged. Offer an available place or change a booking only when the API allows it; do not auto-charge. For edits and cancellation, show the affected session(s) and server policy before confirmation. Capacity, inventory and payment outcomes come from the API.
-
-Invite-only sessions have a restricted **Class code** section with "Copy code" when issued. Never show codes or rosters in discovery. "A code lets players request a seat. It doesn't reserve one." The player enters the code in [Classes](book-and-profile.md#5-classes) and uses the existing capacity and payment flow. Existing active bookings open without reserving another seat or charging again, per PR #11.
+The HUD contains up to 3,600 ordered in-clip frames, up to 64 normalized points and 32 angles per frame, nullable racket-head speed, and up to 256 markers (`unit_turn`, `contact`, `follow_through`). Show only validated, finite, plausible readings. Use `metric` for measurements with units, not times or counts. Missing values say "Not measured", not zero. Provide previous/next frame buttons, keyboard-operable scrubber and labelled marker shortcuts; keep phase callouts as text on a contrast-checked surface. Any human-form overlay or comparison uses filled athletic silhouettes, never stick figures.
 
 | State | Behavior |
 | --- | --- |
-| Empty | "No upcoming classes." with "Create class". Detail: "No confirmed players yet." / "No one is on the waitlist." |
-| Loading | "Loading classes…" / "Loading roster…" / "Saving class"; prevent double submit. |
-| Error | "We couldn't save this class." Keep entries and link validation errors to fields. Capacity conflict: "The cap can't be below the number of confirmed players." Refresh counts before retry. |
-| Success | "Class created." / "Class updated." / "Class cancelled." Only show confirmed roster or refund changes when the API reports them. |
-| Locked by tier | N/A for core class management. A missing role, age approval or payment setup is not a tier lock. |
+| Empty | "No movement details for this clip." or "No recommendations for this clip." when those collections are empty. |
+| Loading | "Loading feedback…". |
+| Error | `AI_COACH_JOB_NOT_FOUND`: "This analysis is unavailable." `AI_COACH_FEEDBACK_UNAVAILABLE`: "Feedback isn't available." Check status; don't render partial output. For 403 age restrictions, use the [eligibility behavior above](#3-job-admission-quota-and-progress), not playback recovery. For `CONSENT_REQUIRED` or revocation, stop playback and clear protected results. If only playback fails or expires, keep authorized text visible and safely refresh the feedback resource. |
+| Success | Show the returned summary, recommendations and available playback/HUD controls. |
+| Locked by tier | N/A for feedback returned for the job. No separate drill-generation control. |
 
-## 5. Payment Hub
+## 5. Create and manage classes
 
-Title **Earnings**. **Payout setup** `Card` uses the API's Stripe Connect Express status: "Set up payouts" starts onboarding; "Continue setup" resumes incomplete or action-required onboarding; "Verification pending" has "Check status"; "Payouts enabled" offers the authorized Stripe account link. Refresh after returning from Stripe. Returning from onboarding is not proof that payouts are enabled. Do not collect bank details or verification documents in Courtside.
+Title **Schedule and classes**. `GET /api/v1/coaches/me/classes` returns `CoachClassPage` of the screened adult coach's own classes. `CoachClassSummary` contains only `session` and `visibility`. Show name, time zone, time, public venue when returned and visibility; don't derive seat counts or expose codes. `GET /api/v1/classes/{classId}/roster` returns owner-only `ClassRosterPage` with confirmed enrollments only (`displayName`, `enrolledAt`); no pending payment entries, age evidence, contact or payment data.
 
-**Earnings** shows payment totals, commission, processing fees, refunds or adjustments when provided, and net earnings by server period. `Badge` labels the coach plan: Starter Coach has 10% platform commission per booked lesson or class; Tour Pro Coach has 0%, with Stripe processing fees still applying. Never compute earnings or recompute historical commission from today's plan. Show available and pending balances separately when provided. **Payouts** lists amount, date, status and available references, with "Scheduled", "In transit", "Paid" or "Failed" only when returned. Receipts and payout records are separate from subscription invoices.
+"Create class" calls `POST /api/v1/classes` with `CreateCoachClassInput` for a single in-person occurrence: name (1–120 characters), start and end (end later), time zone, currency, nonnegative price in minor units, positive capacity and a verified public-facing tennis venue (name, published street address, city, state; never a private address). This doesn't reserve a court. Default `invite_only`; `discoverable` requires an eligible published coach profile. New classes default to screened-adult enrollment; paid classes require sandbox Connect payment and payout readiness.
+
+`CreatedCoachClass` returns session, capacity, visibility and `joinCode` for invite-only creation (null when discoverable). Show "Copy code" only on that private creation result; no redisplay, rotation, recurrence, waitlist, edit or cancel controls. Don't log the code or expose it in discovery. A code lets a player request a seat; it does not reserve one.
+
+Players use [Classes](book-and-profile.md#5-classes) and the same capacity/payment flow for listed booking or `POST /api/v1/classes/join-by-code` with `JoinClassInput`. A matching active booking is returned without another seat or charge. Map `CLASS_CODE_NOT_FOUND` to unavailable code, `AGE_INELIGIBLE` or `MINOR_BOOKING_RESTRICTED` to private eligibility copy, `ENTITLEMENT_REQUIRED` to the booking tier lock, `BOOKING_CONFLICT` and `BOOKING_UNAVAILABLE` to current booking/availability recovery, and `BOOKING_PROVIDER_UNAVAILABLE` to the [payment recovery flow](book-and-profile.md#payment-and-booking-recovery).
 
 | State | Behavior |
 | --- | --- |
-| Empty | "No earnings yet." / "No payouts yet." Keep payout setup visible. |
-| Loading | "Loading earnings…" / "Checking payout setup…". |
-| Error | "We couldn't load earnings." with "Try again". Connect unavailable: "We couldn't open Stripe setup." Failed payout: "This payout failed." Show the next authorized action, not raw provider text. |
-| Success | Show the returned earnings, payout history and setup status. Announce setup changes without moving focus. |
-| Locked by tier | N/A. Starter Coach includes the Payment Hub; Tour Pro changes commission, not access to payouts. |
+| Empty | "No classes yet." Offer "Create class". Empty roster: "No confirmed players yet." |
+| Loading | "Loading classes…" / "Loading roster…" / "Creating class". Prevent duplicate submission. |
+| Error | `VALIDATION_ERROR`: keep input and tie errors to fields. `CLASS_NOT_FOUND`: "This class is unavailable." For `AGE_INELIGIBLE` or `MINOR_COACH_CLASS_RESTRICTED`, explain privately. `CONNECT_ONBOARDING_REQUIRED`: direct to payout setup; `BOOKING_PROVIDER_UNAVAILABLE`: keep the draft and explain that payment setup is unavailable. |
+| Success | "Class created." Show the private code only if returned by creation. Show confirmed roster entries as authorized. |
+| Locked by tier | N/A for coach class creation and roster; age and payment readiness aren't tier locks. |
 
-Use labelled amounts and row headers; all money and dates use Inter. Use Stripe test mode until founder approval. Player class payment remains in the [Book flow](book-and-profile.md#7-review-and-pay).
+## 6. Payment Hub
+
+Title **Earnings**. `GET /api/v1/coaches/me/connect` returns `CoachConnectStatus`: mode `sandbox`, onboarding `not_started`, `pending` or `complete`, plus separate `chargesEnabled` and `payoutsEnabled`. Offer "Set up payouts" or "Continue setup" as appropriate. `POST /api/v1/coaches/me/connect/onboarding` creates or resumes one sandbox Stripe Express account and returns `CoachConnectOnboarding.url` and `expiresAt`. Keep the hosted link private; an expired link needs a new request and key. On return, refresh status; onboarding complete does not mean charges or payouts are enabled. Courtside never collects banking or verification information.
+
+`GET /api/v1/coaches/me/payouts` returns `CoachPayoutPage`. Show the returned currency/amount, created time, nullable estimated arrival (explicitly an estimate), and `pending`, `in_transit`, `paid`, `failed` or `canceled` in plain text. Keep booking, player payment and payout states distinct; payouts are provider-managed and reconciled on the server. No aggregate earnings/balance/commission breakdown or manual payout actions.
+
+| State | Behavior |
+| --- | --- |
+| Empty | "No payouts yet." Keep setup visible. |
+| Loading | "Checking payout setup…" / "Loading payouts…". |
+| Error | `BOOKING_PROVIDER_UNAVAILABLE`: "Stripe setup is unavailable." Retry safely. For `AGE_INELIGIBLE` or `MINOR_COACH_PAYOUT_RESTRICTED`, show a private eligibility message. For a failed payout, show returned status without raw provider text or a client retry payout action. |
+| Success | Show the returned setup and payout states. Announce status changes without moving focus. |
+| Locked by tier | N/A. Stripe readiness is not a tier restriction. |
+
+## Accessibility
+
+Follow [WCAG 2.1 AA conventions](README.md#accessibility-wcag-21-aa). Use 44 × 44 targets, visible field labels and focus, text plus status cues, and labelled payout amounts/dates in Inter. Announce meaningful progress, deletion and status changes once, not every poll. Return dialog focus to the opener or a stable control if the item is gone. Respect reduced motion in the HUD and keep playback controls usable without dragging.
 
 ## Acceptance checks
 
-- [ ] With sandbox fixtures, cover clip limits, cancellation, lost admission response, quota and tier denial, poll failure, deadline and ready feedback. An upload or status retry never creates a duplicate charge against quota.
-- [ ] Read feedback without the video. Verify phase and frame controls by keyboard and screen reader, filled silhouettes, and no reliance on motion or color.
-- [ ] Create a recurring clinic, enforce cap, test code booking and waitlist, and verify roster privacy. Complete sandbox class booking and payout, including pending and failed states and the Starter and Tour Pro fee breakdowns.
-- [ ] Check all views in light and dark, at 320 px, with 44 px targets, VoiceOver and TalkBack.
-
-## Open decisions
-
-See [open decisions 12–14](README.md#open-decisions) for analysis limits, class rules and payout operations. Existing decisions 4 and 6 govern refund policy and native upgrades.
+- [ ] Reject stale consent; withdraw while work is queued/running, verify playback and results stay unavailable after regrant, and verify separate owner clip/job deletion after entitlement loss.
+- [ ] Exercise valid and expired grants, incomplete/invalid/consumed uploads, a lost admission response, each throttling/quota/spend/capacity refusal, safe retry and terminal job states without duplicate quota use.
+- [ ] Test both 403 age restrictions during polling and while refreshing feedback. Verify no retry loop, immediate removal of protected feedback, private copy and reachable owner deletion.
+- [ ] Verify feedback gating, expired playback, safe text and visible recommendations without video; test keyboard frame controls, filled silhouettes and non-color status cues.
+- [ ] Create a single invite-only and a discoverable class in sandbox. Check private code handling, public venue validation, shared capacity and booking recovery, and a roster with only confirmed enrollments.
+- [ ] Exercise sandbox Express setup/return, separate readiness flags, expired link and all payout states without inventing an arrival date.
+- [ ] Verify light/dark, 320 px reflow, keyboard, reduced motion, VoiceOver and TalkBack.

@@ -1,0 +1,483 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AiCoach } from "@/components/AiCoach";
+import { AppNav } from "@/components/AppShell";
+import { readClipDuration } from "@/lib/ai-coach";
+import { api, uploadAiCoachClip, type ClipFeedback, type ClipJob } from "@/lib/api";
+import { AuthError } from "@/lib/auth";
+
+const account = vi.hoisted(() => ({ id: "adult", isMinor: false }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/ai-coach" }));
+vi.mock("@/components/AppShell", async (original) => ({
+  ...await original<typeof import("@/components/AppShell")>(), useAccount: () => account,
+}));
+vi.mock("@/lib/api", async (original) => ({
+  ...await original<typeof import("@/lib/api")>(), uploadAiCoachClip: vi.fn(),
+}));
+vi.mock("@/lib/ai-coach", async (original) => ({
+  ...await original<typeof import("@/lib/ai-coach")>(), readClipDuration: vi.fn(),
+}));
+
+const policy = { maxBytes: 100, maxDurationMs: 5_000, contentTypes: ["video/mp4"], consentVersion: "sandbox" };
+const grant = { id: "upload", uploadUrl: "https://storage.example.test/put", contentType: "video/mp4", expiresAt: "2099-01-01T00:00:00Z" };
+const running: ClipJob = {
+  id: "job", uploadId: "upload", status: "running", admittedAt: "2026-01-01T00:00:00Z", deadlineAt: "2026-01-01T00:02:00Z", finishedAt: null, failureCode: null,
+};
+const result: ClipFeedback = {
+  jobId: "job", summary: "Rotate earlier.", recommendations: ["Shadow-swing for two minutes."],
+  playbackUrl: "https://storage.example.test/play", playbackExpiresAt: "2099-01-01T00:00:00Z",
+  hud: {
+    durationMs: 3_000,
+    frames: [
+      { offsetMs: 0, points: [{ landmark: "wrist", x: .1, y: .2 }, { landmark: "ankle", x: .7, y: .8 }], angles: [{ joint: "kneeBend", degrees: 43 }], racketHeadSpeedMps: null },
+      { offsetMs: 1_000, points: [], angles: [], racketHeadSpeedMps: 15 },
+      { offsetMs: 2_000, points: [], angles: [], racketHeadSpeedMps: null },
+    ],
+    markers: [{ offsetMs: 0, phase: "unit_turn" }, { offsetMs: 1_000, phase: "contact" }, { offsetMs: 2_000, phase: "follow_through" }],
+  },
+};
+
+const select = (file = new File(["clip"], "serve.mp4", { type: "video/mp4" })) =>
+  fireEvent.change(screen.getByLabelText("Choose video file"), { target: { files: [file] } });
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const click = (name: string | RegExp) => fireEvent.click(button(name));
+const seed = () => sessionStorage.setItem("courtside:ai-coach:adult", JSON.stringify({ jobId: "job", uploadId: "upload" }));
+const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const disabled = (name: string) => (button(name) as HTMLButtonElement).disabled;
+
+beforeEach(() => {
+  account.isMinor = false;
+  vi.mocked(readClipDuration).mockReset().mockResolvedValue(2_000);
+  vi.mocked(uploadAiCoachClip).mockReset().mockResolvedValue(undefined);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  vi.spyOn(api, "createAiCoachClipUpload").mockResolvedValue(grant);
+  vi.spyOn(api, "createAiCoachClipJob").mockResolvedValue({ jobId: "job" });
+  vi.spyOn(api, "getAiCoachClipJob").mockResolvedValue(running);
+  Object.assign(HTMLDialogElement.prototype, {
+    close(this: HTMLDialogElement) { this.removeAttribute("open"); },
+    showModal(this: HTMLDialogElement) { this.setAttribute("open", ""); },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it("shows the current AI Coach nav link and blocks upload when limits are not configured", () => {
+  render(<><AppNav account={{ ...account, roles: ["player"], name: null, image: null, email: "", emailVerified: null, createdAt: "", updatedAt: "" }} /><AiCoach policy={null} /></>);
+  expect(screen.getByRole("link", { name: "AI Coach" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.getByText("Clip limits are unavailable right now.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Choose a clip" })).toBeNull();
+  expect(disabled("Analyze a clip")).toBe(true);
+});
+
+it("shows limits and rejects unsupported, oversized and overlong clips before transfer", async () => {
+  render(<AiCoach policy={policy} />);
+  expect(screen.getByText(/Up to 100 B. Up to 5 seconds/)).toBeTruthy();
+  select(new File(["clip"], "clip.txt", { type: "text/plain" }));
+  expect(screen.getByText("Choose a supported video file.")).toBeTruthy();
+  select(new File(["a".repeat(101)], "large.mp4", { type: "video/mp4" }));
+  expect(screen.getByText("This clip is larger than 100 B.")).toBeTruthy();
+  vi.mocked(readClipDuration).mockResolvedValueOnce(5_001);
+  select();
+  expect(await screen.findByText("This clip is longer than 5 seconds.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Upload clip" })).toBeNull();
+  expect(api.createAiCoachClipUpload).not.toHaveBeenCalled();
+});
+
+it("reports transfer bytes and cancels without admitting a job or discarding the selection", async () => {
+  vi.mocked(uploadAiCoachClip).mockImplementationOnce((_grant, _file, signal, progress) => new Promise((_resolve, reject) => {
+    progress(43);
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  expect(await screen.findByRole("progressbar", { name: "Uploading clip, 43%" })).toBeTruthy();
+  click("Cancel");
+  expect(await screen.findByText("Upload canceled.")).toBeTruthy();
+  expect(screen.getByText("serve.mp4")).toBeTruthy();
+  expect(api.createAiCoachClipJob).not.toHaveBeenCalled();
+  click("Upload clip");
+  expect(await screen.findByText("Analyzing your clip")).toBeTruthy();
+  expect(api.createAiCoachClipUpload).toHaveBeenCalledOnce();
+});
+
+it("retains the selection and retries a failed transfer with the same grant", async () => {
+  vi.mocked(uploadAiCoachClip).mockRejectedValueOnce(new Error("network"));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  expect(await screen.findByText("We couldn't upload your clip.")).toBeTruthy();
+  expect(screen.getByText("serve.mp4")).toBeTruthy();
+  click("Try again");
+  expect(await screen.findByText("Analyzing your clip")).toBeTruthy();
+  expect(api.createAiCoachClipUpload).toHaveBeenCalledOnce();
+  expect(api.createAiCoachClipJob).toHaveBeenCalledOnce();
+});
+
+it("checks a lost admission with the same key and upload, even after reopening", async () => {
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new Error("lost response"));
+  const view = render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  expect(await screen.findByText("We couldn't start your analysis.")).toBeTruthy();
+  view.unmount();
+  render(<AiCoach policy={policy} />);
+  click("Start analysis");
+  await screen.findByText("Analyzing your clip");
+  expect(uploadAiCoachClip).toHaveBeenCalledOnce();
+  expect(api.createAiCoachClipJob).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api.createAiCoachClipJob).mock.calls[1]).toEqual(vi.mocked(api.createAiCoachClipJob).mock.calls[0]);
+  click("Check status");
+  await waitFor(() => expect(api.getAiCoachClipJob).toHaveBeenCalledTimes(2));
+  expect(api.createAiCoachClipJob).toHaveBeenCalledTimes(2);
+});
+
+it("finishes an incomplete transfer with the same grant and admission key before trying admission again", async () => {
+  const admit = vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("The upload isn't complete.");
+  click("Try again");
+  await screen.findByText("Analyzing your clip");
+  expect(api.createAiCoachClipUpload).toHaveBeenCalledOnce();
+  expect(uploadAiCoachClip).toHaveBeenCalledTimes(2);
+  expect(admit.mock.calls[1]).toEqual(admit.mock.calls[0]);
+});
+
+it("retains a resumed admission key when the upload is incomplete and no local file is available", async () => {
+  const pending = { uploadId: "upload", jobKey: "saved-admission-key" };
+  sessionStorage.setItem("courtside:ai-coach:adult", JSON.stringify({ uploadId: pending.uploadId, pending }));
+  const admit = vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  click("Start analysis");
+  await screen.findByText("The upload isn't complete.");
+  expect(JSON.parse(sessionStorage.getItem("courtside:ai-coach:adult") ?? "{}").pending).toEqual(pending);
+  click("Try again");
+  await screen.findByText("Analyzing your clip");
+  expect(admit.mock.calls).toEqual([
+    [{ uploadId: pending.uploadId }, pending.jobKey],
+    [{ uploadId: pending.uploadId }, pending.jobKey],
+  ]);
+  expect(uploadAiCoachClip).not.toHaveBeenCalled();
+});
+
+it("uses a new upload and admission key if an incomplete upload expires before retry", async () => {
+  const expiresAt = Date.now() + 60_000;
+  const replacement = { ...grant, id: "replacement" };
+  const presign = vi.mocked(api.createAiCoachClipUpload)
+    .mockResolvedValueOnce({ ...grant, expiresAt: new Date(expiresAt).toISOString() })
+    .mockResolvedValueOnce(replacement);
+  const admit = vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("The upload isn't complete.");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAt + 1);
+  click("Try again");
+  clock.mockRestore();
+  await screen.findByText("Analyzing your clip");
+  expect(presign).toHaveBeenCalledTimes(2);
+  expect(presign.mock.calls[1][1]).not.toBe(presign.mock.calls[0][1]);
+  expect(admit).toHaveBeenCalledTimes(2);
+  expect(admit.mock.calls[1][0]).toEqual({ uploadId: replacement.id });
+  expect(admit.mock.calls[1][1]).not.toBe(admit.mock.calls[0][1]);
+});
+
+it.each([
+  ["CLIP_UPLOAD_CONSUMED", "This upload was already used."],
+  ["CLIP_UPLOAD_NOT_FOUND", "This clip is unavailable."],
+])("does not resubmit an upload after %s", async (code, message) => {
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError(code, 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText(message);
+  expect(button("Choose a clip")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Try again|Start analysis/ })).toBeNull();
+});
+
+it.each([
+  ["AI_COACH_QUOTA_EXHAUSTED", "You've used your analyses for this period."],
+  ["AI_COACH_USER_SPEND_CAP", "You've reached your AI Coach spend limit for this period."],
+  ["AI_COACH_CAPACITY_UNAVAILABLE", "Analysis is unavailable right now. Try again later."],
+])("presents %s without a tier wall and honors Retry-After", async (code, message) => {
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError(code, 429, "3600"));
+  const view = render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  expect(await screen.findByText(message)).toBeTruthy();
+  if (code === "AI_COACH_QUOTA_EXHAUSTED") expect(screen.getByText(/^Resets /)).toBeTruthy();
+  expect(disabled(code === "AI_COACH_CAPACITY_UNAVAILABLE" ? "Try again" : "Start analysis")).toBe(true);
+  expect(screen.queryByRole("link", { name: "View current plan" })).toBeNull();
+  view.unmount();
+  render(<AiCoach policy={policy} />);
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(disabled(code === "AI_COACH_CAPACITY_UNAVAILABLE" ? "Try again" : "Start analysis")).toBe(true);
+});
+
+it.each(["ENTITLEMENT_REQUIRED", "AGE_INELIGIBLE", "MINOR_AI_COACH_RESTRICTED"])("blocks when the server reports %s", async (code) => {
+  vi.mocked(api.createAiCoachClipUpload).mockRejectedValueOnce(new AuthError(code, 403));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  expect(await screen.findByText(code === "ENTITLEMENT_REQUIRED" ? "Your current plan doesn't include clip analysis." : /only available to eligible adults/)).toBeTruthy();
+  expect(uploadAiCoachClip).not.toHaveBeenCalled();
+});
+
+it("does not offer uploads to an account flagged as a minor", () => {
+  account.isMinor = true;
+  render(<AiCoach policy={policy} />);
+  expect(screen.getByText(/only available to eligible adults/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Choose a clip" })).toBeNull();
+});
+
+it("requires both affirmative consent choices, preserves the clip and confirms revocation", async () => {
+  vi.mocked(api.createAiCoachClipUpload).mockRejectedValueOnce(new AuthError("CONSENT_REQUIRED", 403));
+  const grantConsent = vi.spyOn(api, "grantAiCoachConsent").mockResolvedValue(undefined);
+  const revoke = vi.spyOn(api, "revokeAiCoachConsent").mockResolvedValue(undefined);
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByRole("button", { name: "Grant consent" });
+  expect(disabled("Grant consent")).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "I agree to video processing." }));
+  expect(disabled("Grant consent")).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "I agree to health data processing." }));
+  click("Grant consent");
+  expect(await screen.findByText("serve.mp4")).toBeTruthy();
+  expect(grantConsent).toHaveBeenCalledWith({ policyVersion: "sandbox", video: true, health: true }, expect.any(String));
+  click("Revoke consent");
+  const dialog = screen.getByRole("dialog", { name: "Revoke AI Coach consent?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Revoke consent" }));
+  expect(await screen.findByText("Consent revoked.")).toBeTruthy();
+  expect(revoke).toHaveBeenCalledOnce();
+});
+
+it("does not grant stale consent after a policy version mismatch", async () => {
+  vi.mocked(api.createAiCoachClipUpload).mockRejectedValueOnce(new AuthError("CONSENT_REQUIRED", 403));
+  vi.spyOn(api, "grantAiCoachConsent").mockRejectedValueOnce(new AuthError("CONSENT_VERSION_MISMATCH", 409));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "I agree to video processing." }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "I agree to health data processing." }));
+  click("Grant consent");
+  expect(await screen.findByText(/consent notice has changed/)).toBeTruthy();
+  expect(disabled("Grant consent")).toBe(true);
+  expect(screen.getAllByRole<HTMLInputElement>("checkbox").every((checkbox) => !checkbox.checked)).toBe(true);
+});
+
+it("requests a fresh upload grant after canceling and re-granting revoked consent", async () => {
+  const freshGrant = { ...grant, id: "fresh-upload", uploadUrl: "https://storage.example.test/fresh-put" };
+  vi.mocked(api.createAiCoachClipUpload).mockResolvedValueOnce(grant).mockResolvedValueOnce(freshGrant);
+  vi.mocked(uploadAiCoachClip).mockImplementationOnce((_grant, _file, signal, progress) => new Promise((_resolve, reject) => {
+    progress(43);
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  vi.spyOn(api, "revokeAiCoachConsent").mockResolvedValue(undefined);
+  vi.spyOn(api, "grantAiCoachConsent").mockResolvedValue(undefined);
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByRole("progressbar", { name: "Uploading clip, 43%" });
+  click("Cancel");
+  await screen.findByText("Upload canceled.");
+  click("Revoke consent");
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Revoke AI Coach consent?" })).getByRole("button", { name: "Revoke consent" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "I agree to video processing." }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "I agree to health data processing." }));
+  click("Grant consent");
+  await screen.findByText("AI Coach consent saved. You can continue with your clip.");
+  click("Upload clip");
+  await screen.findByText("Analyzing your clip");
+  const grants = vi.mocked(api.createAiCoachClipUpload).mock.calls;
+  expect(grants).toHaveLength(2);
+  expect(grants[1][1]).not.toBe(grants[0][1]);
+  expect(uploadAiCoachClip).toHaveBeenLastCalledWith(freshGrant, expect.any(File), expect.any(AbortSignal), expect.any(Function));
+  expect(api.createAiCoachClipJob).toHaveBeenCalledExactlyOnceWith({ uploadId: freshGrant.id }, expect.any(String));
+});
+
+it("resumes the saved job, pauses while hidden/offline, recovers a poll error and stops when ready", async () => {
+  seed();
+  vi.useFakeTimers();
+  const poll = vi.mocked(api.getAiCoachClipJob)
+    .mockResolvedValueOnce({ ...running, status: "queued" })
+    .mockRejectedValueOnce(new Error("network"))
+    .mockResolvedValueOnce(running)
+    .mockResolvedValueOnce({ ...running, status: "succeeded" });
+  render(<AiCoach policy={policy} />);
+  await tick();
+  expect(screen.getByText("Waiting to analyze")).toBeTruthy();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  await tick(10_000);
+  expect(poll).toHaveBeenCalledOnce();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  await tick(10_000);
+  expect(poll).toHaveBeenCalledOnce();
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  fireEvent(window, new Event("online"));
+  await tick();
+  expect(screen.getByText("We couldn't check your analysis. Don't upload again.")).toBeTruthy();
+  click("Check status");
+  await tick();
+  expect(screen.getByText("Analyzing your clip")).toBeTruthy();
+  await tick(3_000);
+  expect(screen.getByText("Analysis ready.")).toBeTruthy();
+  expect(button("View feedback")).toBeTruthy();
+  await tick(10_000);
+  expect(poll).toHaveBeenCalledTimes(4);
+  expect(api.createAiCoachClipJob).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["expired", "DEADLINE_EXCEEDED", "Analysis took too long."],
+  ["failed", "ANALYSIS_FAILED", "We couldn't analyze this clip."],
+  ["failed", "CONSENT_REVOKED", "Analysis stopped because your consent was revoked."],
+] as const)("shows the terminal %s/%s result without retrying analysis", async (status, failureCode, message) => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status, failureCode });
+  render(<AiCoach policy={policy} />);
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View feedback" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Check status" })).toBeNull();
+  expect(api.createAiCoachClipJob).not.toHaveBeenCalled();
+});
+
+it("plays only on request, seeks by frame and phase, draws a HUD and preserves text when the video fails", async () => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue(result);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const view = render(<AiCoach policy={policy} />);
+  await screen.findByRole("button", { name: "View feedback" });
+  click("View feedback");
+  expect(await screen.findByText("Rotate earlier.")).toBeTruthy();
+  const video = screen.getByLabelText("Analyzed clip") as HTMLVideoElement;
+  expect(video.autoplay).toBe(false);
+  expect(disabled("Next frame")).toBe(true);
+  fireEvent.loadedMetadata(video);
+  expect(play).not.toHaveBeenCalled();
+  click("Play clip");
+  expect(play).toHaveBeenCalledOnce();
+  click("Biomechanical HUD");
+  expect(button("Biomechanical HUD").getAttribute("aria-pressed")).toBe("true");
+  expect(view.container.querySelector(".cs-clip-silhouette")?.tagName).toBe("path");
+  click("Next frame");
+  expect(video.currentTime).toBe(1);
+  click("Previous frame");
+  expect(video.currentTime).toBe(0);
+  click(/^Follow-through,/);
+  expect(video.currentTime).toBe(2);
+  fireEvent.change(screen.getByRole("slider", { name: "Clip position" }), { target: { value: "1500" } });
+  expect(video.currentTime).toBe(1.5);
+  expect(screen.getByText("43°")).toBeTruthy();
+  expect(screen.getByText("15 m/s")).toBeTruthy();
+  expect(screen.getAllByText("Not measured").length).toBeGreaterThan(0);
+  fireEvent.error(video);
+  expect(screen.getByText("We couldn't play your clip.")).toBeTruthy();
+  expect(screen.getByText("Rotate earlier.")).toBeTruthy();
+  expect(screen.getByRole("list", { name: "Movement callouts" })).toBeTruthy();
+  expect(screen.getByText("Shadow-swing for two minutes.")).toBeTruthy();
+});
+
+it("recovers from a feedback load error and shows empty movement and drill sections", async () => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  vi.spyOn(api, "getAiCoachClipFeedback").mockRejectedValueOnce(new Error("network"))
+    .mockResolvedValue({ ...result, recommendations: [], hud: { durationMs: 3000, frames: [], markers: [] } });
+  render(<AiCoach policy={policy} />);
+  await screen.findByRole("button", { name: "View feedback" });
+  click("View feedback");
+  expect(await screen.findByText("We couldn't load your feedback.")).toBeTruthy();
+  click("Try again");
+  expect(await screen.findByText("No movement details for this clip.")).toBeTruthy();
+  expect(screen.getByText("No drills for this clip.")).toBeTruthy();
+});
+
+it("refreshes expired playback without losing text, but clears results if consent is denied", async () => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  const refreshed = { ...result, playbackUrl: "https://storage.example.test/refreshed" };
+  vi.spyOn(api, "getAiCoachClipFeedback")
+    .mockResolvedValueOnce({ ...result, playbackExpiresAt: "2000-01-01T00:00:00Z" })
+    .mockRejectedValueOnce(new Error("network"))
+    .mockResolvedValueOnce(refreshed)
+    .mockRejectedValueOnce(new AuthError("CONSENT_REQUIRED", 403));
+  render(<AiCoach policy={policy} />);
+  await screen.findByRole("button", { name: "View feedback" });
+  click("View feedback");
+  await screen.findByText("Rotate earlier.");
+  expect(screen.queryByLabelText("Analyzed clip")).toBeNull();
+  click("Refresh playback");
+  await screen.findByText("We couldn't refresh playback. Try again.");
+  expect(screen.getByText("Rotate earlier.")).toBeTruthy();
+  click("Refresh playback");
+  const video = await screen.findByLabelText("Analyzed clip");
+  expect(video.getAttribute("src")).toBe(refreshed.playbackUrl);
+  fireEvent.error(video);
+  click("Refresh playback");
+  await screen.findByText("Feedback is no longer available without consent for this clip.");
+  expect(screen.queryByText("Rotate earlier.")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Movement callouts" })).toBeNull();
+});
+
+it("reloads failed playback after refreshing an unchanged grant", async () => {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  const feedback = vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue(result);
+  render(<AiCoach policy={policy} />);
+  await screen.findByRole("button", { name: "View feedback" });
+  click("View feedback");
+  const before = await screen.findByLabelText("Analyzed clip");
+  fireEvent.error(before);
+  click("Refresh playback");
+  const after = await screen.findByLabelText("Analyzed clip");
+  expect(after).not.toBe(before);
+  expect(after.getAttribute("src")).toBe(result.playbackUrl);
+  expect(screen.queryByText("We couldn't play your clip.")).toBeNull();
+  expect(feedback).toHaveBeenCalledTimes(2);
+});
+
+it("deletes the job separately from its source clip, and retries deletion failures", async () => {
+  seed();
+  const removeJob = vi.spyOn(api, "deleteAiCoachClipJob").mockResolvedValue(undefined);
+  const removeClip = vi.spyOn(api, "deleteAiCoachClip").mockRejectedValueOnce(new Error("network")).mockResolvedValue(undefined);
+  render(<AiCoach policy={policy} />);
+  await screen.findByText("Analyzing your clip");
+  click("Delete analysis");
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Delete this analysis?" })).getByRole("button", { name: "Delete analysis" }));
+  expect(await screen.findByText("Analysis deleted.")).toBeTruthy();
+  expect(removeJob).toHaveBeenCalledWith("job", expect.any(String));
+  expect(removeClip).not.toHaveBeenCalled();
+  click("Delete clip");
+  const dialog = within(screen.getByRole("dialog", { name: "Delete this clip?" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Delete clip" }));
+  expect(await dialog.findByText("We couldn't delete this clip. Try again.")).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Delete clip" }));
+  expect(await screen.findByText("Clip deleted.")).toBeTruthy();
+  expect(removeClip).toHaveBeenCalledWith("upload", expect.any(String));
+  expect(removeClip.mock.calls[1]).toEqual(removeClip.mock.calls[0]);
+  expect(screen.queryByRole("button", { name: "Delete clip" })).toBeNull();
+});

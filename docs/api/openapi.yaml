@@ -1000,7 +1000,12 @@ components:
       required: [transport, session]
       properties:
         transport: { type: string, const: cookie }
-        session: { $ref: '#/components/schemas/AuthSessionResponse' }
+        session:
+          allOf:
+            - $ref: '#/components/schemas/AuthSessionResponse'
+            - type: object
+              properties:
+                csrfToken: { type: string, minLength: 1 }
     BearerLogin:
       type: object
       required: [transport, session, accessToken]

@@ -96,7 +96,7 @@ it.each([true, false])("keeps discovery and league filters without private contr
 it("recovers a paid league entry through the owner GET and never pays again while processing", async () => {
   let reads = 0;
   routes((_path, method) => method === "POST" ? Response.json(enrollment, { status: 201 })
-    : Response.json(++reads === 1 ? { ...enrollment, paymentState: "processing", paymentAction: null }
+    : Response.json(++reads === 1 ? enrollment : reads === 2 ? { ...enrollment, paymentState: "processing", paymentAction: null }
       : { ...enrollment, status: "confirmed", paymentState: "succeeded", paymentAction: null, divisionId: "d1" }));
   const ui = <ThemeProvider mode="light"><LeagueEnrollment token="token" userId={account.id} leagueId="l1"
     divisions={[{ id: "d1", name: "First division" }]} onRestricted={noop} /></ThemeProvider>;
@@ -111,7 +111,24 @@ it("recovers a paid league entry through the owner GET and never pays again whil
   expect(screen.getByText(/Assigned division: First division/)).toBeTruthy();
   expect(requested().map(([path, req]) => [path, req?.method])).toEqual([
     ["/leagues/l1/enrollments", "POST"], ["/leagues/l1/enrollments/e1", "GET"], ["/leagues/l1/enrollments/e1", "GET"],
+    ["/leagues/l1/enrollments/e1", "GET"],
   ]);
+});
+
+it("does not show a stale payment action after replaying a lost join response", async () => {
+  let joins = 0;
+  routes((_path, method) => method === "POST"
+    ? ++joins === 1 ? Promise.reject(new Error("interrupted")) : Response.json(enrollment)
+    : Response.json({ ...enrollment, status: "cancelled", paymentState: "cancelled", paymentAction: null }));
+  render(<ThemeProvider mode="light"><LeagueEnrollment token="token" userId={account.id} leagueId="l1"
+    divisions={[]} onRestricted={noop} /></ThemeProvider>);
+  await waitPress("Join league");
+  await waitPress("Check status");
+  await screen.findByText("League entry canceled.");
+  expect(screen.queryByRole("button", { name: "Complete sandbox payment" })).toBeNull();
+  const [first, second, read] = requested();
+  expect(first?.[1]?.headers).toHaveProperty("Idempotency-Key", (second?.[1]?.headers as Record<string, string>)["Idempotency-Key"]);
+  expect(read?.[0]).toBe("/leagues/l1/enrollments/e1");
 });
 
 it("recovers a lost enrollment response with the same key, then does not retry a full league automatically", async () => {

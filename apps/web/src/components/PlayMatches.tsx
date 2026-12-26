@@ -73,6 +73,8 @@ function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & 
   const bookings = useResource(async () => (await collect((cursor) => api.bookings({ cursor }))).filter((booking) =>
     booking.item.kind === "court" && booking.status === "confirmed" && Date.parse(booking.endsAt) > Date.now()),
   showForm ? "match-bookings" : null);
+  const clubs = useResource(async () => new Map((await collect((cursor) => api.clubs({ cursor })))
+    .map(({ id, name }) => [id, name])), bookings.data?.length ? "match-booking-clubs" : null);
   useEffect(() => {
     if (match.status !== "scheduled" || endedAt === undefined || endedAt <= now) return;
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, endedAt - Date.now()), 2_147_483_647));
@@ -171,8 +173,11 @@ function MatchDetails({ initial, viewerId, onUpdated, onHidden }: DetailProps & 
             <label className="cs-field">Start date and time<input name="startsAt" type="datetime-local" required autoFocus={!!proposal} /></label>
             <label className="cs-field">End date and time<input name="endsAt" type="datetime-local" required /></label>
             {!!bookings.data?.length && <SelectField label="Court booking (optional)" value={bookingId} onChange={setBookingId}
-              options={[["", "No court booking"], ...bookings.data.map((booking) =>
-                [booking.id, `${matchDateTime(booking.startsAt)} – ${time(booking.endsAt)}`] as const)]} />}
+              options={[["", "No court booking"], ...bookings.data.map((booking) => {
+                const club = booking.item.kind === "court" ? clubs.data?.get(booking.item.clubId) : undefined;
+                const window = `${matchDateTime(booking.startsAt)} – ${time(booking.endsAt)}`;
+                return [booking.id, [club, window, `Booking ${booking.id}`].filter(Boolean).join(" · ")] as const;
+              })]} />}
           </fieldset>
           <PlayNotice resource={bookings} loading="Loading court bookings…" error="We couldn’t load your court bookings." />
           <Text>Sending a proposal doesn’t book a court.</Text>

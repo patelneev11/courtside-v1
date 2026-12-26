@@ -321,6 +321,42 @@ it("keeps proposing available when court bookings fail to load", async () => {
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send proposal" }).disabled).toBe(false);
 });
 
+it("identifies same-time court bookings at different clubs and attaches the selected booking", async () => {
+  const post = vi.fn<Routes[string]>(() => fixture);
+  await openMatch(fixture, {
+    "/bookings": () => page(courtBooking, { ...courtBooking, id: "other-booking",
+      item: { ...courtBooking.item, clubId: "other-club" } }),
+    "/clubs": () => page({ id: "club", name: "Eastside Tennis" }, { id: "other-club", name: "Westside Tennis" }),
+    "POST /matches/match/schedule": post,
+  });
+  const picker = await screen.findByRole("combobox", { name: "Court booking (optional)" });
+  const eastside = await within(picker).findByRole("option", { name: /^Eastside Tennis · .+ · Booking booking$/ });
+  const westside = within(picker).getByRole("option", { name: /^Westside Tennis · .+ · Booking other-booking$/ });
+  expect(eastside.textContent).not.toBe(westside.textContent);
+  await userEvent.selectOptions(picker, westside);
+  enterTimes("2030-05-05T10:00", "2030-05-05T11:00");
+  await userEvent.click(screen.getByRole("button", { name: "Send proposal" }));
+  await screen.findByText("Proposal sent. Waiting for your opponent.");
+  expect(JSON.parse(String(post.mock.lastCall?.[1]?.body)).bookingId).toBe("other-booking");
+});
+
+it("keeps booking references usable if club names cannot load", async () => {
+  const clubs = vi.fn(() => fail("UNKNOWN", 503));
+  await openMatch(fixture, { "/bookings": () => page(courtBooking), "/clubs": clubs });
+  const picker = await screen.findByRole("combobox", { name: "Court booking (optional)" });
+  await waitFor(() => expect(clubs).toHaveBeenCalledOnce());
+  await userEvent.selectOptions(picker, within(picker).getByRole("option", { name: /Booking booking$/ }));
+  expect(picker).toHaveProperty("value", "booking");
+});
+
+it("does not look up clubs when there are no eligible bookings", async () => {
+  const clubs = vi.fn(() => page());
+  await openMatch(fixture, { "/bookings": () => page(), "/clubs": clubs });
+  await waitFor(() => expect(screen.queryByText("Loading court bookings…")).toBeNull());
+  expect(screen.queryByRole("combobox", { name: "Court booking (optional)" })).toBeNull();
+  expect(clubs).not.toHaveBeenCalled();
+});
+
 it("lets the proposer replace their own pending proposal without accepting it", async () => {
   const post = vi.fn<Routes[string]>(() => fixture);
   await openMatch({ ...fixture, scheduleProposal: { id: "proposal", proposedByUserId: account.id, startsAt, endsAt } },

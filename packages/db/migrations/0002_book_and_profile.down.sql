@@ -29,7 +29,7 @@ DROP FUNCTION app.enforce_review_verification();
 DROP FUNCTION app.current_user_is_screened_adult();
 DROP FUNCTION app.stamp_booking_cancellation();
 DROP FUNCTION app.enforce_class_participation();
-DROP FUNCTION app.guard_court_class_publication();
+DROP FUNCTION app.guard_class_venue_update();
 DROP FUNCTION app.enforce_booking_age();
 DROP FUNCTION app.is_screened_adult(uuid);
 DROP FUNCTION app.enqueue_booking_confirmation();

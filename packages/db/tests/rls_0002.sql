@@ -433,6 +433,22 @@ ROLLBACK TO courtless_class;
 RELEASE SAVEPOINT courtless_class;
 \echo 'PASS: coaches can edit published court class details but cannot attach a court or reschedule its reservation'
 
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.clubs
+    WHERE id = ''20000000-0000-4000-8000-000000000003''', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.courts
+    WHERE id = ''21000000-0000-4000-8000-000000000003''', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000003'' AND status = ''published''', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET title = ''Private clinic update'', max_players = 7
+    WHERE id = ''25000000-0000-4000-8000-000000000003''', 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET club_id = ''20000000-0000-4000-8000-000000000003''
+    WHERE title = ''New Clinic''');
+END;
+$$;
+\echo 'PASS: coaches can edit published classes at active private venues without gaining venue access'
+
 SET LOCAL ROLE courtside_auth;
 
 DO $$

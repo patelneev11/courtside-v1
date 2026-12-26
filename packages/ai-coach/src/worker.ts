@@ -14,14 +14,15 @@ import {
 } from './ports.js';
 import { delimitUntrusted, PROVIDER_INSTRUCTIONS } from './boundary.js';
 import { describeError, describeMessage } from './redact.js';
-import { guardInjurySafety } from './safety.js';
+import { renderCoachingResult } from './safety.js';
 import {
   callUsageSchema,
-  clipAnalysisResultSchema,
+  providerResultSchema,
+  providerResultShape,
   queueMessageSchema,
   type Clip,
   type ClipAnalysisJob,
-  type ClipAnalysisResult,
+  type Stroke,
 } from './schema.js';
 
 const LEASE_GRACE_MS = 5_000;
@@ -43,7 +44,7 @@ function parseJobId(body: string): string | null {
   }
 }
 
-function fitsClip(result: ClipAnalysisResult, { durationMs }: Clip): boolean {
+function fitsClip(result: { strokes: Stroke[] }, { durationMs }: Clip): boolean {
   return result.strokes.every(({ phases, swingPath }) =>
     [...phases, ...swingPath].every((point) => point.atMs <= durationMs),
   );
@@ -110,6 +111,9 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   if (job.attempts >= MAX_ATTEMPTS) return finish({ status: 'failed', reason: 'attempts_exhausted' });
 
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
+  const consent = await store.hasCurrentConsent(job.userId, job.consentVersion);
+  if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
+  if (!consent) return finish({ status: 'failed', reason: 'consent_withdrawn' });
   const started = await store.startAttempt(job.id, owner, Date.now());
   // Left on the queue: redelivery resolves whatever state the job is now in.
   if (!started || Date.now() >= started.lease!.expiresAt) return;
@@ -159,9 +163,13 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   if (usage.data.inputTokens > job.maxInputTokens || usage.data.outputTokens > job.maxOutputTokens) {
     return finish({ status: 'failed', reason: 'token_limit_exceeded' });
   }
-  const result = clipAnalysisResultSchema.safeParse(response.result);
-  if (!result.success || !fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });
-  const safe = guardInjurySafety(job.statedInjuries, result.data);
+  const result = providerResultSchema.safeParse(response.result);
+  if (!result.success) {
+    const reason = providerResultShape.safeParse(response.result).success ? 'unsafe_result' : 'invalid_result';
+    return finish({ status: 'failed', reason });
+  }
+  if (!fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });
+  const safe = renderCoachingResult(result.data, job.statedInjuries.length);
   return finish(safe ? { status: 'succeeded', result: safe } : { status: 'failed', reason: 'unsafe_result' });
 }
 

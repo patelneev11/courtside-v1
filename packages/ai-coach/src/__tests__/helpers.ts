@@ -66,9 +66,9 @@ export const provider = (analyze: (input: ProviderInput) => ReturnType<ClipProvi
   analyze,
 });
 
-export function setup(clipProvider: ClipProvider = mock) {
+export function setup(clipProvider: ClipProvider = mock, subject: SubjectRecord = adult) {
   const events: CoachEvent[] = [];
-  const store = newStore();
+  const store = newStore({ subject });
   const queue = new InMemoryQueue({
     maxReceiveCount: 3,
     visibilityTimeoutSeconds: 30,

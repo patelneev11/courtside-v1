@@ -34,6 +34,8 @@ export interface JobStore {
     | { kind: 'leased' }
     | { kind: 'done' }
   >;
+  /** Re-reads the current server record and requires the consent version recorded at admission. */
+  hasCurrentConsent(userId: string, admittedVersion: string): Promise<boolean>;
   /**
    * Counts a provider call and commits its worst-case cost until settled. Spend caps count the cost
    * in the day and month of `now`, not of admission. Atomically returns null, counting nothing, unless

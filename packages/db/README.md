@@ -41,8 +41,9 @@ rest in reverse order and reapplies all five. The external database is
 left with unseeded `app` tables.
 Rolling back every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
 
-Rolling back 0005 rounds Elo ratings to two decimal places. Non-finite values other than NaN
-and values that round outside the `numeric(7,2)` range must be handled before rollback.
+Migration 0005 continues to reject positive and negative infinity and accepts NaN for
+compatibility with existing `numeric(7,2)` values. Rolling back 0005 rounds Elo ratings to
+two decimal places; values that round outside the `numeric(7,2)` range must be handled first.
 
 Before rolling back 0004, handle any `manual` metrics, `ai_coach_health_data` grants, and multiple
 enrollments for a player in one division: the restored constraints reject them rather than

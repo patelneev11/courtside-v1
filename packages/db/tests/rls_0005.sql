@@ -25,6 +25,7 @@ SET LOCAL ROLE courtside_service;
 DO $$
 DECLARE
   player constant uuid := '00000000-0000-4000-8000-000000000001';
+  infinite_rating text;
 BEGIN
   IF (SELECT courtside_rating FROM app.player_profiles
       WHERE user_id = '50000000-0000-4000-8000-000000000001') IS DISTINCT FROM 1500::double precision THEN
@@ -41,6 +42,15 @@ BEGIN
     'UPDATE app.rating_history SET rating_before = NULL WHERE player_id = %L', player), '23502');
   PERFORM pg_temp.expect_error(format(
     'UPDATE app.rating_history SET rating_after = NULL WHERE player_id = %L', player), '23502');
+
+  FOREACH infinite_rating IN ARRAY ARRAY['Infinity', '-Infinity'] LOOP
+    PERFORM pg_temp.expect_error(format(
+      'UPDATE app.player_profiles SET courtside_rating = %L WHERE user_id = %L', infinite_rating, player), '23514');
+    PERFORM pg_temp.expect_error(format(
+      'UPDATE app.rating_history SET rating_before = %L WHERE player_id = %L', infinite_rating, player), '23514');
+    PERFORM pg_temp.expect_error(format(
+      'UPDATE app.rating_history SET rating_after = %L WHERE player_id = %L', infinite_rating, player), '23514');
+  END LOOP;
 END;
 $$;
 
@@ -83,3 +93,4 @@ $$;
 
 ROLLBACK;
 \echo 'PASS: 0005 preserves full-precision Elo, partner rating synchronization, defaults, NOT NULL and RLS'
+\echo 'PASS: 0005 continues to reject positive and negative infinite Elo'

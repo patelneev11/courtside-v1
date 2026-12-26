@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import type { StripeAdapter } from "@courtside/integrations";
+import { activityRoutes } from "./activity-routes.js";
+import { coachRoutes, type CoachOptions } from "./ai-coach-routes.js";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./auth/password.js";
 import { createAuthRateLimiter, type AuthRateLimitOptions } from "./auth/rate-limit.js";
 import {
@@ -11,9 +13,13 @@ import {
 import { BookingService } from "./booking.js";
 import { identifyCompete, parseAction, type CompeteStore } from "./compete/routes.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
+import { MemoryActivityStore, type ActivityStore, type PhaseReceipts } from "./db/activity-store.js";
+import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
+import { postgresCoachRoutes } from "./postgres-coach-routes.js";
 import type { BookStore } from "./db/book-store.js";
 import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
+import { mutations, paginator } from "./phase-http.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
 import { bookingInput, entityId, idempotencyKey, joinClassInput } from "./schemas/book.js";
 import {
@@ -28,6 +34,8 @@ type ApiOptions = {
   authSecret: string;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
+  activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
+  postgresCoach?: PostgresCoachStore;
   booking?: {
     store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
     joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
@@ -62,13 +70,25 @@ async function readJson(request: IncomingMessage) {
   }
 }
 
-export function createApiServer({ store, compete, origin, authSecret, rateLimit, trustProxy = false, booking }: ApiOptions) {
+export function createApiServer({
+  store, compete, origin, authSecret, rateLimit, trustProxy = false, booking, activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach,
+  activityRateLimit = { perActor: 30, windowMs: 60_000 },
+}: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
   const limitCompete = createAuthRateLimiter({ perIp: 60, perEmail: 60, windowMs: 60_000, ...rateLimit });
+  const activityBudget = {
+    perIp: activityRateLimit.perActor, perEmail: activityRateLimit.perActor, windowMs: activityRateLimit.windowMs,
+  };
+  const limitActivity = createAuthRateLimiter(activityBudget);
+  const limitWithdrawal = createAuthRateLimiter(activityBudget);
+  const mutate = mutations(phaseReceipts ?? (activity instanceof MemoryActivityStore ? activity : new MemoryActivityStore()), limitActivity);
+  const coaching = postgresCoach ? { routes: postgresCoachRoutes(postgresCoach, mutate, limitWithdrawal, coach?.termsFor) }
+    : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, coach);
+  const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
   const bootstrapCookie = (value: string, maxAge: number) =>
@@ -103,7 +123,7 @@ export function createApiServer({ store, compete, origin, authSecret, rateLimit,
     return account;
   }
 
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const requestId = randomUUID();
     const method = request.method;
     let path: string | undefined;
@@ -348,6 +368,20 @@ export function createApiServer({ store, compete, origin, authSecret, rateLimit,
         return json(response, result.status, result.body);
       }
 
+      for (const route of routes) {
+        const match = method === route.method && route.path.exec(path);
+        if (!match) continue;
+        const { user, session } = await requireSession(request, adapter);
+        const actor = await getAccount(user.id);
+        requireRole(actor.roles, "player");
+        if (method !== "GET" && request.headers.authorization === undefined) {
+          requireCsrf(request, sessionCsrfToken(session.sessionToken));
+        }
+        const result = await route.run({ request, response, url, actor, readJson: () => readJson(request) }, match[1] ?? "");
+        if (result.location) response.setHeader("Location", result.location);
+        if (result.status === 204) return void response.writeHead(204).end();
+        return json(response, result.status, result.body);
+      }
       throw new ApiError("NOT_FOUND");
     } catch (error) {
       const failure = error instanceof ApiError ? error : error instanceof EmailAlreadyExists
@@ -359,4 +393,6 @@ export function createApiServer({ store, compete, origin, authSecret, rateLimit,
       json(response, failure.status, { error: { code: failure.code, message: failure.message, details: {}, requestId } });
     }
   });
+  if ("stop" in coaching) server.on("close", coaching.stop);
+  return server;
 }

@@ -1,7 +1,7 @@
 # Courtside standalone API
 
 Run on Node.js 24. Install dependencies from the workspace root. The API's
-typecheck builds `@courtside/integrations`; run it before testing or building
+typecheck builds `@courtside/integrations` and `@courtside/ai-coach`; run it before testing or building
 the API on a clean checkout. In `services/api`:
 
 ```sh
@@ -14,7 +14,8 @@ npm start
 ```
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
-the PostgreSQL tests, apply both the core and Book & Profile migrations to a disposable local database
+the PostgreSQL tests against the combined schema, apply migrations
+`0001`–`0003` from `packages/db/migrations/` to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
 credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 `courtside_service`. PostgreSQL mode requires both migrations. Runtime configuration:
@@ -91,8 +92,9 @@ Signup creates only the account and its selected role. In addition to the shared
 contract, signup requires `dateOfBirth` (a calendar date in `YYYY-MM-DD`), a
 password of at least 12 characters, and applies the following eligibility rules:
 under-13 signup is blocked (`AGE_INELIGIBLE`) until verified parental
-consent exists, and coaches must be at least 18 (`ROLE_INELIGIBLE`). Only
-the computed `isMinor` flag is stored; a client consent flag is not accepted.
+consent exists, and coaches must be at least 18 (`ROLE_INELIGIBLE`). The date
+of birth is not stored; only the computed `isMinor` flag and screening time
+are retained when the store supports screening. A client consent flag is not accepted.
 
 Login uses the Auth.js adapter's database sessions and requires an explicit
 `transport`. Only the bearer response contains `accessToken`. The cookie
@@ -117,3 +119,24 @@ and the trusted proxy appends or overwrites the rightmost `X-Forwarded-For`
 entry with the client IP. Earlier entries are ignored because a client can
 supply them. For multiple proxy hops, configure the proxy chain so the rightmost
 entry reaching the API is the verified client IP, not another proxy's address.
+
+## Activity, Social and AI Coach sandbox
+
+PostgreSQL mode persists session logs, social interactions, leaderboard
+visibility, Coach consent and clip tombstones, and idempotency receipts.
+It reads job status and feedback from PostgreSQL. It does not yet admit new
+analysis jobs or run a durable worker or purge process. Manual session
+metrics require a migration allowing the `manual` health provider.
+
+The process-local sandbox remains the default for direct `createApiServer`
+callers. Tests can inject a `MemoryActivityStore` to supply activity-health
+consent, blocks and verified venue ratings. Eligibility uses the server-owned
+age screening record. AI Coach consent does not grant activity-health consent.
+
+To enable sandbox clip analysis, supply `coach.termsFor` with server-owned
+entitlement and quota/spend limits, and configure the approved sandbox policy
+version through `coach.policyVersion`. The server fails closed without
+entitlement configuration. The sandbox provider returns canned coaching, and
+upload/playback URLs are intentionally non-fetchable. The injected
+`SandboxCoachStore` exposes `completeUpload` and `canPlay` for tests; neither
+is a public API route.

@@ -6,6 +6,6 @@
     "userInterfaceStyle": "automatic",
     "ios": { "bundleIdentifier": "com.courtside.app" },
     "android": { "package": "com.courtside.app" },
-    "plugins": ["expo-dev-client"]
+    "plugins": ["expo-dev-client", "./plugins/with-stripe-ios-interop.cjs"]
   }
 }

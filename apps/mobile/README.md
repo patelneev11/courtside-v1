@@ -35,4 +35,6 @@ Bookings accept Stripe sandbox payments only. Set
 `EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY` to a test-mode publishable key (`pk_test_…`)
 from the same sandbox as the API. Do not use a Stripe secret key. For native
 PaymentSheet, rebuild the Expo development client after installing the SDK.
+If the iOS project already exists, run `npx expo prebuild --platform ios`
+before rebuilding to apply the Stripe Xcode 26.6 header fix.
 Free bookings and club-site bookings do not require a publishable key.

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node dist/server.js",
     "lint": "eslint .",
-    "pretypecheck": "npm run build -w @courtside/integrations -w @courtside/competition",
+    "pretypecheck": "npm run build -w @courtside/integrations -w @courtside/competition -w @courtside/ai-coach",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@auth/core": "^0.41.1",
+    "@courtside/ai-coach": "0.1.0",
     "@courtside/competition": "0.1.0",
     "@courtside/integrations": "0.1.0",
     "pg": "^8.16.3",

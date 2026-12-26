@@ -33,12 +33,12 @@ function apiBaseUrl(value: string) {
 export async function apiRequest<T = unknown>(
   path: string,
   { method = "GET", body, token, idempotencyKey }: {
-    method?: "GET" | "POST" | "PUT";
+    method?: "GET" | "POST" | "PUT" | "DELETE";
     body?: object;
     token?: string;
     idempotencyKey?: string;
   } = {},
-): Promise<{ status: number; data: T }> {
+): Promise<{ status: number; data: T; location: string | null }> {
   const defaultHost = Platform.OS === "android" ? "10.0.2.2" : "localhost";
   const baseUrl = apiBaseUrl(process.env.EXPO_PUBLIC_API_URL || `http://${defaultHost}:4000`);
   const controller = new AbortController();
@@ -72,7 +72,7 @@ export async function apiRequest<T = unknown>(
         retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined,
       );
     }
-    return { status: response.status, data: data as T };
+    return { status: response.status, data: data as T, location: response.headers.get("Location") };
   }
 
   try {

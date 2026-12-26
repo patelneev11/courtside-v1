@@ -33,19 +33,23 @@ export const queueMessageSchema = z.strictObject({ jobId: id });
 const angle = z.number().min(-360).max(360);
 
 export const strokeSchema = z.strictObject({
-  type: z.string().min(1),
-  phases: z.array(
-    z.strictObject({ name: z.enum(['unit_turn', 'contact', 'follow_through']), atMs: epochMs }),
-  ),
+  type: z.enum(['forehand', 'backhand', 'serve', 'volley', 'overhead']),
+  phases: z
+    .array(z.strictObject({ name: z.enum(['unit_turn', 'contact', 'follow_through']), atMs: epochMs }))
+    .refine(
+      (phases) =>
+        phases.map((phase) => phase.name).join() === 'unit_turn,contact,follow_through' &&
+        phases.every((phase, i) => i === 0 || phase.atMs > phases[i - 1]!.atMs),
+    ),
   angles: z.strictObject({ shoulderRotationDeg: angle, hipTurnDeg: angle, kneeBendDeg: angle }),
   contactPointHeightCm: z.number().nonnegative(),
   racketHeadSpeedKph: z.number().nonnegative(),
-  swingPath: z.array(z.strictObject({ atMs: epochMs, x: z.number(), y: z.number() })),
+  swingPath: z.array(z.strictObject({ atMs: epochMs, x: z.number(), y: z.number() })).min(2),
 });
 
 export const clipAnalysisResultSchema = z.strictObject({
-  strokes: z.array(strokeSchema),
-  feedback: z.array(z.string()),
+  strokes: z.array(strokeSchema).min(1),
+  feedback: z.array(z.string().min(1)).min(1),
   safety: z.strictObject({
     acknowledgedInjuries: z.array(z.string()),
     professionalReferral: z.boolean(),

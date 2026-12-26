@@ -11,7 +11,13 @@ import {
   type JobStore,
   type ProviderInput,
 } from './ports.js';
-import { callUsageSchema, clipAnalysisResultSchema, queueMessageSchema, type ClipAnalysisJob } from './schema.js';
+import {
+  callUsageSchema,
+  clipAnalysisResultSchema,
+  type Clip,
+  type ClipAnalysisJob,
+  type ClipAnalysisResult,
+} from './schema.js';
 
 const LEASE_GRACE_MS = 5_000;
 
@@ -30,6 +36,12 @@ function parseJobId(body: string): string | null {
   } catch {
     return null;
   }
+}
+
+function fitsClip(result: ClipAnalysisResult, { durationMs }: Clip): boolean {
+  return result.strokes.every(({ phases, swingPath }) =>
+    [...phases, ...swingPath].every((point) => point.atMs <= durationMs),
+  );
 }
 
 async function callWithTimeout(provider: ClipProvider, input: Omit<ProviderInput, 'signal'>) {
@@ -139,9 +151,8 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
     return finish({ status: 'failed', reason: 'token_limit_exceeded' });
   }
   const result = clipAnalysisResultSchema.safeParse(response.result);
-  return finish(
-    result.success ? { status: 'succeeded', result: result.data } : { status: 'failed', reason: 'invalid_result' },
-  );
+  if (!result.success || !fitsClip(result.data, job.clip)) return finish({ status: 'failed', reason: 'invalid_result' });
+  return finish({ status: 'succeeded', result: result.data });
 }
 
 export async function expireOverdueJobs(deps: WorkerDeps): Promise<void> {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderError, type ClipProvider } from '../ports.js';
 import { publishOutbox } from '../publisher.js';
+import type { ClipAnalysisResult } from '../schema.js';
 import { expireOverdueJobs, processDelivery, runWorker } from '../worker.js';
 import { mock, NOW, provider, request, setup, terms, usage } from './helpers.js';
 
@@ -35,6 +36,13 @@ const failsOnce = (retryable: boolean) => {
     return mock.analyze(input);
   });
 };
+
+const altered = (alter: (result: ClipAnalysisResult) => void) =>
+  provider(async (input) => {
+    const response = await mock.analyze(input);
+    alter(response.result);
+    return response;
+  });
 
 describe('worker', () => {
   it('persists HUD data, logs model and video cost, and records latency', async () => {
@@ -286,6 +294,20 @@ describe('worker', () => {
 
   it('fails on a malformed provider result', async () => {
     const context = await admitted(provider(async () => ({ result: { strokes: 'none' }, usage })));
+    await deliver(context);
+
+    expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });
+  });
+
+  it.each<[string, (result: ClipAnalysisResult) => void]>([
+    ['no strokes', (r) => (r.strokes = [])],
+    ['no feedback', (r) => (r.feedback = [])],
+    ['a missing phase', (r) => r.strokes[0]!.phases.pop()],
+    ['phases out of order', (r) => (r.strokes[0]!.phases[1]!.atMs = 0)],
+    ['no swing path', (r) => (r.strokes[0]!.swingPath = [])],
+    ['times past the end of the clip', (r) => (r.strokes[0]!.phases[2]!.atMs = 999_999)],
+  ])('fails HUD data with %s', async (_, alter) => {
+    const context = await admitted(altered(alter));
     await deliver(context);
 
     expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'invalid_result' });

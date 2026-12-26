@@ -103,7 +103,7 @@ it("waits for session, exposes one active navigation item and moves between Book
   expect(screen.getByText("Checking your session…")).toBeTruthy();
   expect(screen.queryByRole("navigation")).toBeNull();
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getAllByRole("link")).toHaveLength(3);
+  expect(within(nav).getAllByRole("link")).toHaveLength(4);
   expect(within(nav).getByRole("link", { name: "Coach Dashboard" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Book", current: "page" })).toBeTruthy();
   expect(screen.getByRole("main")).toBeTruthy();
@@ -325,7 +325,7 @@ it("does not show or load the Coach Dashboard for a player even if a coach profi
   render(<AppShell><CoachDashboard /></AppShell>);
   const nav = await screen.findByRole("navigation");
   await screen.findByRole("heading", { name: "Coach access" });
-  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Profile"]);
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "AI Coach", "Profile"]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/profiles/coach/me"))).toBe(false);
 });
 

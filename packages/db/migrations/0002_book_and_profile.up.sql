@@ -204,10 +204,10 @@ CREATE TABLE app.subscriptions (
 CREATE TABLE app.payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   payer_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
-  booking_id uuid REFERENCES app.court_bookings(id) ON DELETE CASCADE,
-  lesson_id uuid REFERENCES app.coach_lessons(id) ON DELETE CASCADE,
-  class_id uuid REFERENCES app.coach_classes(id) ON DELETE CASCADE,
-  subscription_id uuid REFERENCES app.subscriptions(id) ON DELETE CASCADE,
+  booking_id uuid REFERENCES app.court_bookings(id) ON DELETE SET NULL,
+  lesson_id uuid REFERENCES app.coach_lessons(id) ON DELETE SET NULL,
+  class_id uuid REFERENCES app.coach_classes(id) ON DELETE SET NULL,
+  subscription_id uuid REFERENCES app.subscriptions(id) ON DELETE SET NULL,
   amount_cents integer NOT NULL CHECK (amount_cents >= 0),
   platform_fee_cents integer NOT NULL DEFAULT 0 CHECK (platform_fee_cents >= 0),
   stripe_fee_cents integer NOT NULL DEFAULT 0 CHECK (stripe_fee_cents >= 0),
@@ -218,7 +218,7 @@ CREATE TABLE app.payments (
   stripe_charge_id text UNIQUE,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK (num_nonnulls(booking_id, lesson_id, class_id, subscription_id) = 1),
+  CHECK (num_nonnulls(booking_id, lesson_id, class_id, subscription_id) <= 1),
   UNIQUE (id, payer_id, currency)
 );
 

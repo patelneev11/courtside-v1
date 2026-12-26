@@ -406,4 +406,30 @@ END;
 $$;
 \echo 'PASS: verified reviews require a completed lesson or attended class and hide authorship'
 
+RESET ROLE;
+
+INSERT INTO app.payments (id, payer_id, lesson_id, amount_cents, status) VALUES
+  ('27000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001',
+    '24000000-0000-4000-8000-000000000001', 9180, 'succeeded');
+INSERT INTO app.payments (id, payer_id, class_id, amount_cents, status) VALUES
+  ('27000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000001',
+    '25000000-0000-4000-8000-000000000001', 3000, 'succeeded');
+INSERT INTO app.refunds (payment_id, payer_id, amount_cents, status)
+  SELECT id, payer_id, 100, 'succeeded' FROM app.payments WHERE lesson_id IS NOT NULL OR class_id IS NOT NULL;
+
+DELETE FROM app.users WHERE id = '00000000-0000-4000-8000-000000000003';
+DELETE FROM app.court_bookings WHERE id = '23000000-0000-4000-8000-000000000001';
+
+SET LOCAL ROLE courtside_app;
+
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.payments
+    WHERE booking_id IS NULL AND lesson_id IS NULL AND class_id IS NULL AND amount_cents IN (2592, 9180, 3000)', 3);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.refunds r JOIN app.payments p ON p.id = r.payment_id
+    WHERE p.amount_cents IN (2592, 9180, 3000)', 4);
+END;
+$$;
+\echo 'PASS: student payment and refund history survives coach and booking deletion'
+
 ROLLBACK;

@@ -1043,9 +1043,9 @@ CREATE POLICY follows_read_parties ON app.follows FOR SELECT TO courtside_app
   USING (app.current_user_id() IN (follower_id, followee_id));
 CREATE POLICY follows_insert_own ON app.follows FOR INSERT TO courtside_app
   WITH CHECK (
-    follower_id = app.current_user_id()
+    follower_id = app.current_user_id() AND app_private.is_adult(follower_id)
     AND (followee_id IS NULL OR (
-      app_private.is_adult(follower_id) AND app_private.is_adult(followee_id)
+      app_private.is_adult(followee_id)
       AND NOT app_private.is_blocked(followee_id)
     ))
     AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs c WHERE c.id = follows.club_id))

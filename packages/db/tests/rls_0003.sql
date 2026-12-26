@@ -318,6 +318,8 @@ BEGIN
   PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.follows (follower_id, followee_id) VALUES (%L, %L)', me, adult));
   PERFORM pg_temp.expect_denied(format(
+    'INSERT INTO app.follows (follower_id, club_id) VALUES (%L, ''20000000-0000-4000-8000-000000000001'')', me));
+  PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES (%L, ''health_data'', ''1'')', me));
   PERFORM pg_temp.expect_denied(format(
     'INSERT INTO app.leaderboard_settings (player_id, is_visible) VALUES (%L, true)', me));

@@ -10,9 +10,24 @@ on:
       dry_run:
         type: boolean
         default: true
-      image_tag:
+      api_image_digest:
+        description: Reviewed API image digest (sha256:...)
         type: string
-        default: ""
+      web_image_digest:
+        description: Reviewed web image digest (sha256:...)
+        type: string
+      ai_coach_image_digest:
+        description: Reviewed AI coach worker image digest (sha256:...)
+        type: string
+      release_version:
+        description: Sentry release ID used in the build (defaults to this commit SHA)
+        type: string
+      sourcemaps_artifact:
+        description: Name of the GitHub Actions sourcemaps artifact from the build
+        type: string
+      sourcemaps_run_id:
+        description: GitHub Actions run ID that published the sourcemaps artifact
+        type: string
 
 concurrency:
   group: deploy-staging
@@ -22,7 +37,56 @@ permissions:
   contents: read
 
 jobs:
+  validate-dispatch:
+    runs-on: ubuntu-latest
+    outputs:
+      api_digest: ${{ steps.inputs.outputs.api_digest }}
+      web_digest: ${{ steps.inputs.outputs.web_digest }}
+      worker_digest: ${{ steps.inputs.outputs.worker_digest }}
+    steps:
+      - name: Validate selected deploy inputs
+        id: inputs
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          API_DIGEST: ${{ inputs.api_image_digest }}
+          WEB_DIGEST: ${{ inputs.web_image_digest }}
+          WORKER_DIGEST: ${{ inputs.ai_coach_image_digest }}
+          RELEASE_VERSION: ${{ inputs.release_version || github.sha }}
+          SOURCEMAPS_ARTIFACT: ${{ inputs.sourcemaps_artifact }}
+          SOURCEMAPS_RUN_ID: ${{ inputs.sourcemaps_run_id }}
+        run: |
+          for component in api web worker; do
+            target="$component"
+            if [[ "$component" == "worker" ]]; then target=ai-coach; fi
+            if [[ "$TARGET" != "all" && "$TARGET" != "$target" ]]; then continue; fi
+            key="${component^^}_DIGEST"
+            digest="${!key}"
+            if [[ "$DRY_RUN" == "true" && -z "$digest" ]]; then
+              printf -v digest 'sha256:%064d' 0
+            fi
+            digest="${digest#@}"
+            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "::error::A reviewed sha256 image digest is required for $target."
+              exit 1
+            fi
+            printf '%s_digest=%s\n' "$component" "$digest" >> "$GITHUB_OUTPUT"
+          done
+          if [[ "$TARGET" != "ai-coach" ]]; then
+            if [[ ! "$RELEASE_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+              echo "::error::Invalid Sentry release version."
+              exit 1
+            fi
+            if [[ "$DRY_RUN" != "true" &&
+                  ( -z "$SOURCEMAPS_ARTIFACT" || ! "$SOURCEMAPS_RUN_ID" =~ ^[1-9][0-9]*$ ) ]]; then
+              echo "::error::Live API and web staging deployments require a sourcemaps artifact and its build run ID."
+              exit 1
+            fi
+          fi
+
   deploy-api:
+    needs: validate-dispatch
     if: ${{ inputs.target == 'all' || inputs.target == 'api' }}
     runs-on: ubuntu-latest
     permissions: &deploy-permissions
@@ -33,28 +97,24 @@ jobs:
       SOURCE_PATH: services/api
       COMPONENT: api
       SMOKE_PATH: /api/v1/health
+      IMAGE_DIGEST: ${{ needs.validate-dispatch.outputs.api_digest }}
     steps: &deploy-steps
       - name: Plan deployment or validate staging settings
         shell: bash
         env:
           DRY_RUN: ${{ inputs.dry_run }}
-          IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
           AWS_STAGING_DEPLOY_ROLE_ARN: ${{ !inputs.dry_run && (secrets.AWS_STAGING_DEPLOY_ROLE_ARN || vars.AWS_STAGING_DEPLOY_ROLE_ARN) || '' }}
           AWS_REGION: ${{ vars.AWS_REGION || (!inputs.dry_run && secrets.AWS_REGION) || '' }}
           ECR_REGISTRY: ${{ vars.ECR_REGISTRY || (!inputs.dry_run && secrets.ECR_REGISTRY) || '' }}
           ECS_CLUSTER_STAGING: ${{ vars.ECS_CLUSTER_STAGING || (!inputs.dry_run && secrets.ECS_CLUSTER_STAGING) || '' }}
           STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
         run: |
-          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
-            echo "::error::Invalid ECR image tag."
-            exit 1
-          fi
           if [[ "$DRY_RUN" == "true" ]]; then
             cluster=${ECS_CLUSTER_STAGING:-courtside-staging}
             registry=${ECR_REGISTRY:-'<ECR_REGISTRY>'}
             base_url=${STAGING_BASE_URL:-https://staging.courtside.example}
             printf 'Assume AWS_STAGING_DEPLOY_ROLE_ARN via GitHub OIDC in %s.\n' "${AWS_REGION:-<AWS_REGION>}"
-            printf 'Resolve prebuilt image %s/courtside-%s:%s (%s) to its ECR digest.\n' "$registry" "$COMPONENT" "$IMAGE_TAG" "$SOURCE_PATH"
+            printf 'Use prebuilt image %s/courtside-%s@%s (%s).\n' "$registry" "$COMPONENT" "$IMAGE_DIGEST" "$SOURCE_PATH"
             printf 'In cluster %s, register a new Fargate task-definition revision replacing container %s; deploy to %s-%s.\n' "$cluster" "$COMPONENT" "$cluster" "$COMPONENT"
             printf 'Smoke: wait for ECS service stability and verify the new task-definition revision is running.\n'
             if [[ -n "$SMOKE_PATH" ]]; then
@@ -101,16 +161,15 @@ jobs:
         if: ${{ !inputs.dry_run }}
         shell: bash
         env:
-          IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
           ECR_REGISTRY: ${{ vars.ECR_REGISTRY || secrets.ECR_REGISTRY }}
           ECS_CLUSTER_STAGING: ${{ vars.ECS_CLUSTER_STAGING || secrets.ECS_CLUSTER_STAGING }}
           STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
         run: |
           repository="courtside-$COMPONENT"
           service="$ECS_CLUSTER_STAGING-$COMPONENT"
-          digest=$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text)
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::No ECR image found for $repository:$IMAGE_TAG"; exit 1; }
-          image="$ECR_REGISTRY/$repository@$digest"
+          confirmed=$(aws ecr describe-images --repository-name "$repository" --image-ids "imageDigest=$IMAGE_DIGEST" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$confirmed" == "$IMAGE_DIGEST" ]] || { echo "::error::Reviewed image digest not found in $repository."; exit 1; }
+          image="$ECR_REGISTRY/$repository@$IMAGE_DIGEST"
           current=$(aws ecs describe-services --cluster "$ECS_CLUSTER_STAGING" --services "$service" --query 'services[?launchType==`FARGATE`].taskDefinition | [0]' --output text)
           [[ -n "$current" && "$current" != "None" ]] || { echo "::error::Staging Fargate service not found: $service"; exit 1; }
           definition=$(aws ecs describe-task-definition --task-definition "$current" --query taskDefinition)
@@ -123,6 +182,7 @@ jobs:
               | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
             end' <<< "$definition")
           revision=$(aws ecs register-task-definition --cli-input-json "$rendered" --query taskDefinition.taskDefinitionArn --output text)
+          printf 'Previous ECS task definition: %s\nNew ECS task definition: %s\n' "$current" "$revision"
           aws ecs update-service --cluster "$ECS_CLUSTER_STAGING" --service "$service" --task-definition "$revision" > /dev/null
           aws ecs wait services-stable --cluster "$ECS_CLUSTER_STAGING" --services "$service"
           running=$(aws ecs describe-services --cluster "$ECS_CLUSTER_STAGING" --services "$service" --query 'services[0].deployments[?status==`PRIMARY` && runningCount>`0`].taskDefinition | [0]' --output text)
@@ -133,6 +193,7 @@ jobs:
           fi
 
   deploy-web:
+    needs: validate-dispatch
     if: ${{ inputs.target == 'all' || inputs.target == 'web' }}
     runs-on: ubuntu-latest
     permissions: *deploy-permissions
@@ -141,9 +202,11 @@ jobs:
       SOURCE_PATH: apps/web
       COMPONENT: web
       SMOKE_PATH: /sign-in
+      IMAGE_DIGEST: ${{ needs.validate-dispatch.outputs.web_digest }}
     steps: *deploy-steps
 
   deploy-ai-coach:
+    needs: validate-dispatch
     if: ${{ inputs.target == 'all' || inputs.target == 'ai-coach' }}
     runs-on: ubuntu-latest
     permissions: *deploy-permissions
@@ -152,15 +215,24 @@ jobs:
       SOURCE_PATH: packages/ai-coach
       COMPONENT: ai-coach-worker
       SMOKE_PATH: ""
+      IMAGE_DIGEST: ${{ needs.validate-dispatch.outputs.worker_digest }}
     steps: *deploy-steps
 
   sentry-release:
     needs: [deploy-api, deploy-web, deploy-ai-coach]
     if: ${{ inputs.target != 'ai-coach' && !cancelled() && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success') }}
     uses: ./.github/workflows/sentry-release.yml
+    permissions:
+      actions: read
+      contents: read
     with:
       dry_run: ${{ inputs.dry_run }}
-      release_version: ${{ inputs.image_tag || github.sha }}
+      release_version: ${{ inputs.release_version || github.sha }}
       projects: ${{ inputs.target == 'all' && 'courtside-web,courtside-api' || inputs.target == 'web' && 'courtside-web' || 'courtside-api' }}
-      skip_commits: ${{ inputs.image_tag != '' && inputs.image_tag != github.sha }}
+      skip_commits: ${{ inputs.release_version != '' && inputs.release_version != github.sha }}
+      sourcemaps_artifact: ${{ inputs.sourcemaps_artifact }}
+      sourcemaps_run_id: ${{ inputs.sourcemaps_run_id }}
       environment: staging
+    secrets:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_ORG: ${{ secrets.SENTRY_ORG }}

@@ -1,27 +1,35 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { globSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import sentry from './config.json' with { type: 'json' };
 
-const sourcemapDirectories = {
-  'courtside-web': 'apps/web/.next',
-  'courtside-api': 'services/api/dist',
-  'courtside-mobile': 'apps/mobile/dist',
+const directoriesByPlatform = {
+  'javascript-nextjs': 'apps/web/.next',
+  node: 'services/api/dist',
+  'react-native': 'apps/mobile/dist',
 };
-const defaultProjects = Object.keys(sourcemapDirectories).join(',');
+const sourcemapDirectories = new Map(sentry.projects.map(({ slug, platform }) => [slug, directoriesByPlatform[platform]]));
+const defaultProjects = [...sourcemapDirectories.keys()].join(',');
+const containsSourcemaps = (path) => globSync('**/*.map', { cwd: path, withFileTypes: true })
+  .some((entry) => entry.isFile());
 
 export function validateReleaseConfig({
-  environment = 'staging', version, projects = defaultProjects, allowProduction = false,
+  environment = 'staging', version, projects = defaultProjects,
 }) {
-  if (environment !== 'staging' && !(environment === 'production' && allowProduction === true)) {
-    throw new Error('Only staging is permitted by default; production requires --allow-production.');
+  if (environment !== 'staging') {
+    throw new Error('Only staging is supported.');
   }
   if (typeof version !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.+@-]{0,199}$/.test(version)) {
     throw new Error('A valid --version (such as a Git SHA) is required.');
   }
   const selected = [...new Set(projects.split(',').map((project) => project.trim()))];
-  if (selected.some((project) => !Object.hasOwn(sourcemapDirectories, project))) {
+  if (selected.some((project) => !sourcemapDirectories.has(project))) {
     throw new Error(`Unknown Sentry project. Choose from: ${defaultProjects}.`);
+  }
+  if (selected.some((project) => !sourcemapDirectories.get(project))) {
+    throw new Error('Selected Sentry project has no configured sourcemap directory.');
   }
   return { environment, version, projects: selected };
 }
@@ -33,28 +41,27 @@ export function buildSentryCommands(config) {
     [...release, 'new', version],
     ...(config.skipCommits ? [] : [[...release, 'set-commits', version, '--auto']]),
     ...projects.map((project) => [
-      'sentry-cli', 'releases', '-p', project, 'files', version, 'upload-sourcemaps', sourcemapDirectories[project],
+      'sentry-cli', 'releases', '-p', project, 'files', version, 'upload-sourcemaps',
+      join(config.sourcemapsRoot ?? '.', sourcemapDirectories.get(project)),
     ]),
     [...release, 'finalize', version],
     [...release, 'deploys', version, 'new', '-e', environment],
   ];
 }
 
-export function runSentryRelease(config, { env = {}, execute, hasDirectory = () => true } = {}) {
+export function runSentryRelease(config, { env = {}, execute, hasSourcemaps = containsSourcemaps } = {}) {
   const commands = buildSentryCommands(config);
-  const skipped = [];
   if (!config.dryRun) {
     const missing = ['SENTRY_AUTH_TOKEN', 'SENTRY_ORG'].filter((key) => !env[key]?.trim());
     if (missing.length) throw new Error(`Live Sentry release requires: ${missing.join(', ')}.`);
-    for (const command of commands) {
-      if (command.includes('upload-sourcemaps') && !hasDirectory(command.at(-1))) {
-        skipped.push(command.at(-1));
-      } else {
-        execute(command, env);
-      }
+    const missingSourcemaps = commands.filter((command) => command.includes('upload-sourcemaps'))
+      .map((command) => command.at(-1)).filter((path) => !hasSourcemaps(path));
+    if (missingSourcemaps.length) {
+      throw new Error(`Missing Sentry sourcemaps: ${missingSourcemaps.join(', ')}.`);
     }
+    for (const command of commands) execute(command, env);
   }
-  return { commands, skipped };
+  return commands;
 }
 
 function main() {
@@ -65,29 +72,25 @@ function main() {
       projects: { type: 'string' },
       'dry-run': { type: 'boolean' },
       'skip-commits': { type: 'boolean' },
-      json: { type: 'boolean' },
-      'allow-production': { type: 'boolean' },
+      'sourcemaps-root': { type: 'string' },
     },
   });
-  const result = runSentryRelease({
+  const commands = runSentryRelease({
     environment: values.env,
     version: values.version,
     projects: values.projects,
     dryRun: values['dry-run'],
     skipCommits: values['skip-commits'],
-    allowProduction: values['allow-production'],
+    sourcemapsRoot: values['sourcemaps-root'],
   }, {
     env: process.env,
-    hasDirectory: existsSync,
     execute([program, ...args], env) {
       const { error, status } = spawnSync(program, args, { env, stdio: 'ignore' });
       if (error?.code === 'ENOENT') throw new Error('sentry-cli is not installed.');
       if (error || status !== 0) throw new Error(`sentry-cli command failed (exit code: ${status ?? 'unknown'}).`);
     },
   });
-  for (const path of result.skipped) console.error(`Skipping sourcemaps: ${path} is absent.`);
-  if (values.json) console.log(JSON.stringify(result, null, 2));
-  else if (values['dry-run']) console.log(result.commands.map((command) => command.join(' ')).join('\n'));
+  if (values['dry-run']) console.log(commands.map((command) => command.join(' ')).join('\n'));
   else console.log(`Recorded Sentry deployment for ${values.version}.`);
 }
 

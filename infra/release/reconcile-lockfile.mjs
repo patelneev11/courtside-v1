@@ -16,13 +16,9 @@ function readRepository(root) {
   const patterns = workspacePatterns(manifest);
   const lockfile = existsSync(join(root, 'package-lock.json')) ? readJson(join(root, 'package-lock.json')) : null;
   const workspaces = [];
-  const nestedLockfiles = new Set();
-  if (!Array.isArray(patterns) || !patterns.every((pattern) => typeof pattern === 'string' && pattern !== '')) {
-    return { manifest, lockfile, workspaces, nestedLockfiles: [] };
-  }
-
   const directories = new Set();
-  for (const pattern of patterns) {
+  const validPatterns = Array.isArray(patterns) && patterns.every((pattern) => typeof pattern === 'string' && pattern !== '');
+  for (const pattern of validPatterns ? patterns : []) {
     const negative = pattern.startsWith('!');
     const matches = globSync(negative ? pattern.slice(1) : pattern, { cwd: root, exclude: ignore });
     for (const entry of matches) {
@@ -34,11 +30,16 @@ function readRepository(root) {
   }
   for (const directory of [...directories].sort()) {
     workspaces.push({ path: canonical(directory), manifest: readJson(join(root, directory, 'package.json')) });
-    for (const lockfilePath of globSync('**/package-lock.json', { cwd: join(root, directory), exclude: ignore })) {
-      nestedLockfiles.add(canonical(join(directory, lockfilePath)));
-    }
   }
-  return { manifest, lockfile, workspaces, nestedLockfiles: [...nestedLockfiles].sort() };
+  const nestedLockfiles = [];
+  const standaloneLockfiles = [];
+  for (const path of globSync('**/package-lock.json', { cwd: root, exclude: ignore }).map(canonical).sort()) {
+    if (path === 'package-lock.json') continue;
+    const lockfiles = workspaces.some((workspace) => path.startsWith(`${workspace.path}/`))
+      ? nestedLockfiles : standaloneLockfiles;
+    lockfiles.push(path);
+  }
+  return { manifest, lockfile, workspaces, nestedLockfiles, standaloneLockfiles };
 }
 
 function matchesWorkspaceVersion(spec, version) {
@@ -55,8 +56,9 @@ function matchesWorkspaceVersion(spec, version) {
   return true;
 }
 
-export function auditWorkspaces({ manifest, lockfile, workspaces, nestedLockfiles }) {
+export function auditWorkspaces({ manifest, lockfile, workspaces, nestedLockfiles, standaloneLockfiles = [] }) {
   const issues = nestedLockfiles.map((path) => `Stray workspace lockfile: ${path}`);
+  const notes = standaloneLockfiles.map((path) => `Standalone lockfile outside root workspaces: ${path}`);
   const patterns = workspacePatterns(manifest);
   if (!Array.isArray(patterns) || patterns.length === 0 ||
       !patterns.every((pattern) => typeof pattern === 'string' && pattern !== '')) {
@@ -94,6 +96,17 @@ export function auditWorkspaces({ manifest, lockfile, workspaces, nestedLockfile
       if (!link?.link || link.resolved !== path || !entry || entry.version !== pkg.version) {
         issues.push(`Root package-lock.json has a missing or stale workspace link for ${pkg.name} (${path}).`);
       }
+      if (entry) {
+        for (const field of dependencyFields) {
+          const declared = pkg[field] ?? {};
+          const locked = entry[field] ?? {};
+          for (const name of [...new Set([...Object.keys(declared), ...Object.keys(locked)])].sort()) {
+            if (declared[name] !== locked[name]) {
+              issues.push(`${path} ${field}: ${name} is ${declared[name] ?? '(absent)'} in package.json, ${locked[name] ?? '(absent)'} in package-lock.json.`);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -110,7 +123,7 @@ export function auditWorkspaces({ manifest, lockfile, workspaces, nestedLockfile
       }
     }
   }
-  return { ok: issues.length === 0, issues, nestedLockfiles };
+  return { ok: issues.length === 0, issues, notes, nestedLockfiles };
 }
 
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -144,7 +157,7 @@ function main() {
   const expectedNpm = values['expected-npm'];
   if (values.plan) {
     const plan = formatReconciliationPlan(audit, expectedNpm);
-    console.log(values.json ? JSON.stringify({ ...audit, plan }, null, 2) : plan);
+    console.log(values.json ? JSON.stringify({ ...audit, plan }, null, 2) : [...audit.notes.map((note) => `# ${note}`), plan].join('\n'));
     return;
   }
   const npm = spawnSync('npm', ['-v'], { cwd: root, encoding: 'utf8' });
@@ -154,8 +167,11 @@ function main() {
     audit.ok = false;
   }
   if (values.json) console.log(JSON.stringify({ ...audit, expectedNpm, actualNpm }, null, 2));
-  else if (audit.ok) console.log('Workspace lockfile audit passed.');
-  else for (const issue of audit.issues) console.error(issue);
+  else {
+    for (const note of audit.notes) console.log(note);
+    if (audit.ok) console.log('Workspace lockfile audit passed.');
+    else for (const issue of audit.issues) console.error(issue);
+  }
   if (!audit.ok) process.exitCode = 1;
 }
 

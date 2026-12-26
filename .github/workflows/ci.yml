@@ -25,10 +25,24 @@ jobs:
           cache: npm
       - run: npm install --global npm@10.8.3
       - run: npm ci
+      - run: node infra/release/reconcile-lockfile.mjs --check
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
       - run: npm run build
+
+  release-readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm install --global npm@10.8.3
+      - run: node infra/scripts/test-infra.mjs
+      - run: node infra/scripts/test-staging-release.mjs
 
   migration-dry-run:
     runs-on: ubuntu-latest

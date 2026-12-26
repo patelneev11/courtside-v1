@@ -1,6 +1,8 @@
 # Mobile EAS build profiles
 
-Once the mobile scaffold lands, run EAS commands from `apps/mobile` with EAS CLI 16 or newer.
+[`infra/mobile/eas.json`](eas.json) is the Release-owned template. The Mobile
+owner can adopt it as `apps/mobile/eas.json` in a Mobile PR. Once adopted, run
+EAS commands from `apps/mobile` with EAS CLI 16 or newer.
 
 | Profile | Purpose | Distribution |
 | --- | --- | --- |

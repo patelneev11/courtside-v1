@@ -61,6 +61,12 @@ line-calling features do not change the architecture's v1 boundaries.
   job IDs only; workers lease jobs, honor the deadline including queue time,
   and persist one terminal result. Release or reconcile reservations against
   actual model and video spend. Exact media limits and quotas remain server-owned.
+- Record video and health consent server-side with purpose, scope, version,
+  grant time and revocation time. Require current consent for upload, admission
+  and feedback; recheck it before dispatch, retry and result publication.
+  Bind work and media access to the grant. Revocation stops new work and media
+  access, suppresses queued and in-flight results, and does not allow old work
+  to resume after a new grant. Owner-only status exposes no feedback.
 - Create a single class occurrence, invite-only by default. Existing listed
   booking and code join share one capacity and payment transaction; neither
   bypasses server-owned age or entitlement rules. New classes default to

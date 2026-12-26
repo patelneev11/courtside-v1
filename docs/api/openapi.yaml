@@ -2049,7 +2049,7 @@ paths:
       tags: [AI Coach]
       summary: Create an AI Coach clip upload
       description: >-
-        Requires an eligible screened adult player with AI Coach access. Returns a short-lived HTTPS upload URL for a direct PUT with the returned Content-Type; do not send Courtside credentials to the upload host. Upload initiation does not admit analysis or consume an analysis quota. Reuse a valid grant on retry; an expired grant needs a new upload request and key.
+        Requires an eligible screened adult player with AI Coach access and current, purpose-specific video and health consent recorded server-side. Returns a short-lived HTTPS upload URL for a direct PUT with the returned Content-Type; do not send Courtside credentials to the upload host. Revocation invalidates the grant for analysis. Upload initiation does not admit analysis or consume an analysis quota. Reuse a valid grant on retry; an expired grant needs a new upload request and key.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2077,7 +2077,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, ENTITLEMENT_REQUIRED'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, ENTITLEMENT_REQUIRED, CONSENT_REQUIRED'
         '409':
           $ref: '#/components/responses/Error'
           description: 'IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
@@ -2092,7 +2092,7 @@ paths:
       tags: [AI Coach]
       summary: Admit an uploaded clip for analysis
       description: >-
-        Requires an eligible screened adult player and a completed owned upload. Verify actual clip type, byte size and duration before admission. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. Admission stops when tier quota or configured spend capacity is exhausted.
+        Requires an eligible screened adult player, current server-recorded video and health consent, and a completed owned upload. Verify actual clip type, byte size and duration before admission. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. Recheck consent before dispatch, each retry and result publication. Revocation suppresses in-flight results even if consent is later granted again. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. Admission stops when tier quota or configured spend capacity is exhausted.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2124,7 +2124,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, ENTITLEMENT_REQUIRED'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, ENTITLEMENT_REQUIRED, CONSENT_REQUIRED'
         '404':
           $ref: '#/components/responses/Error'
           description: 'CLIP_UPLOAD_NOT_FOUND'
@@ -2145,7 +2145,7 @@ paths:
       tags: [AI Coach]
       summary: Read AI Coach clip job status
       description: >-
-        Owner-only. Postgres owns status. The admission-to-HUD target is under 120 seconds after upload completes, including queue time. Work expires at the deadline; the clip attempt limit is 90 seconds with at most one safe backoff retry if deadline and spend allow it.
+        Owner-only. Postgres owns status. The admission-to-HUD target is under 120 seconds after upload completes, including queue time. Work expires at the deadline; the clip attempt limit is 90 seconds with at most one safe backoff retry if deadline, spend and consent allow it. Revoked in-flight work ends in failed with CONSENT_REVOKED and no feedback.
       parameters:
         - $ref: '#/components/parameters/JobId'
       responses:
@@ -2176,7 +2176,7 @@ paths:
       tags: [AI Coach]
       summary: Read AI Coach clip feedback and HUD
       description: >-
-        Owner-only. Available only for a succeeded job. URLs are short lived and private. Failed or expired jobs do not produce partial feedback; read status for a safe failure code.
+        Owner-only. Requires current server-recorded video and health consent covering this job. Available only for a succeeded job. URLs are short lived, private and no longer usable after revocation. Failed or expired jobs do not produce partial feedback; read status for a safe failure code.
       parameters:
         - $ref: '#/components/parameters/JobId'
       responses:
@@ -2197,7 +2197,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, MINOR_AI_COACH_RESTRICTED, CONSENT_REQUIRED'
         '404':
           $ref: '#/components/responses/Error'
           description: 'AI_COACH_JOB_NOT_FOUND'
@@ -3364,7 +3364,7 @@ components:
         admittedAt: { type: string, format: date-time }
         deadlineAt: { type: string, format: date-time }
         finishedAt: { type: [string, 'null'], format: date-time }
-        failureCode: { type: [string, 'null'], enum: [ANALYSIS_FAILED, DEADLINE_EXCEEDED, null], description: Safe terminal code or null. No provider error or prompt is exposed. }
+        failureCode: { type: [string, 'null'], enum: [ANALYSIS_FAILED, DEADLINE_EXCEEDED, CONSENT_REVOKED, null], description: Safe terminal code or null. No provider error or prompt is exposed. }
     ClipFeedback:
       type: object
       required: [jobId, summary, recommendations, playbackUrl, playbackExpiresAt, hud]

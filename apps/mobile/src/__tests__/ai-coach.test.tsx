@@ -13,9 +13,9 @@ vi.mock("../screens/clip-picker", () => ({ pickClip: vi.fn() }));
 vi.mock("expo-secure-store", () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn() }));
 vi.mock("expo", () => ({
   requireOptionalNativeModule: () => ({}),
-  requireNativeView: () => ({ playing, positionMs, onPlaybackError }: {
-    playing: boolean; positionMs: number; onPlaybackError: () => void;
-  }) => <button onClick={onPlaybackError}>{playing ? "Playing" : "Paused"} at {positionMs} ms</button>,
+  requireNativeView: () => ({ playing, seek, onPlaybackError }: {
+    playing: boolean; seek: { positionMs: number }; onPlaybackError: () => void;
+  }) => <button onClick={onPlaybackError}>{playing ? "Playing" : "Paused"} at {seek.positionMs} ms</button>,
 }));
 
 type Reply = Response | (() => Response);
@@ -479,7 +479,7 @@ describe("AI Coach job status", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Delete clip" }).at(-1)!);
     await screen.findByText("Clip deleted.");
     expect(calls("DELETE", "/ai-coach/clips/upload-1")).toHaveLength(1);
-    expect(screen.queryByText("Earlier clip 1")).toBeNull();
+    expect(screen.queryByText(/^Earlier clip 1/)).toBeNull();
     expect(button("Delete analysis")).toBeTruthy();
 
   });
@@ -537,9 +537,12 @@ describe("native clip playback controls", () => {
     expect(button("Paused at 0 ms")).toBeTruthy();
     click("Play clip");
     expect(button("Playing at 0 ms")).toBeTruthy();
-    rerender(<NativeClipVideo url={url} seek={{ positionMs: 500 }} onError={onError} />);
+    rerender(<NativeClipVideo url={url} seek={{ positionMs: 500, id: 1 }} onError={onError} />);
     click("Paused at 500 ms");
     expect(onError).toHaveBeenCalledOnce();
+    click("Play clip");
+    rerender(<NativeClipVideo url={url} seek={{ positionMs: 500, id: 2 }} onError={onError} />);
+    expect(button("Paused at 500 ms")).toBeTruthy();
   });
 });
 

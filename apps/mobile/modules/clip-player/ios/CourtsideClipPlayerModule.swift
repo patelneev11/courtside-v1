@@ -8,7 +8,7 @@ public final class CourtsideClipPlayerModule: Module {
       Events("onPlaybackError", "onPlaybackEnd")
       Prop("url") { (view: CourtsideClipPlayerView, value: String) in view.load(value) }
       Prop("playing") { (view: CourtsideClipPlayerView, value: Bool) in view.playing = value }
-      Prop("positionMs") { (view: CourtsideClipPlayerView, value: Double) in view.seek(value) }
+      Prop("seek") { (view: CourtsideClipPlayerView, value: [String: Double]) in view.seek(value["positionMs"] ?? 0) }
     }
   }
 }

@@ -5,7 +5,7 @@ import { spacing } from "@courtside/ui/tokens";
 import { getClipFeedback, type ClipFeedback } from "../api/ai-coach";
 import { validHud } from "./clip-hud";
 import { ClipHudView } from "./ClipHudView";
-import { ClipVideo } from "./ClipVideo";
+import { ClipVideo, type Seek } from "./ClipVideo";
 import { clipRestriction, errorCode, Failure, Status, supportText, useForeground } from "./controls";
 
 const messages: Record<string, string> = {
@@ -22,7 +22,7 @@ export function ClipFeedbackView({ token, jobId, active, onBack, onCheckStatus, 
   const [error, setError] = useState<{ code: string; message: string }>();
   const [playbackFailed, setPlaybackFailed] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [seek, setSeek] = useState<{ positionMs: number }>();
+  const [seek, setSeek] = useState<Seek>();
   const foreground = useForeground();
 
   const load = useCallback(async (live: () => boolean) => {
@@ -95,7 +95,7 @@ export function ClipFeedbackView({ token, jobId, active, onBack, onCheckStatus, 
             <Failure message="Video playback isn't available. Your feedback is still here." />
             <Button variant="secondary" onPress={refresh}>Refresh video</Button>
           </View>}
-        <ClipHudView hud={hud} onSeek={(positionMs) => setSeek({ positionMs })} />
+        <ClipHudView hud={hud} onSeek={(positionMs) => setSeek((last) => ({ positionMs, id: (last?.id ?? 0) + 1 }))} />
       </>}
       <Button variant="ghost" onPress={onBack}>Back to AI Coach</Button>
     </View>

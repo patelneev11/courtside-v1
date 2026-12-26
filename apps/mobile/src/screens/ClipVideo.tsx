@@ -1,7 +1,10 @@
 import { createElement, useEffect, useRef } from "react";
 import { radii } from "@courtside/ui/tokens";
 
-export type ClipVideoProps = { url: string; seek: { positionMs: number } | undefined; onError: () => void };
+/** `id` changes on every request, so repeating a position seeks again. */
+export type Seek = { positionMs: number; id: number };
+
+export type ClipVideoProps = { url: string; seek: Seek | undefined; onError: () => void };
 
 export function ClipVideo({ url, seek, onError }: ClipVideoProps) {
   const video = useRef<HTMLVideoElement>(null);

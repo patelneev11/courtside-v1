@@ -9,7 +9,7 @@ const playerName = "CourtsideClipPlayer";
 const Player = requireOptionalNativeModule(playerName) ? requireNativeView<{
   url: string;
   playing: boolean;
-  positionMs: number;
+  seek: { positionMs: number; id: number };
   style: ViewStyle;
   onPlaybackError: () => void;
   onPlaybackEnd: () => void;
@@ -21,7 +21,7 @@ export function ClipVideo({ url, seek, onError }: ClipVideoProps) {
 
   if (!Player) return <Text>Video playback requires the Courtside development build.</Text>;
   return <View style={{ gap: spacing.sm }}>
-    <Player url={url} playing={playing} positionMs={seek?.positionMs ?? 0}
+    <Player url={url} playing={playing} seek={seek ?? { positionMs: 0, id: 0 }}
       style={{ width: "100%", aspectRatio: 16 / 9, borderRadius: radii.control, overflow: "hidden" }}
       onPlaybackError={onError} onPlaybackEnd={() => setPlaying(false)} />
     <Button variant="secondary" onPress={() => setPlaying(!playing)}>{playing ? "Pause clip" : "Play clip"}</Button>

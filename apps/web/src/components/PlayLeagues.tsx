@@ -1,7 +1,7 @@
 "use client";
 
 import { Badge, Button, Input, Text } from "@courtside/ui/web";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, type League, type LeagueEnrollment } from "@/lib/api";
 import { isAmbiguous, isWriteLocked, setWriteLock, useWriteLock } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
@@ -11,6 +11,8 @@ import { StripeCheckout } from "./StripeCheckout";
 
 const emptyLocation = { city: "", state: "" };
 const season = (league: League) => `${day(league.startsAt)} – ${day(league.endsAt)}`;
+const retryablePayment = (entry?: LeagueEnrollment) =>
+  entry?.status === "pending" && entry.paymentState === "requires_action" && entry.retryable;
 
 export function PlayLeagues({ initialLeagueId }: { initialLeagueId?: string }) {
   const [location, setLocation] = useState(emptyLocation);
@@ -129,7 +131,7 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
       <Feedback error={error} />
     </Panel>
     <PlayNotice resource={lookup} loading="Checking entry status…" error="We couldn’t check your entry status." />
-    {entry && <EnrollmentStatus entry={entry} league={league} checking={lookup.loading}
+    {entry && <EnrollmentStatus entry={entry} checkedEntry={lookup.data} league={league} checking={lookup.loading}
       onCheck={() => { if (storedId === entry.id) lookup.retry(); else setStoredId(entry.id); }} />}
     <Panel>
       <Text variant="heading">Divisions</Text>
@@ -144,20 +146,29 @@ function LeagueDetail({ league, onBack }: { league: League; onBack: () => void }
   </div>;
 }
 
-function EnrollmentStatus({ entry, league, checking, onCheck }: {
-  entry: LeagueEnrollment; league: League; checking: boolean; onCheck: () => void;
+function EnrollmentStatus({ entry, checkedEntry, league, checking, onCheck }: {
+  entry: LeagueEnrollment; checkedEntry?: LeagueEnrollment; league: League; checking: boolean; onCheck: () => void;
 }) {
   const account = useAccount();
   const paymentKey = `courtside:league-payment:${account?.id ?? ""}:${entry.id}`;
   const submitted = useWriteLock(paymentKey);
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (retryablePayment(checkedEntry) && isWriteLocked(paymentKey)) {
+      try { setWriteLock(paymentKey, false); } catch {}
+    }
+  }, [checkedEntry, paymentKey]);
   if (entry.status === "confirmed") return <Panel>
     <Text variant="heading">Entry confirmed</Text>
     <Feedback status={`You’re in ${league.name}.`} />
   </Panel>;
   if (entry.status !== "pending") return <Panel><Text>Entry {entry.status}.</Text></Panel>;
   const payment = !account?.isMinor && entry.paymentState === "requires_action" && (!submitted || paying) ? entry.paymentAction : null;
+  const paymentError = payment && !submitted && retryablePayment(checkedEntry) ?
+    checkedEntry?.failureReason === "card_expired" ? "Your card expired. Try another card." :
+    checkedEntry?.failureReason === "payment_declined" ? "Your card was declined. Try another card." :
+    "We couldn’t complete payment. Review your entry and try again." : undefined;
   const total = money(entry.pricing.totalCents, entry.pricing.currency);
   return <Panel>
     <Text variant="heading">{payment ? "Review and pay" : "Confirming your entry"}</Text>
@@ -167,7 +178,7 @@ function EnrollmentStatus({ entry, league, checking, onCheck }: {
         <div className="cs-row cs-between"><dt>Fees</dt><dd>{money(entry.pricing.feeCents, entry.pricing.currency)}</dd></div>
         <div className="cs-row cs-between"><dt>Total</dt><dd>{total}</dd></div>
       </dl>
-      <StripeCheckout clientSecret={payment.clientSecret} returnTo={`/play?league=${encodeURIComponent(league.id)}`}
+      <StripeCheckout key={payment.clientSecret} clientSecret={payment.clientSecret} returnTo={`/play?league=${encodeURIComponent(league.id)}`}
         total={total} disabled={checking} onStart={() => {
           try {
             if (isWriteLocked(paymentKey)) return false;
@@ -181,7 +192,7 @@ function EnrollmentStatus({ entry, league, checking, onCheck }: {
         }} onValidationError={() => { setWriteLock(paymentKey, false); setPaying(false); }}
         onSettled={() => { setPaying(false); }} />
     </>}
-    <Feedback error={error} />
+    <Feedback error={error || paymentError} />
     <div className="cs-cta"><Button variant="secondary" loading={checking} disabled={paying} onPress={onCheck}>Check status</Button></div>
   </Panel>;
 }

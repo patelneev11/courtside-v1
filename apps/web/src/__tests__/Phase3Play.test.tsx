@@ -178,6 +178,25 @@ it("reviews the quoted league fee, then waits for server confirmation without of
   expect(create).toHaveBeenCalledOnce();
 });
 
+it("unlocks checkout after a declined league payment only when status confirms it can be retried", async () => {
+  const pending = { ...confirmedEntry, status: "pending", paymentState: "requires_action",
+    paymentAction: { clientSecret: "test-client-secret" },
+    pricing: { currency: "USD", totalCents: 2400, subtotalCents: 2200, feeCents: 200 } };
+  const read = vi.fn().mockReturnValue({ ...pending, retryable: true, failureReason: "payment_declined" });
+  backend({ "POST /leagues/league/enrollments": () => pending, "/leagues/league/enrollments/entry": read });
+  openPlay();
+  await selectLeague();
+  await userEvent.click(screen.getByRole("button", { name: "Join league" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Pay $24.00" }));
+  await screen.findByRole("heading", { name: "Confirming your entry" });
+  expect(screen.queryByRole("button", { name: "Pay $24.00" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check status" }));
+  await screen.findByText("Your card was declined. Try another card.");
+  await userEvent.click(screen.getByRole("button", { name: "Pay $24.00" }));
+  await screen.findByRole("heading", { name: "Confirming your entry" });
+  expect(read).toHaveBeenCalledOnce();
+});
+
 it.each([
   ["LEAGUE_ENROLLMENT_UNAVAILABLE", 409, "This league is full."],
   ["ENTITLEMENT_REQUIRED", 403, "Your current plan doesn’t include entry to this league."],

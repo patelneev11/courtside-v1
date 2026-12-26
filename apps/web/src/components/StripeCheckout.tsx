@@ -13,12 +13,13 @@ type PaymentElement = {
 type Elements = { create: (type: "payment") => PaymentElement };
 type Stripe = {
   elements: (options: { clientSecret: string; appearance: { variables: Record<string, string> } }) => Elements;
-  confirmPayment: (options: { elements: Elements; confirmParams: { return_url: string }; redirect: "if_required" }) => Promise<{ error?: { message?: string } }>;
+  confirmPayment: (options: { elements: Elements; confirmParams: { return_url: string }; redirect: "if_required" }) => Promise<{ error?: { type?: string } }>;
 };
 type StripeWindow = Window & { Stripe?: (key: string) => Stripe };
 
-export function StripeCheckout({ clientSecret, bookingId, total, disabled, onStart, onSettled }: {
-  clientSecret: string; bookingId: string; total: string; disabled: boolean; onStart: () => boolean; onSettled: (uncertain: boolean) => void;
+export function StripeCheckout({ clientSecret, bookingId, total, disabled, onStart, onValidationError, onSettled }: {
+  clientSecret: string; bookingId: string; total: string; disabled: boolean;
+  onStart: () => boolean; onValidationError: () => void; onSettled: (uncertain: boolean) => void;
 }) {
   const key = process.env.NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY;
   const host = useRef<HTMLDivElement>(null);
@@ -64,7 +65,12 @@ export function StripeCheckout({ clientSecret, bookingId, total, disabled, onSta
       const result = await connection.stripe.confirmPayment({
         elements: connection.elements, confirmParams: { return_url: url.href }, redirect: "if_required",
       });
-      onSettled(!!result.error);
+      if (result.error?.type === "validation_error") {
+        onValidationError();
+        setError("Check your payment details and try again.");
+      } else {
+        onSettled(!!result.error);
+      }
     } catch {
       onSettled(true);
     } finally {

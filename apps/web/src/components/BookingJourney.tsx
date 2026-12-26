@@ -84,11 +84,17 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
       if (isWriteLocked(paymentKey)) return false;
       setWriteLock(paymentKey, true);
       setPaying(true);
+      setError("");
       return true;
     } catch {
       setError("Secure session storage is unavailable. No payment was submitted.");
       return false;
     }
+  }
+
+  function resetUnsubmittedPayment() {
+    setWriteLock(paymentKey, false);
+    setPaying(false);
   }
 
   const payment = booking.status === "pending" && booking.paymentState === "requires_action" && !submitted ? booking.paymentAction : null;
@@ -111,7 +117,8 @@ export function BookingStatus({ booking, onChange, onDone, displayedPrice }: {
     {payment && <>
       <Text>Cancellation terms depend on the provider. This booking does not include a policy or refund quote.</Text>
       <StripeCheckout key={payment.clientSecret} bookingId={booking.id} clientSecret={payment.clientSecret} total={total}
-        disabled={checking} onStart={beginPayment} onSettled={(uncertain) => { setPaying(false); setSubmitted(true); void checkStatus(uncertain); }} />
+        disabled={checking} onStart={beginPayment} onValidationError={resetUnsubmittedPayment}
+        onSettled={(uncertain) => { setPaying(false); setSubmitted(true); void checkStatus(uncertain); }} />
     </>}
     {booking.paymentState === "refunded" && <Text>Refunded</Text>}
     {booking.status === "failed" && <Text>Your booking wasn’t confirmed. Check My bookings before starting another attempt.</Text>}

@@ -486,6 +486,37 @@ it("announces a new review total and waits for an authoritative read before allo
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+it("lets the player correct Stripe validation errors without recording a payment attempt", async () => {
+  vi.stubEnv("NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_mock");
+  const confirmPayment = vi.fn()
+    .mockResolvedValueOnce({ error: { type: "validation_error", message: "Raw Stripe details" } })
+    .mockResolvedValueOnce({});
+  const mount = vi.fn();
+  vi.stubGlobal("Stripe", () => ({ confirmPayment, elements: () => ({ create: () => ({
+    on: (event: string, handler: () => void) => { if (event === "ready") handler(); }, mount, destroy: vi.fn(),
+  }) }) }));
+  const pending = { ...booking, status: "pending", paymentState: "requires_action", paymentAction: { clientSecret: "intent_secret_test" } };
+  const read = vi.fn(() => booking);
+  backend({ "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": () => pending,
+    "/bookings/booking": read });
+  render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  const pay = await screen.findByRole<HTMLButtonElement>("button", { name: "Pay $27.50" });
+  await userEvent.click(pay);
+  await screen.findByText("Check your payment details and try again.");
+  expect(screen.queryByText("Raw Stripe details")).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem("courtside:payment:booking")).toBeNull();
+  expect(screen.getByRole("button", { name: "Pay $27.50" })).toBe(pay);
+  expect(pay.disabled).toBe(false);
+  expect(mount).toHaveBeenCalledTimes(1);
+  await userEvent.click(pay);
+  await screen.findByRole("heading", { name: "Confirmed" });
+  expect(confirmPayment).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it("omits unshipped controls on Profile and styles the rating metrics", async () => {
   backend({ "/me": () => account, "/profiles/player/me": () => player, "/profiles/coach/me": () => coach,
     "/me/entitlements": () => ({ playerMembership: { tier: "qualis", billing: {} }, coachMembership: null }),

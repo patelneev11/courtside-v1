@@ -63,7 +63,7 @@ export function parseClass(draft: ClassDraft): { errors: ClassErrors; input?: Cr
   const currency = text("currency").toUpperCase();
   const digits = /^[A-Z]{3}$/.test(currency) ? currencyDigits(currency) : null;
   if (digits === null) errors.currency = "Enter a 3-letter currency code.";
-  const price = text("price");
+  const price = text("price").replace(",", ".");
   const pattern = digits ? new RegExp(`^\\d+(\\.\\d{1,${digits}})?$`) : /^\d+$/;
   const priceCents = Math.round(Number(price) * 10 ** (digits ?? 2));
   if (!pattern.test(price) || priceCents > 2_147_483_647) errors.price = "Enter a price of 0 or more.";

@@ -71,6 +71,15 @@ describe("class form", () => {
     expect(parseClass({ ...draft, end: "12:00", capacity: "4" }).input).toMatchObject({ priceCents: 1250, visibility: "invite_only" });
     expect(parseClass({ ...draft, end: "12:00", capacity: "4", currency: "JPY", price: "500" }).input?.priceCents).toBe(500);
   });
+
+  it("accepts a decimal comma but not grouped digits", () => {
+    const draft = { ...emptyClass, name: "A", date: "2030-06-01", start: "10:00", end: "11:00", timezone: "UTC",
+      capacity: "4", venueName: "V", venueAddress: "1 St", venueCity: "C", venueState: "S" };
+    expect(parseClass({ ...draft, price: "12,50" }).input?.priceCents).toBe(1250);
+    for (const price of ["1,234.50", "1.234,50", "1,000", "12,"]) {
+      expect(parseClass({ ...draft, price }).errors.price).toBeTruthy();
+    }
+  });
 });
 
 describe("Schedule and classes", () => {

@@ -333,7 +333,9 @@ export function createStripeTestStub(testKey: string): StripeAdapter & {
 }
 
 export function createStripeConnectExpressTestStub(testKey: string) {
-  return createConnectStub(testKey, new Map(), new Map(), new Map());
+  assertTestModeKey(testKey, "sk_test_", "stripe_connect");
+  const { connect, ...payments } = createStripeTestStub(testKey);
+  return { ...connect, payments };
 }
 
 function createConnectStub(

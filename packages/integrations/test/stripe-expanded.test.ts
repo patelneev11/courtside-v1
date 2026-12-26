@@ -10,6 +10,22 @@ const upgradedPrice = "price_tour_pro_monthly";
 const ownerMismatch = { code: "owner_mismatch" };
 
 describe("Stripe phase 2 fixtures", () => {
+  it("pays a captured class booking made by the standalone Connect fixture", async () => {
+    const connect = createStripeConnectExpressTestStub(key);
+    const { id: coachAccountId } = await connect.createExpressAccount(coachId, "account");
+    await connect.setTestAccountOnboardingStatus(coachAccountId, "complete");
+    const payment = await connect.payments.createClassBookingSplitPayment({
+      bookingId: "booking", classId: "class", coachAccountId, customerId,
+      amountMinor: 2_000, currency: "usd", paymentMethodId: "pm_fixture",
+    }, "booking");
+    const source = { sourcePaymentIntentId: payment.id, expectedCoachId: coachId };
+    await expect(connect.createCoachPayoutTransfer(source, "payout"))
+      .rejects.toMatchObject({ code: "invalid_payout_source" });
+    await connect.payments.capturePaymentIntent(payment.id, "capture");
+    await expect(connect.createCoachPayoutTransfer(source, "payout"))
+      .resolves.toMatchObject({ accountId: coachAccountId, coachId, amountMinor: 1_800, currency: "usd" });
+  });
+
   it("issues expiring Express links and exposes independent onboarding steps", async () => {
     const connect = createStripeConnectExpressTestStub(key);
     const { id } = await connect.createExpressAccount(coachId, "account");

@@ -2,10 +2,16 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { assertTestModeKey, IntegrationError, withRetryAndTimeout } from "../resilience.js";
 import type {
   StripeAdapter,
+  StripeBookingPaymentInput,
+  StripeClassBookingSplit,
+  StripeCoachPayoutTransfer,
   StripeConnectAccountStatus,
   StripeConnectExpressAdapter,
+  StripeOnboardingStatus,
   StripePaymentIntent,
+  StripeSubscriptionStatus,
   StripeWebhookEvent,
+  StripeWebSubscription,
 } from "./types.js";
 
 const supportedWebhookTypes = new Set([
@@ -69,7 +75,22 @@ function createTestOperations(provider: "stripe" | "stripe_connect", testKey: st
     }
   }
 
-  return { fail, read, write, id, requirePaymentMethodId, requireAmount };
+  function coachShare(gross: number, fee: number): number {
+    requireAmount(gross);
+    if (!Number.isSafeInteger(fee) || fee < 0 || fee >= gross) {
+      fail("invalid_platform_fee", "The platform fee must be less than the total payment.");
+    }
+    return gross - fee;
+  }
+
+  function requireCallbackUrl(url: string): void {
+    const parsed = URL.parse(url);
+    if (!parsed || parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      fail("invalid_callback_url", "A valid HTTPS callback URL without credentials is required.");
+    }
+  }
+
+  return { fail, read, write, id, requirePaymentMethodId, requireAmount, coachShare, requireCallbackUrl };
 }
 
 function isTestWebhookEvent(value: unknown): value is StripeWebhookEvent {
@@ -82,10 +103,14 @@ function isTestWebhookEvent(value: unknown): value is StripeWebhookEvent {
     && value.data.object !== null && !Array.isArray(value.data.object);
 }
 
-export function createStripeTestStub(testKey: string): StripeAdapter {
-  const { fail, read, write, id, requirePaymentMethodId, requireAmount } = createTestOperations("stripe", testKey);
-  const payments = new Map<string, StripePaymentIntent & { refunded?: boolean }>();
-  const subscriptions = new Set<string>();
+export function createStripeTestStub(testKey: string): StripeAdapter & {
+  setTestSubscriptionStatus(subscriptionId: string, status: StripeSubscriptionStatus): Promise<StripeWebSubscription>;
+} {
+  const { fail, read, write, id, requirePaymentMethodId, requireAmount, coachShare, requireCallbackUrl } =
+    createTestOperations("stripe", testKey);
+  const payments = new Map<string, StripePaymentIntent>();
+  const refunds = new Map<string, number>();
+  const subscriptions = new Map<string, StripeWebSubscription>();
 
   function requireCustomerId(customerId: string): void {
     if (!/^cus_[A-Za-z0-9_]+$/.test(customerId)) {
@@ -97,24 +122,54 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
     return payments.get(id) ?? fail("payment_not_found", "The payment was not found.");
   }
 
+  function getSubscription(id: string) {
+    return subscriptions.get(id) ?? fail("subscription_not_found", "The subscription was not found.");
+  }
+
+  function requirePriceId(priceId: string): void {
+    if (!/^price_[A-Za-z0-9_]+$/.test(priceId)) fail("invalid_price_id", "A Stripe price ID is required.");
+  }
+
+  function createPayment(
+    { customerId, currency, amountMinor, paymentMethodId }: StripeBookingPaymentInput,
+    split?: StripeClassBookingSplit,
+  ): StripePaymentIntent {
+    requireAmount(amountMinor);
+    requireCustomerId(customerId);
+    if (paymentMethodId !== undefined) requirePaymentMethodId(paymentMethodId);
+    if (paymentMethodId === "pm_card_expired") fail("CARD_EXPIRED", "This card has expired. Use another card.");
+    const paymentIntentId = id("pi");
+    const intent: StripePaymentIntent = {
+      id: paymentIntentId,
+      customerId,
+      currency,
+      amountMinor,
+      client_secret: `${paymentIntentId}_secret_fixture`,
+      status: paymentMethodId === undefined ? "requires_payment_method" : "requires_capture",
+      ...split,
+    };
+    payments.set(intent.id, intent);
+    return { ...intent };
+  }
+
   return {
     createBookingPaymentIntent({ bookingId, customerId, currency, amountMinor, paymentMethodId }, key) {
-      return write("booking", key, [bookingId, customerId, currency, amountMinor, paymentMethodId], () => {
-        requireAmount(amountMinor);
-        requireCustomerId(customerId);
-        if (paymentMethodId !== undefined) requirePaymentMethodId(paymentMethodId);
-        if (paymentMethodId === "pm_card_expired") fail("CARD_EXPIRED", "This card has expired. Use another card.");
-        const paymentIntentId = id("pi");
-        const intent: StripePaymentIntent = {
-          id: paymentIntentId,
-          customerId,
-          currency,
-          amountMinor,
-          client_secret: `${paymentIntentId}_secret_fixture`,
-          status: paymentMethodId === undefined ? "requires_payment_method" : "requires_capture",
+      return write("booking", key, [bookingId, customerId, currency, amountMinor, paymentMethodId], () =>
+        createPayment({ bookingId, customerId, currency, amountMinor, paymentMethodId }));
+    },
+    createClassBookingSplitPayment(input, key) {
+      const { bookingId, classId, coachAccountId, platformFeeMinor, customerId, currency, amountMinor, paymentMethodId } = input;
+      return write("class_booking", key, [
+        bookingId, classId, coachAccountId, platformFeeMinor, customerId, currency, amountMinor, paymentMethodId,
+      ], () => {
+        if (!bookingId.trim() || !classId.trim() || !/^acct_[A-Za-z0-9_]+$/.test(coachAccountId)) {
+          fail("invalid_class_booking", "A booking, class and connected coach account are required.");
+        }
+        const split = {
+          bookingId, classId, coachAccountId, platformFeeMinor,
+          coachPayoutMinor: coachShare(amountMinor, platformFeeMinor),
         };
-        payments.set(intent.id, intent);
-        return { ...intent };
+        return { ...createPayment(input, split), ...split };
       });
     },
     capturePaymentIntent(paymentIntentId, key) {
@@ -134,14 +189,21 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
       };
       return key === undefined ? read(cancel) : write("cancel", key, [paymentIntentId], cancel);
     },
-    refundPayment(paymentIntentId, key) {
-      return write("refund", key, [paymentIntentId], () => {
+    refundPayment(paymentIntentId, key, { amountMinor, reason } = {}) {
+      return write("refund", key, [paymentIntentId, amountMinor, reason], () => {
         const payment = getPayment(paymentIntentId);
-        if (payment.status !== "succeeded" || payment.refunded) {
+        const refunded = refunds.get(paymentIntentId) ?? 0;
+        const remaining = payment.amountMinor - refunded;
+        if (payment.status !== "succeeded" || remaining === 0) {
           fail("invalid_payment_state", "The payment cannot be refunded.");
         }
-        payment.refunded = true;
-        return { id: id("re"), paymentIntentId, status: "succeeded" };
+        const amount = amountMinor ?? remaining;
+        requireAmount(amount);
+        if (amount > remaining) fail("refund_exceeds_payment", "The refund exceeds the remaining payment balance.");
+        const refundedAmountMinor = refunded + amount;
+        refunds.set(paymentIntentId, refundedAmountMinor);
+        return { id: id("re"), paymentIntentId, status: "succeeded", amountMinor: amount, refundedAmountMinor,
+          ...(reason === undefined ? {} : { reason }) };
       });
     },
     createDoublesSplitPaymentLinks({ bookingId, currency, amountMinor }, key) {
@@ -165,16 +227,52 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
     createWebSubscriptionCheckout({ customerId, priceId }, key) {
       return write("web_checkout", key, [customerId, priceId], () => {
         requireCustomerId(customerId);
+        requirePriceId(priceId);
         const sessionId = id("cs");
         const subscriptionId = id("sub");
-        subscriptions.add(subscriptionId);
+        subscriptions.set(subscriptionId, { id: subscriptionId, status: "incomplete", priceId, cancelAtPeriodEnd: false });
         return { id: sessionId, url: `https://stripe.test/${sessionId}`, subscriptionId };
       });
     },
     getSubscriptionStatus(subscriptionId) {
       return read(() => {
-        if (!subscriptions.has(subscriptionId)) fail("subscription_not_found", "The subscription was not found.");
-        return { id: subscriptionId, status: "incomplete" };
+        const { id, status } = getSubscription(subscriptionId);
+        return { id, status };
+      });
+    },
+    cancelWebSubscription(subscriptionId, key, { cancelAtPeriodEnd = false } = {}) {
+      return write("web_cancel", key, [subscriptionId, cancelAtPeriodEnd], () => {
+        const subscription = getSubscription(subscriptionId);
+        if (!cancelAtPeriodEnd) subscription.status = "canceled";
+        subscription.cancelAtPeriodEnd = subscription.status !== "canceled" && cancelAtPeriodEnd;
+        return { ...subscription };
+      });
+    },
+    updateWebSubscriptionTier(subscriptionId, priceId, key) {
+      return write("web_update_tier", key, [subscriptionId, priceId], () => {
+        const subscription = getSubscription(subscriptionId);
+        requirePriceId(priceId);
+        if (subscription.status === "canceled") {
+          fail("invalid_subscription_state", "A canceled subscription cannot change tier.");
+        }
+        subscription.priceId = priceId;
+        return { ...subscription };
+      });
+    },
+    createBillingPortalSession({ customerId, returnUrl }, key) {
+      return write("billing_portal", key, [customerId, returnUrl], () => {
+        requireCustomerId(customerId);
+        requireCallbackUrl(returnUrl);
+        const sessionId = id("bps");
+        return { id: sessionId, url: `https://stripe.test/${sessionId}` };
+      });
+    },
+    setTestSubscriptionStatus(subscriptionId, status) {
+      return read(() => {
+        const subscription = getSubscription(subscriptionId);
+        subscription.status = status;
+        if (status === "canceled") subscription.cancelAtPeriodEnd = false;
+        return { ...subscription };
       });
     },
     verifyAndParseWebhookEvent(rawBody, signatureHeader, webhookSecret) {
@@ -211,9 +309,14 @@ export function createStripeTestStub(testKey: string): StripeAdapter {
 
 export function createStripeConnectExpressTestStub(testKey: string): StripeConnectExpressAdapter & {
   setTestAccountPayoutsEnabled(accountId: string, enabled: boolean): Promise<void>;
+  setTestAccountOnboardingStatus(accountId: string, status: StripeOnboardingStatus): Promise<void>;
 } {
-  const { fail, read, write, id, requireAmount } = createTestOperations("stripe_connect", testKey);
+  const { fail, read, write, id, requireAmount, coachShare, requireCallbackUrl } =
+    createTestOperations("stripe_connect", testKey);
   const accounts = new Map<string, StripeConnectAccountStatus>();
+  const transfers = new Map<string, StripeCoachPayoutTransfer>();
+  const paidClassPayments = new Set<string>();
+  const reversedTransfers = new Set<string>();
 
   function getAccount(accountId: string) {
     return accounts.get(accountId) ?? fail("account_not_found", "The coach account was not found.");
@@ -222,32 +325,76 @@ export function createStripeConnectExpressTestStub(testKey: string): StripeConne
   return {
     createExpressAccount(coachId, key) {
       return write("create_account", key, [coachId], () => {
-        const account = { id: id("acct"), chargesEnabled: false, payoutsEnabled: false };
+        const account: StripeConnectAccountStatus = {
+          id: id("acct"), chargesEnabled: false, payoutsEnabled: false, detailsSubmitted: false,
+          requirementsDue: ["individual.verification.document"], onboardingStatus: "not_started",
+        };
         accounts.set(account.id, account);
-        return { ...account };
+        return structuredClone(account);
       });
     },
-    createOnboardingLink(accountId, key) {
-      return write("onboarding", key, [accountId], () => {
+    createOnboardingLink(accountId, key, { returnUrl, refreshUrl } = {}) {
+      return write("onboarding", key, [accountId, returnUrl, refreshUrl], () => {
         getAccount(accountId);
-        return { url: `https://connect.stripe.test/${id("onboarding")}` };
+        if (returnUrl !== undefined) requireCallbackUrl(returnUrl);
+        if (refreshUrl !== undefined) requireCallbackUrl(refreshUrl);
+        return {
+          url: `https://connect.stripe.test/${id("onboarding")}`,
+          expiresAt: Math.floor(Date.now() / 1_000) + 300,
+        };
       });
     },
     getAccountStatus(accountId) {
-      return read(() => ({ ...getAccount(accountId) }));
+      return read(() => structuredClone(getAccount(accountId)));
     },
     setTestAccountPayoutsEnabled(accountId, enabled) {
       return read(() => {
         getAccount(accountId).payoutsEnabled = enabled;
       });
     },
-    createCoachPayoutTransfer({ accountId, currency, amountMinor }, key) {
-      return write("transfer", key, [accountId, currency, amountMinor], () => {
+    setTestAccountOnboardingStatus(accountId, status) {
+      return read(() => {
+        const account = getAccount(accountId);
+        const complete = status === "complete";
+        account.onboardingStatus = status;
+        account.detailsSubmitted = complete;
+        account.chargesEnabled = complete;
+        account.payoutsEnabled = complete;
+        account.requirementsDue = complete ? [] : ["individual.verification.document"];
+      });
+    },
+    createCoachPayoutTransfer({ accountId, currency, amountMinor, classBooking }, key) {
+      const source = classBooking && {
+        bookingId: classBooking.bookingId, classId: classBooking.classId, paymentIntentId: classBooking.paymentIntentId,
+        grossAmountMinor: classBooking.grossAmountMinor, platformFeeMinor: classBooking.platformFeeMinor,
+      };
+      return write("transfer", key, [accountId, currency, amountMinor, source], () => {
         if (!getAccount(accountId).payoutsEnabled) {
           fail("payouts_disabled", "The coach account is not enabled for payouts.");
         }
         requireAmount(amountMinor);
-        return { id: id("tr"), accountId, currency, amountMinor };
+        if (source) {
+          if (!source.bookingId.trim() || !source.classId.trim() || !/^pi_[A-Za-z0-9_]+$/.test(source.paymentIntentId)) {
+            fail("invalid_class_booking", "A booking, class and payment intent are required.");
+          }
+          const expected = coachShare(source.grossAmountMinor, source.platformFeeMinor);
+          if (amountMinor !== expected) fail("invalid_payout_amount", "The payout must match the coach share.");
+          if (paidClassPayments.has(source.paymentIntentId)) {
+            fail("payment_already_transferred", "The coach share has already been transferred.");
+          }
+          paidClassPayments.add(source.paymentIntentId);
+        }
+        const transfer = { id: id("tr"), accountId, currency, amountMinor, ...(source && { classBooking: source }) };
+        transfers.set(transfer.id, transfer);
+        return structuredClone(transfer);
+      });
+    },
+    reverseCoachPayoutTransfer(transferId, key) {
+      return write("transfer_reversal", key, [transferId], () => {
+        const transfer = transfers.get(transferId) ?? fail("transfer_not_found", "The coach transfer was not found.");
+        if (reversedTransfers.has(transferId)) fail("transfer_already_reversed", "The coach transfer was already reversed.");
+        reversedTransfers.add(transferId);
+        return { id: id("trr"), transferId, amountMinor: transfer.amountMinor, currency: transfer.currency };
       });
     },
   };

@@ -6,6 +6,7 @@ import type {
   ClubCancelled,
   ClubCapabilities,
   ClubHeld,
+  ClubProviderId,
   ClubSlot,
   ClubWriteFailure,
   ClubWriteOutcome,
@@ -14,9 +15,10 @@ import type {
 type ClubWriteResult = ClubHeld | ClubBooked | ClubCancelled | ClubWriteFailure;
 
 export function createFakeClubAdapter(
-  { clubId, slots, capabilities: configured, ambiguousRequestIds = [], availabilityFault }: {
+  { clubId, slots, provider = "fake", capabilities: configured, ambiguousRequestIds = [], availabilityFault }: {
     clubId: string;
     slots: readonly ClubSlot[];
+    provider?: ClubProviderId;
     capabilities?: Partial<ClubCapabilities>;
     ambiguousRequestIds?: readonly string[];
     availabilityFault?: "outage" | "timeout";
@@ -36,7 +38,7 @@ export function createFakeClubAdapter(
   const writes = new Map<string, { fingerprint: string; result: ClubWriteResult }>();
   const bookingOutcomes = new Map<string, ClubBooked | ClubCancelled>();
   const lostResponses = new Set(ambiguousRequestIds);
-  const options = { provider: "fake" };
+  const options = { provider };
 
   function write<T extends ClubWriteResult>(
     operation: string, requestId: string, ref: string, fn: () => T,
@@ -45,7 +47,7 @@ export function createFakeClubAdapter(
       if (!requestId.trim()) {
         throw new IntegrationError({
           code: "request_id_required",
-          provider: "fake",
+          provider,
           userMessage: "A club booking request ID is required.",
         });
       }
@@ -55,7 +57,7 @@ export function createFakeClubAdapter(
         if (fingerprint !== previous.fingerprint) {
           throw new IntegrationError({
             code: "request_id_conflict",
-            provider: "fake",
+            provider,
             userMessage: "This request ID was already used for another club operation.",
           });
         }
@@ -76,14 +78,14 @@ export function createFakeClubAdapter(
 
   return {
     clubId,
-    provider: "fake",
+    provider,
     capabilities,
     getAvailability({ startAt, endAt }) {
       return withRetryAndTimeout((signal) => {
         if (availabilityFault === "outage") {
           throw new IntegrationError({
             code: "club_unavailable",
-            provider: "fake",
+            provider,
             userMessage: "The club booking service is temporarily unavailable.",
             retryable: true,
           });
@@ -98,7 +100,7 @@ export function createFakeClubAdapter(
         if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
           throw new IntegrationError({
             code: "invalid_availability_window",
-            provider: "fake",
+            provider,
             userMessage: "A valid availability window is required.",
           });
         }

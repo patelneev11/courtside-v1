@@ -125,6 +125,52 @@ test('Sentry relay rejects empty, unknown and unsafe payloads', () => {
   assert.throws(() => normalizeSentryEvent({ ...alert, errorCount: -1 }), /error count/);
 });
 
+const metricAlert = {
+  action: 'critical',
+  data: {
+    description_text: '1,000 events in the last 5 minutes\\nFilter: level:error',
+    description_title: 'Critical: Too many errors',
+    metric_alert: {
+      id: '9',
+      identifier: '4242',
+      projects: ['courtside-api'],
+      alert_rule: { name: 'Too many errors', aggregate: 'count()', environment: 'production' }
+    },
+    web_url: 'https://sentry.io/organizations/courtside/alerts/4242/?ref=relay#chart'
+  }
+};
+
+test('Sentry metric webhooks normalize documented metadata and deduplicate separately from issues', () => {
+  const event = normalizeSentryEvent(metricAlert);
+  assert.equal(event.environment, 'production');
+  assert.equal(event.project, 'courtside-api');
+  assert.equal(event.alertId, '4242');
+  assert.equal(event.alertUrl, 'https://sentry.io/organizations/courtside/alerts/4242/');
+  assert.equal(event.errorCount, 1000);
+  assert.equal(event.title, 'Critical: Too many errors');
+  const ticket = buildCeoBugTicket(event);
+  assert.equal(ticket.severity, 'P0');
+  assert.equal(ticket.alertUrl, event.alertUrl);
+  assert.match(renderTicket(ticket), /Sentry alert: <https:\/\/sentry.io\/organizations\/courtside\/alerts\/4242\/>/);
+  const updated = buildCeoBugTicket(normalizeSentryEvent({
+    ...metricAlert,
+    action: 'resolved',
+    data: { ...metricAlert.data, description_title: 'Resolved: Too many errors', description_text: '45 events in the last 5 minutes' }
+  }));
+  assert.equal(updated.dedupeKey, ticket.dedupeKey);
+  assert.notEqual(buildCeoBugTicket(normalizeSentryEvent(alert)).dedupeKey, ticket.dedupeKey);
+});
+
+test('Sentry rejects empty, unscoped and unsafe metric alerts', () => {
+  const normalize = (data) => normalizeSentryEvent({ ...metricAlert, data: { ...metricAlert.data, ...data } });
+  assert.throws(() => normalize({ metric_alert: null }), /metric alert object/);
+  assert.throws(() => normalize({ metric_alert: {} }), /project or environment/);
+  assert.throws(() => normalize({ metric_alert: { ...metricAlert.data.metric_alert, projects: ['unknown'] } }), /project or environment/);
+  assert.throws(() => normalize({ web_url: 'https://sentry.io.example.com/organizations/courtside/alerts/4242/' }), /alert link/);
+  assert.throws(() => normalize({ web_url: 'https://sentry.io/organizations/courtside/issues/4242/' }), /alert link/);
+  assert.throws(() => normalize({ description_text: '' }), /error count/);
+});
+
 test('Sentry CLI formats signed dry runs and fails without a valid required signature', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'foundation-sentry-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

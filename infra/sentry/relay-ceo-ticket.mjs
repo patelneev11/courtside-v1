@@ -21,34 +21,57 @@ export function normalizeSentryEvent(payload) {
   const { data = {} } = payload;
   const event = data?.event ?? payload.event ?? payload;
   const issue = data?.issue ?? payload.issue ?? {};
-  const environment = clean(event.environment ?? issue.environment ?? payload.environment, 32);
-  const project = clean(data?.project?.slug ?? event.projectSlug ?? event.project_slug ?? issue.project?.slug ??
-    payload.project?.slug ?? payload.project, 64);
+  const isMetricAlert = Object.hasOwn(data ?? {}, 'metric_alert');
+  const metricAlert = data?.metric_alert;
+  if (isMetricAlert && (!metricAlert || typeof metricAlert !== 'object' || Array.isArray(metricAlert))) {
+    throw new Error('Expected a Sentry metric alert object.');
+  }
+  const rule = metricAlert?.alert_rule;
+  const metricProjects = metricAlert?.projects ?? rule?.projects;
+  const metricProject = Array.isArray(metricProjects) && metricProjects.length === 1 ? metricProjects[0] : undefined;
+  const environment = clean(isMetricAlert ? rule?.environment ?? metricAlert.environment ?? payload.environment
+    : event.environment ?? issue.environment ?? payload.environment, 32);
+  const project = clean(data?.project?.slug ?? (isMetricAlert ? metricProject
+    : event.projectSlug ?? event.project_slug ?? issue.project?.slug) ?? payload.project?.slug ?? payload.project, 64);
   if (!config.environments.includes(environment) || !config.projects.some(({ slug }) => slug === project)) {
     throw new Error('Unrecognized Sentry project or environment.');
   }
 
-  let issueUrl;
+  const linkError = `Expected an HTTPS Sentry ${isMetricAlert ? 'alert' : 'issue'} link.`;
+  let url;
   try {
-    issueUrl = new URL(issue.web_url ?? issue.permalink ?? issue.url ?? event.web_url ?? payload.issueUrl);
+    url = new URL(isMetricAlert ? data.web_url ?? metricAlert.web_url
+      : issue.web_url ?? issue.permalink ?? issue.url ?? event.web_url ?? payload.issueUrl);
   } catch {
-    throw new Error('Expected an HTTPS Sentry issue link.');
+    throw new Error(linkError);
   }
-  const issueId = issueUrl.pathname.match(/^\/(?:organizations\/[a-z0-9-]+\/)?issues\/([1-9][0-9]*)\/?$/)?.[1];
-  if (issueUrl.protocol !== 'https:' || !/^(?:[a-z0-9-]+\.)*sentry\.io$/.test(issueUrl.hostname) ||
-      issueUrl.username || issueUrl.password || issueUrl.port || !issueId) {
-    throw new Error('Expected an HTTPS Sentry issue link.');
+  const match = url.pathname.match(isMetricAlert
+    ? /^\/(?:organizations\/([a-z0-9-]+)\/)?alerts\/([1-9][0-9]*)\/?$/
+    : /^\/(?:organizations\/([a-z0-9-]+)\/)?issues\/([1-9][0-9]*)\/?$/);
+  if (url.protocol !== 'https:' || !/^(?:[a-z0-9-]+\.)*sentry\.io$/.test(url.hostname) ||
+      url.username || url.password || url.port || !match) {
+    throw new Error(linkError);
   }
-  issueUrl.search = '';
-  issueUrl.hash = '';
+  url.search = '';
+  url.hash = '';
+  const [, organization, id] = match;
 
-  const rawCount = data?.errorCount ?? payload.errorCount ?? issue.count ?? event.count ?? 1;
+  const descriptionCount = isMetricAlert && typeof data.description_text === 'string'
+    ? data.description_text.match(/^\s*(\d{1,3}(?:,\d{3})+|\d+)\s+(?:events?|errors?)\b/i)?.[1]?.replaceAll(',', '')
+    : undefined;
+  const rawCount = data?.errorCount ?? payload.errorCount ?? (isMetricAlert
+    ? data.metric_value ?? metricAlert.metric_value ?? descriptionCount
+    : issue.count ?? event.count ?? 1);
   const errorCount = typeof rawCount === 'string' && /^\d+$/.test(rawCount) ? Number(rawCount) : rawCount;
   if (!Number.isSafeInteger(errorCount) || errorCount < 1) throw new Error('Invalid Sentry error count.');
-  const title = clean(issue.title ?? event.title ?? payload.title, 160);
+  const title = clean(isMetricAlert ? data.description_title ?? rule?.name ?? metricAlert.title
+    : issue.title ?? event.title ?? payload.title, 160);
   if (!title) throw new Error('Missing Sentry alert title.');
-  const culprit = clean(event.culprit ?? issue.culprit ?? payload.culprit, 200) || 'Not provided';
-  return { environment, project, issueId, issueUrl: issueUrl.href, errorCount, title, culprit };
+  const culprit = clean(isMetricAlert ? metricAlert.culprit : event.culprit ?? issue.culprit ?? payload.culprit, 200) || 'Not provided';
+  const reference = isMetricAlert
+    ? { alertId: id, alertUrl: url.href, alertScope: organization ?? url.hostname }
+    : { issueId: id, issueUrl: url.href };
+  return { environment, project, ...reference, errorCount, title, culprit };
 }
 
 export function buildCeoBugTicket(event) {
@@ -61,8 +84,10 @@ export function buildCeoBugTicket(event) {
     project: event.project,
     errorCount: event.errorCount,
     culprit: event.culprit,
-    issueUrl: event.issueUrl,
-    dedupeKey: config.relay.dedupeBy.map((field) => event[field]).join(':'),
+    ...(event.alertId ? { alertUrl: event.alertUrl } : { issueUrl: event.issueUrl }),
+    dedupeKey: event.alertId
+      ? [event.environment, event.project, 'metric-alert', event.alertScope, event.alertId].join(':')
+      : config.relay.dedupeBy.map((field) => event[field]).join(':'),
     from: config.relay.from,
     to: config.relay.to,
     phase: config.relay.phase,
@@ -91,7 +116,7 @@ export function renderMarkdown(ticket) {
 - Environment: ${ticket.environment}
 - Reported error count: ${ticket.errorCount}
 - Culprit: ${inline(ticket.culprit)}
-- Sentry issue: <${ticket.issueUrl}>
+- Sentry ${ticket.alertUrl ? 'alert' : 'issue'}: <${ticket.alertUrl ?? ticket.issueUrl}>
 
 ## Deliverable Request
 ${ticket.recommendedAction}`;

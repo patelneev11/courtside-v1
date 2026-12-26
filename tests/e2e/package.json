@@ -15,6 +15,7 @@
     "test:phase2": "node --test src/phase2-book-profile.test.mjs",
     "test:self:phase2": "node --test src/phase2-self.test.mjs",
     "pretest:self": "playwright install chromium",
+    "test:play": "node --test --test-concurrency=1 src/play-web.test.mjs",
     "test:self": "node --test src/self.test.mjs src/phase2-self.test.mjs"
   },
   "devDependencies": {

@@ -170,3 +170,71 @@ it("preserves Retry-After even when a booking rate limit has no JSON error envel
   await expect(api.createBooking({ kind: "class", classId: "class" }, "attempt"))
     .rejects.toMatchObject({ code: "RATE_LIMITED", status: 429, retryAfter: "30" });
 });
+
+const pageQuery = { cursor: "next/page?+=", limit: 17 };
+const expectedPageQuery = "cursor=next%2Fpage%3F%2B%3D&limit=17";
+
+it.each([
+  ["/play", () => api.play()],
+  ["/leagues", () => api.leagues()],
+  [`/leagues?city=San+Jos%C3%A9&state=CA&${expectedPageQuery}`, () => api.leagues({ city: "San José", state: "CA", ...pageQuery })],
+  [`/leagues/l%2F1/divisions?${expectedPageQuery}`, () => api.leagueDivisions("l/1", pageQuery)],
+  [`/leagues/l%2F1/divisions/d%3F1/standings?${expectedPageQuery}`, () => api.divisionStandings("l/1", "d?1", pageQuery)],
+  ["/leagues/l%2F1/enrollments/e%3F1", () => api.leagueEnrollment("l/1", "e?1")],
+  [`/matches?${expectedPageQuery}`, () => api.matches(pageQuery)],
+  ["/matches/m%2F1", () => api.match("m/1")],
+  [`/gauntlet/runs?${expectedPageQuery}`, () => api.gauntletRuns(pageQuery)],
+  ["/gauntlet/runs/r%2F1", () => api.gauntletRun("r/1")],
+  [`/profiles/player/me/rating-history?${expectedPageQuery}`, () => api.ratingHistory(pageQuery)],
+  [`/leaderboards?city=San+Jos%C3%A9&state=CA&${expectedPageQuery}`, () => api.leaderboards({ city: "San José", state: "CA", ...pageQuery })],
+  ["/leaderboards?clubId=club", () => api.leaderboards({ clubId: "club" })],
+  [`/leaderboards?clubId=club&courtName=Court+%231&${expectedPageQuery}`, () => api.leaderboards({ clubId: "club", courtName: "Court #1", ...pageQuery })],
+  ["/leaderboards/me/visibility", () => api.leaderboardVisibility()],
+])("requests GET %s with the contracted query and path", async (path, run) => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({}));
+  vi.stubGlobal("fetch", fetch);
+  await run();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1" + path, { cache: "no-store" });
+});
+
+const schedule = { startsAt: "2026-12-26T11:00:00Z", endsAt: "2026-12-26T12:00:00Z", bookingId: "booking" };
+const acceptance = { proposalId: "proposal" };
+const score = { sets: [{ playerAGames: 6, playerBGames: 2 }, { playerAGames: 6, playerBGames: 4 }] };
+const visibility = { visible: false };
+
+it.each([
+  ["POST", "/leagues/l%2F1/enrollments", 201, apiKey => api.createLeagueEnrollment("l/1", apiKey), undefined],
+  ["POST", "/matches/m%2F1/schedule", 200, apiKey => api.proposeMatchSchedule("m/1", schedule, apiKey), schedule],
+  ["POST", "/matches/m%2F1/schedule/accept", 200, apiKey => api.acceptMatchSchedule("m/1", acceptance, apiKey), acceptance],
+  ["POST", "/matches/m%2F1/score-reports", 200, apiKey => api.reportMatchScore("m/1", score, apiKey), score],
+  ["POST", "/gauntlet/runs", 201, apiKey => api.createGauntletRun(apiKey), undefined],
+  ["POST", "/gauntlet/runs/r%2F1/cancel", 200, apiKey => api.cancelGauntletRun("r/1", apiKey), undefined],
+  ["PUT", "/leaderboards/me/visibility", 200, apiKey => api.setLeaderboardVisibility(visibility, apiKey), visibility],
+] satisfies [string, string, number, (key: () => string) => Promise<unknown>, object | undefined][])(
+  "sends CSRF, the idempotency key, and the contracted body for %s %s", async (method, path, status, run, body) => {
+    const result = { status: "accepted" };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" }))
+      .mockResolvedValueOnce(Response.json(result, { status }));
+    vi.stubGlobal("fetch", fetch);
+    const key = vi.fn(() => "play-attempt");
+
+    await expect(run(key)).resolves.toEqual(result);
+    expect(key).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store" });
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1" + path, {
+      method,
+      headers: { "X-CSRF-Token": "token", "Idempotency-Key": "play-attempt", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  },
+);
+
+it("leaves the Play write key untouched when the session request fails", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ error: { code: "UNAUTHENTICATED" } }, { status: 401 }));
+  vi.stubGlobal("fetch", fetch);
+  const key = vi.fn(() => "play-attempt");
+  await expect(api.createGauntletRun(key)).rejects.toMatchObject({ code: "UNAUTHENTICATED", status: 401 });
+  expect(key).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/session", { cache: "no-store" });
+});

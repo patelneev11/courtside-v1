@@ -390,7 +390,7 @@ paths:
       tags: [Profiles]
       summary: Set up or replace the current coach profile
       description: >-
-        Requires the coach role. Creates or replaces the editable profile fields and returns the result. Omitted fields reset to their unset values or documented defaults; server-owned fields are preserved. Minor coaches cannot set isPublic to true.
+        Requires the coach role. Creates or replaces the editable profile fields and returns the result. Omitted fields reset to their unset values or documented defaults; server-owned fields are preserved. Publishing (isPublic set to true) requires a screened adult account. Unscreened accounts receive AGE_INELIGIBLE; screened minors receive MINOR_COACH_PUBLICATION_FORBIDDEN.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
       requestBody:
@@ -426,7 +426,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, CSRF_INVALID, MINOR_COACH_PUBLICATION_FORBIDDEN'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_COACH_PUBLICATION_FORBIDDEN'
   /coaches:
     get:
       operationId: listCoaches
@@ -637,7 +637,7 @@ paths:
       tags: [Booking]
       summary: Start a class booking using a class code
       description: >-
-        Requires the player role and class age and entitlement eligibility. Uses the same capacity and payment flow as a listed class; a code does not guarantee a seat. An existing active booking for this player and class is returned without another seat or charge.
+        Requires the player role and class age and entitlement eligibility. Unscreened accounts with unknown age receive AGE_INELIGIBLE. Uses the same capacity and payment flow as a listed class; a code does not guarantee a seat. An existing active booking for this player and class is returned without another seat or charge.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -674,7 +674,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, CSRF_INVALID, MINOR_BOOKING_RESTRICTED, ENTITLEMENT_REQUIRED'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_BOOKING_RESTRICTED, ENTITLEMENT_REQUIRED'
         '404':
           $ref: '#/components/responses/Error'
           description: 'CLASS_CODE_NOT_FOUND'
@@ -692,7 +692,7 @@ paths:
       tags: [Booking]
       summary: Create a court, lesson or class booking
       description: >-
-        Requires the player role and applicable age and priority-window eligibility. Invite-only classes must be booked by code, and minors cannot book 1-on-1 lessons. The server determines inventory, fees and pricing. A created booking can still be pending; use its status, not the HTTP status, for confirmation.
+        Requires the player role and applicable age and priority-window eligibility. One-on-one lessons require a screened adult account. Unscreened accounts receive AGE_INELIGIBLE when booking a lesson or class. Invite-only classes must be booked by code. The server determines inventory, fees and pricing. A created booking can still be pending; use its status, not the HTTP status, for confirmation.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -729,7 +729,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, CSRF_INVALID, MINOR_BOOKING_RESTRICTED, ENTITLEMENT_REQUIRED'
+          description: 'FORBIDDEN, CSRF_INVALID, AGE_INELIGIBLE, MINOR_BOOKING_RESTRICTED, ENTITLEMENT_REQUIRED'
         '404':
           $ref: '#/components/responses/Error'
           description: 'BOOKABLE_ITEM_NOT_FOUND'

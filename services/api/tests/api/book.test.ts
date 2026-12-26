@@ -292,6 +292,7 @@ it.each(["released", "unsupported"] as const)("handles the %s hold-release outco
 it("cancels authorization after club rejection and preserves unresolved holds after payment failure", async () => {
   const player = await fixture();
   await availability(player);
+  vi.spyOn(club, "releaseHold").mockResolvedValue({ status: "unsupported" });
   const cancelClub = vi.spyOn(club, "cancel");
   const cancelIntent = vi.spyOn(stripe, "cancelPaymentIntent");
   const realPayment = stripe.createBookingPaymentIntent.bind(stripe);

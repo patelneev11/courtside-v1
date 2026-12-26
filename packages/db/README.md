@@ -24,18 +24,20 @@ columns; this isn't the stock PostgreSQL adapter's SQL layout.
 
 | Table | Auth.js mapping |
 | --- | --- |
-| `app.users` | `id` (UUID), `name`, `email`, `email_verified` (`emailVerified`), `image`; `password_hash` is server-only |
+| `app.users` | `id` (UUID), `name`, `email` (unique ignoring case; look up with `lower(email) = lower($1)`), `email_verified` (`emailVerified`), `image`; `password_hash` is server-only |
 | `app.accounts` | `id`, `user_id` (`userId`), `type`, `provider`, `provider_account_id` (`providerAccountId`), `refresh_token`, `access_token`, `expires_at` (epoch seconds), `token_type`, `scope`, `id_token`, `session_state` |
 | `app.sessions` | `id`, `session_token` (`sessionToken`), `user_id` (`userId`), `expires` |
 | `app.verification_tokens` | `identifier`, `token`, `expires`; consume by `(identifier, token)` |
 | `app.user_roles` | `user_id`, `role`, `granted_at`; provision the authorized `player` or `coach` role before profile creation |
 
-Use two dedicated server-side connections with separate credentials: an Auth.js connection
+Use dedicated server-side connections with separate credentials: an Auth.js connection
 assuming `courtside_auth` for adapter queries (including user creation, session lookup and
 renewal, and token consumption before identity is known), and a request connection assuming
 `courtside_app` for user-scoped queries. The migration creates NOLOGIN roles with scoped
 grants; it does not provision credentials or grant these roles to a web client. Do not
-give the request connection access to the Auth.js role.
+give the request connection access to the Auth.js role. Only authorized backend workflows
+should assume `courtside_service` to update ratings, confidence, tiers and Stripe Connect IDs,
+or manage role grants. This role does not have access to Auth.js credentials.
 
 For request queries, derive the user UUID from a verified Auth.js session and bind it with
 `SELECT set_config('app.current_user_id', $1, true)` inside the same database transaction
@@ -44,12 +46,12 @@ connections. The helper falls back to the trusted `request.jwt.claim.sub` settin
 the app identity is empty. RLS does not authenticate a caller who can set their own SQL
 session state; do not expose these connections directly to clients.
 
-Under `courtside_app`, player profiles and draft coach profiles are owner-only. Signed-in
-users can see published coach directory columns, but not the coaching ZIP, tier or Stripe
-Connect account ID. Minors can save draft coach profiles but cannot publish them. Use an
-explicit column list for coach, user and OAuth account reads. The request role can read
-non-secret metadata and unlink its own OAuth accounts; only the Auth.js role reads OAuth
-tokens and creates or updates OAuth accounts. Role grants,
-ratings, and paid tiers are not user-editable. The request role cannot delete profiles;
-they are removed when the server deletes the associated user account. The request role can
-read or revoke its own sessions; creation and renewal use the Auth.js connection.
+Under `courtside_app`, player and coach profile tables are owner-only. Coaches can read
+their own ZIP and tier, but not their Stripe Connect ID. Signed-in users can browse
+published profiles through `app.coach_directory`, which excludes all three fields.
+Minors can save draft coach profiles but cannot publish them. The request role can read
+non-secret metadata and unlink its own OAuth accounts or revoke its own sessions. Use
+explicit column lists for coach, user, OAuth account and session reads. Only the Auth.js
+role can read OAuth and session tokens and create or update OAuth accounts and sessions.
+The request role cannot delete profiles; they are removed when the server deletes the
+associated user account.

@@ -8,12 +8,15 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'courtside_auth') THEN
     CREATE ROLE courtside_auth NOLOGIN NOINHERIT;
   END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'courtside_service') THEN
+    CREATE ROLE courtside_service NOLOGIN NOINHERIT;
+  END IF;
 END;
 $$;
 
 CREATE SCHEMA app;
 REVOKE ALL ON SCHEMA app FROM PUBLIC;
-GRANT USAGE ON SCHEMA app TO courtside_app, courtside_auth;
+GRANT USAGE ON SCHEMA app TO courtside_app, courtside_auth, courtside_service;
 
 CREATE FUNCTION app.current_user_id() RETURNS uuid
 LANGUAGE sql STABLE
@@ -39,7 +42,7 @@ GRANT EXECUTE ON FUNCTION app.current_user_id() TO courtside_app;
 CREATE TABLE app.users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text,
-  email text NOT NULL UNIQUE,
+  email text NOT NULL,
   email_verified timestamptz,
   image text,
   password_hash text,
@@ -91,8 +94,8 @@ CREATE TABLE app.verification_tokens (
 CREATE TABLE app.player_profiles (
   user_id uuid PRIMARY KEY REFERENCES app.users(id) ON DELETE CASCADE,
   display_name text,
-  self_reported_utr numeric(4,2),
-  self_reported_ntrp numeric(3,1),
+  self_reported_utr numeric(4,2) CHECK (self_reported_utr BETWEEN 1.00 AND 16.50),
+  self_reported_ntrp numeric(3,1) CHECK (self_reported_ntrp BETWEEN 1.0 AND 7.0),
   courtside_rating numeric(7,2) NOT NULL DEFAULT 1500.00,
   rating_confidence text NOT NULL DEFAULT 'provisional'
     CHECK (rating_confidence IN ('provisional', 'established')),
@@ -127,6 +130,7 @@ CREATE TABLE app.coach_profiles (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE UNIQUE INDEX idx_users_email_lower ON app.users (lower(email)) WHERE email IS NOT NULL;
 CREATE INDEX accounts_user_id_idx ON app.accounts (user_id);
 CREATE INDEX sessions_user_id_idx ON app.sessions (user_id);
 CREATE INDEX sessions_expires_idx ON app.sessions (expires);
@@ -161,9 +165,9 @@ GRANT SELECT (id, name, email, email_verified, image, is_minor, created_at, upda
   UPDATE (name, image) ON app.users TO courtside_app;
 GRANT SELECT ON app.user_roles TO courtside_app;
 GRANT SELECT (id, user_id, type, provider, provider_account_id, expires_at, token_type, scope,
-    session_state, created_at, updated_at),
+    created_at, updated_at),
   DELETE ON app.accounts TO courtside_app;
-GRANT SELECT, DELETE ON app.sessions TO courtside_app;
+GRANT SELECT (id, user_id, expires, created_at), DELETE ON app.sessions TO courtside_app;
 GRANT SELECT,
   INSERT (user_id, display_name, self_reported_utr, self_reported_ntrp, dominant_hand, backhand_style,
     preferred_surface, home_city, home_state, home_zip, home_radius_miles),
@@ -171,7 +175,7 @@ GRANT SELECT,
     preferred_surface, home_city, home_state, home_zip, home_radius_miles)
   ON app.player_profiles TO courtside_app;
 GRANT SELECT (user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
-    home_city, home_state, is_public, created_at, updated_at),
+    home_city, home_state, home_zip, is_public, subscription_tier, created_at, updated_at),
   INSERT (user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
     home_city, home_state, is_public),
   UPDATE (display_name, bio, certifications, playing_background, hourly_rate_cents,
@@ -226,8 +230,17 @@ CREATE POLICY coach_profiles_update_own ON app.coach_profiles FOR UPDATE TO cour
       SELECT FROM app.users WHERE id = app.current_user_id() AND NOT is_minor
     ))
   );
-CREATE POLICY coach_profiles_read_public ON app.coach_profiles FOR SELECT TO courtside_app
-  USING (is_public AND app.current_user_id() IS NOT NULL);
+CREATE POLICY coach_profiles_read_directory ON app.coach_profiles FOR SELECT TO CURRENT_USER
+  USING (is_public);
+
+CREATE VIEW app.coach_directory WITH (security_barrier = true) AS
+  SELECT user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
+    home_city, home_state, created_at, updated_at
+  FROM app.coach_profiles
+  WHERE is_public AND app.current_user_id() IS NOT NULL;
+
+REVOKE ALL ON app.coach_directory FROM PUBLIC;
+GRANT SELECT ON app.coach_directory TO courtside_app;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON app.users, app.accounts, app.sessions,
   app.verification_tokens TO courtside_auth;
@@ -245,5 +258,24 @@ CREATE POLICY user_roles_auth_read ON app.user_roles FOR SELECT TO courtside_aut
   USING (true);
 CREATE POLICY user_roles_auth_signup ON app.user_roles FOR INSERT TO courtside_auth
   WITH CHECK (role IN ('player', 'coach'));
+
+GRANT SELECT (user_id, courtside_rating, rating_confidence, subscription_tier),
+  UPDATE (courtside_rating, rating_confidence, subscription_tier)
+  ON app.player_profiles TO courtside_service;
+GRANT SELECT (user_id, subscription_tier, stripe_connect_account_id),
+  UPDATE (subscription_tier, stripe_connect_account_id)
+  ON app.coach_profiles TO courtside_service;
+GRANT SELECT, INSERT, DELETE ON app.user_roles TO courtside_service;
+
+CREATE POLICY player_profiles_service_read ON app.player_profiles FOR SELECT TO courtside_service
+  USING (true);
+CREATE POLICY player_profiles_service_update ON app.player_profiles FOR UPDATE TO courtside_service
+  USING (true) WITH CHECK (true);
+CREATE POLICY coach_profiles_service_read ON app.coach_profiles FOR SELECT TO courtside_service
+  USING (true);
+CREATE POLICY coach_profiles_service_update ON app.coach_profiles FOR UPDATE TO courtside_service
+  USING (true) WITH CHECK (true);
+CREATE POLICY user_roles_service_manage ON app.user_roles FOR ALL TO courtside_service
+  USING (true) WITH CHECK (true);
 
 COMMIT;

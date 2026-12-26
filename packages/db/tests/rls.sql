@@ -22,9 +22,11 @@ BEGIN
     END IF;
   END LOOP;
   IF EXISTS (
-    SELECT FROM pg_roles WHERE rolname IN ('courtside_app', 'courtside_auth')
+    SELECT FROM pg_roles WHERE rolname IN ('courtside_app', 'courtside_auth', 'courtside_service')
       AND (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole OR rolcreatedb)
-  ) OR pg_has_role('courtside_app', 'courtside_auth', 'MEMBER') THEN
+  ) OR pg_has_role('courtside_app', 'courtside_auth', 'MEMBER')
+    OR pg_has_role('courtside_app', 'courtside_service', 'MEMBER')
+    OR pg_has_role('courtside_service', 'courtside_auth', 'MEMBER') THEN
     RAISE EXCEPTION 'Runtime roles must not own elevated database privileges';
   END IF;
 END;
@@ -65,6 +67,7 @@ BEGIN
   FOREACH relation IN ARRAY ARRAY['users','user_roles','accounts','sessions','player_profiles','coach_profiles'] LOOP
     PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.%I', relation), 0);
   END LOOP;
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_directory', 0);
   PERFORM pg_temp.expect_denied('INSERT INTO app.users (email) VALUES (''anon@example.test'')');
   PERFORM pg_temp.expect_denied(
     'INSERT INTO app.user_roles (user_id, role) VALUES (''00000000-0000-4000-8000-000000000001'', ''admin'')');
@@ -133,6 +136,8 @@ BEGIN
   PERFORM pg_temp.expect_denied('SELECT refresh_token FROM app.accounts');
   PERFORM pg_temp.expect_denied('SELECT access_token FROM app.accounts');
   PERFORM pg_temp.expect_denied('SELECT id_token FROM app.accounts');
+  PERFORM pg_temp.expect_denied('SELECT session_state FROM app.accounts');
+  PERFORM pg_temp.expect_denied('SELECT session_token FROM app.sessions');
   PERFORM pg_temp.expect_rows(format('SELECT provider, provider_account_id FROM app.accounts WHERE user_id = %L', own), 1);
   PERFORM pg_temp.expect_rows('DELETE FROM app.accounts WHERE provider_account_id = ''seed-taylor''', 1);
   PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.accounts WHERE user_id = %L', own), 0);
@@ -161,9 +166,11 @@ BEGIN
 
   PERFORM pg_temp.expect_rows(format('SELECT display_name FROM app.coach_profiles WHERE user_id = %L', draft), 0);
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.coach_profiles (user_id) VALUES (%L)', draft));
-  PERFORM pg_temp.expect_denied(format('INSERT INTO app.coach_profiles (user_id, is_public) VALUES (%L, true)', own));
-  PERFORM pg_temp.expect_rows(format('SELECT display_name FROM app.coach_profiles WHERE user_id = %L', published), 1);
-  PERFORM pg_temp.expect_denied(format('SELECT home_zip FROM app.coach_profiles WHERE user_id = %L', published));
+  PERFORM pg_temp.expect_denied(format('INSERT INTO app.coach_profiles (user_id, is_public) VALUES (%L, false)', own));
+  PERFORM pg_temp.expect_rows(format(
+    'SELECT display_name, home_zip, subscription_tier FROM app.coach_profiles WHERE user_id = %L', published), 0);
+  PERFORM pg_temp.expect_rows(format('SELECT display_name FROM app.coach_directory WHERE user_id = %L', published), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT display_name FROM app.coach_directory WHERE user_id = %L', draft), 0);
   PERFORM pg_temp.expect_denied(format(
     'SELECT stripe_connect_account_id FROM app.coach_profiles WHERE user_id = %L', published));
   PERFORM pg_temp.expect_rows(format(
@@ -182,12 +189,15 @@ BEGIN
 END;
 $$;
 \echo 'PASS: player owns their rows, cannot alter roles or tiers, and sees only published coach directory data'
-\echo 'PASS: request role cannot read password hashes or OAuth tokens, and can only read metadata or unlink its own accounts'
+\echo 'PASS: request role cannot read password hashes, OAuth secrets, or session tokens; own account metadata and unlink still work'
 
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000004';
 DO $$
 BEGIN
   PERFORM pg_temp.expect_rows('SELECT display_name FROM app.coach_profiles WHERE NOT is_public', 1);
+  PERFORM pg_temp.expect_rows('SELECT home_zip, subscription_tier FROM app.coach_profiles
+    WHERE user_id = app.current_user_id() AND home_zip = ''60193'' AND subscription_tier = ''starter_coach''', 1);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.player_profiles (user_id) VALUES (app.current_user_id())');
   PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET bio = ''Updated draft'' WHERE NOT is_public', 1);
   PERFORM pg_temp.expect_denied('UPDATE app.coach_profiles SET subscription_tier = ''tour_pro_coach''');
   PERFORM pg_temp.expect_denied('DELETE FROM app.coach_profiles WHERE user_id = app.current_user_id()');
@@ -196,6 +206,7 @@ END;
 $$;
 \echo 'PASS: coach can read and update their own unpublished profile'
 \echo 'PASS: players and coaches cannot delete their own profiles'
+\echo 'PASS: each profile insert requires its matching role'
 
 RESET ROLE;
 DELETE FROM app.player_profiles WHERE user_id = '00000000-0000-4000-8000-000000000001';
@@ -229,6 +240,65 @@ END;
 $$;
 \echo 'PASS: minors can save draft coach profiles but cannot publish them on insert or update'
 
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
+DO $$
+DECLARE
+  statement text;
+BEGIN
+  FOREACH statement IN ARRAY ARRAY[
+    'UPDATE app.player_profiles SET self_reported_utr = 0.99',
+    'UPDATE app.player_profiles SET self_reported_utr = 16.51',
+    'UPDATE app.player_profiles SET self_reported_ntrp = 0.9',
+    'UPDATE app.player_profiles SET self_reported_ntrp = 7.1'
+  ] LOOP
+    BEGIN
+      EXECUTE statement;
+      RAISE EXCEPTION 'Expected check_violation: %', statement;
+    EXCEPTION WHEN check_violation THEN
+      NULL;
+    END;
+  END LOOP;
+  PERFORM pg_temp.expect_rows('UPDATE app.player_profiles SET self_reported_utr = 1.00, self_reported_ntrp = 7.0', 1);
+  PERFORM pg_temp.expect_rows('UPDATE app.player_profiles SET self_reported_utr = 16.50, self_reported_ntrp = 1.0', 1);
+END;
+$$;
+\echo 'PASS: player profile UTR and NTRP bounds are enforced'
+
+SET LOCAL ROLE courtside_service;
+DO $$
+DECLARE
+  player constant uuid := '00000000-0000-4000-8000-000000000001';
+  coach constant uuid := '00000000-0000-4000-8000-000000000004';
+BEGIN
+  PERFORM pg_temp.expect_rows(format(
+    'UPDATE app.player_profiles SET courtside_rating = 1400, rating_confidence = ''established'',
+      subscription_tier = ''masters'' WHERE user_id = %L', player), 1);
+  PERFORM pg_temp.expect_rows(format(
+    'UPDATE app.coach_profiles SET subscription_tier = ''tour_pro_coach'',
+      stripe_connect_account_id = ''fixture-connect-id'' WHERE user_id = %L', coach), 1);
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.user_roles (user_id, role) VALUES (%L, ''coach'')', player), 1);
+  PERFORM pg_temp.expect_rows(format('DELETE FROM app.user_roles WHERE user_id = %L AND role = ''player''', player), 1);
+  PERFORM pg_temp.expect_rows(format('DELETE FROM app.user_roles WHERE user_id = %L AND role = ''coach''', coach), 1);
+  PERFORM pg_temp.expect_denied('UPDATE app.player_profiles SET display_name = ''Blocked''');
+  PERFORM pg_temp.expect_denied('SELECT password_hash FROM app.users');
+  PERFORM pg_temp.expect_denied('SELECT refresh_token FROM app.accounts');
+  PERFORM pg_temp.expect_denied('SELECT session_token FROM app.sessions');
+END;
+$$;
+\echo 'PASS: service role updates protected profile fields and manages role grants without Auth.js credentials'
+
+SET LOCAL ROLE courtside_app;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_denied('UPDATE app.player_profiles SET display_name = ''Blocked''
+    WHERE user_id = app.current_user_id()');
+  PERFORM set_config('app.current_user_id', '00000000-0000-4000-8000-000000000004', true);
+  PERFORM pg_temp.expect_denied('UPDATE app.coach_profiles SET display_name = ''Blocked''
+    WHERE user_id = app.current_user_id()');
+END;
+$$;
+\echo 'PASS: each profile update requires its matching role'
+
 SET LOCAL ROLE courtside_auth;
 SET LOCAL app.current_user_id = '';
 SET LOCAL request.jwt.claim.sub = '';
@@ -237,6 +307,12 @@ DO $$
 DECLARE
   signup_id uuid;
 BEGIN
+  BEGIN
+    INSERT INTO app.users (email) VALUES ('TAYLOR@EXAMPLE.TEST');
+    RAISE EXCEPTION 'Expected case-insensitive email uniqueness';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
   INSERT INTO app.users (email) VALUES ('new-player@example.test') RETURNING id INTO signup_id;
   PERFORM pg_temp.expect_rows(format('INSERT INTO app.user_roles (user_id, role) VALUES (%L, ''player'')', signup_id), 1);
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.user_roles (user_id, role) VALUES (%L, ''admin'')', signup_id));
@@ -263,5 +339,6 @@ BEGIN
 END;
 $$;
 \echo 'PASS: Auth.js role can provision users, manage OAuth tokens, resolve and renew sessions, and consume verification tokens'
+\echo 'PASS: user email uniqueness ignores case'
 
 ROLLBACK;

@@ -361,7 +361,7 @@ export class PostgresCompeteStore implements CompeteStore {
       },
       persistCurrentRating: async (playerId, item) => {
         await write(`UPDATE app.player_profiles SET courtside_rating=$2,rating_confidence=$3 WHERE user_id=$1
-          AND (courtside_rating,rating_confidence) IS DISTINCT FROM ($2::numeric(7,2),$3::text)`,
+          AND (courtside_rating,rating_confidence) IS DISTINCT FROM ($2::double precision,$3::text)`,
           playerId, item.ratingAfter, item.confidence);
       },
       ratingHistory: async (playerId, page) => {

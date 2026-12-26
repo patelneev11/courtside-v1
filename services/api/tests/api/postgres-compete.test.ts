@@ -16,7 +16,7 @@ const sets = [{ playerAGames: 6, playerBGames: 4 }, { playerAGames: 6, playerBGa
 
 const configured = TEST_COMPETE_SETUP_DATABASE_URL
   && TEST_AUTH_DATABASE_URL && TEST_APP_DATABASE_URL && TEST_SERVICE_DATABASE_URL;
-describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0004", () => {
+describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0005", () => {
   const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const auth = new Pool({ connectionString: TEST_AUTH_DATABASE_URL, connectionTimeoutMillis: 2000 });
@@ -146,7 +146,7 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0004", () 
       result: { resolution: "dual_confirmation", winnerUserId: a, sets },
     });
     expect(await request("/profiles/player/me/rating-history", a, 200)).toMatchObject({
-      courtsideRating: Number(applyElo(1300, 1600, true)[0].toFixed(2)), items: [{ matchId: match, ratedMatches: 1 }],
+      courtsideRating: applyElo(1300, 1600, true)[0], items: [{ matchId: match, ratedMatches: 1 }],
     });
     expect((await setup.query("SELECT count(*)::int n FROM app.rating_history WHERE match_id=$1", [match])).rows[0].n).toBe(2);
     expect(await request(`/leagues/${league}/divisions/${division}/standings`, a, 200)).toMatchObject({
@@ -217,8 +217,8 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0004", () 
     const [afterCorrectionA, afterCorrectionB] = applyElo(1300, 1600, false);
     const [current] = applyElo(afterCorrectionA, afterCorrectionB, true);
     expect(await request("/profiles/player/me/rating-history", a, 200)).toMatchObject({
-      courtsideRating: Number(current.toFixed(2)),
-      items: [{ matchId: row.id, ratedMatches: 2 }, { matchId: match, ratingBefore: 1300, ratingAfter: Number(afterCorrectionA.toFixed(2)), ratedMatches: 1 }],
+      courtsideRating: current,
+      items: [{ matchId: row.id, ratedMatches: 2 }, { matchId: match, ratingBefore: 1300, ratingAfter: afterCorrectionA, ratedMatches: 1 }],
     });
   });
 

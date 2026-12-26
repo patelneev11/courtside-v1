@@ -24,3 +24,16 @@ export function alertColors(theme: Theme, variant: AlertProps["variant"]) {
   const borderColor = variant === "error" ? theme.error : variant === "warning" ? theme.primary : theme.border;
   return { backgroundColor: theme.surface, color: theme.text, borderColor };
 }
+
+export function selectionColors(theme: Theme, selected: boolean) {
+  return selected
+    ? { backgroundColor: theme.primary, color: theme.onPrimary, borderColor: theme.primary }
+    : { backgroundColor: theme.surface, color: theme.text, borderColor: theme.border };
+}
+
+export const avatarSizes = { sm: 32, md: 44, lg: 64 } as const;
+
+export function avatarInitials(name: string) {
+  return Array.from(name.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase())
+    .slice(0, 2).join("");
+}

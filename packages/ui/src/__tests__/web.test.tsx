@@ -112,6 +112,16 @@ describe.each(["light", "dark"] as const)("%s web components", (mode) => {
     expect(screen.getByRole("button", { name: "Account settings" })).toHaveAttribute("aria-label", "Account settings");
   });
 
+  it("applies the shared alert label on web", () => {
+    render(
+      <ThemeProvider mode={mode}>
+        <Alert variant="error" accessibilityLabel="Could not save."><Text>Save failed</Text></Alert>
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByRole("alert", { name: "Could not save." })).toHaveTextContent("Save failed");
+  });
+
   it("includes named inputs in native form data", () => {
     render(
       <ThemeProvider mode={mode}>

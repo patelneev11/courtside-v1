@@ -41,7 +41,10 @@ function useVoiceOverAnnouncement(message?: string) {
 function alertMessage(children: ReactNode): string {
   return Children.toArray(children).map((child) => {
     if (typeof child === "string" || typeof child === "number") return String(child).trim();
-    return isValidElement<ContentProps>(child) ? alertMessage(child.props.children) : "";
+    if (!isValidElement<Pick<AlertProps, "children" | "accessibilityLabel">>(child)) return "";
+    const { accessibilityLabel, children: nestedChildren } = child.props;
+    const label = typeof accessibilityLabel === "string" ? accessibilityLabel.trim() : "";
+    return label || alertMessage(nestedChildren);
   }).filter(Boolean).join(" ");
 }
 
@@ -148,14 +151,16 @@ export function Badge({ variant = "neutral", children }: BadgeProps) {
   );
 }
 
-export function Alert({ variant = "info", children }: AlertProps) {
+export function Alert({ variant = "info", accessibilityLabel, children }: AlertProps) {
   const theme = useTheme();
   const { backgroundColor, color, borderColor } = alertColors(theme, variant);
   const urgent = variant === "error" || variant === "warning";
-  useVoiceOverAnnouncement(alertMessage(children));
+  const label = accessibilityLabel?.trim() || undefined;
+  useVoiceOverAnnouncement(label ?? alertMessage(children));
   return (
     <View
       accessible
+      accessibilityLabel={label}
       accessibilityRole={urgent ? "alert" : undefined}
       accessibilityLiveRegion={urgent ? "assertive" : "polite"}
       style={{ backgroundColor, borderColor, borderStartWidth: 3, borderRadius: radii.control, padding: spacing.md }}

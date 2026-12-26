@@ -29,4 +29,7 @@ export type InputProps = {
 };
 
 export type BadgeProps = ContentProps & { variant?: "primary" | "accent" | "neutral" };
-export type AlertProps = ContentProps & { variant?: "info" | "success" | "error" | "warning" };
+export type AlertProps = ContentProps & {
+  variant?: "info" | "success" | "error" | "warning";
+  accessibilityLabel?: string;
+};

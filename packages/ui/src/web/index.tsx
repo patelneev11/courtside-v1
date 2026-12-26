@@ -143,11 +143,11 @@ export function Badge({ variant = "neutral", children }: BadgeProps) {
   );
 }
 
-export function Alert({ variant = "info", children }: AlertProps) {
+export function Alert({ variant = "info", accessibilityLabel, children }: AlertProps) {
   const theme = useTheme();
   const { borderColor, ...colors } = alertColors(theme, variant);
   return (
-    <div role={variant === "error" || variant === "warning" ? "alert" : "status"} style={{
+    <div role={variant === "error" || variant === "warning" ? "alert" : "status"} aria-label={accessibilityLabel} style={{
       ...textStyle("body"), ...colors, borderInlineStart: `3px solid ${borderColor}`,
       borderRadius: radii.control, padding: spacing.md,
     }}>

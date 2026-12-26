@@ -1,29 +1,33 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { CSSProperties, ReactNode } from "react";
-import { AccessibilityInfo, Platform } from "react-native";
+import { AccessibilityInfo, Platform, Text as NativeText } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Alert, Badge, Button, Input, Text, ThemeProvider } from "../native/index.js";
 import { getTheme } from "../tokens/index.js";
 
-type MockContainer = { children?: ReactNode; style?: CSSProperties };
+type MockContainer = { accessibilityLabel?: string; children?: ReactNode; style?: CSSProperties };
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   Platform: { OS: "ios" },
   ActivityIndicator: () => null,
-  Pressable: ({ accessibilityLabel, children }: MockContainer & { accessibilityLabel?: string }) => (
+  Pressable: ({ accessibilityLabel, children }: MockContainer) => (
     <button aria-label={accessibilityLabel}>{children}</button>
   ),
-  Text: ({ accessibilityLiveRegion, children, style }: MockContainer & { accessibilityLiveRegion?: "assertive" | "polite" }) => (
-    <span aria-live={accessibilityLiveRegion} style={style}>{children}</span>
+  Text: ({ accessibilityLabel, accessibilityLiveRegion, children, style }: MockContainer & {
+    accessibilityLiveRegion?: "assertive" | "polite";
+  }) => (
+    <span aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} style={style}>{children}</span>
   ),
   TextInput: ({ accessibilityLabel, accessibilityHint, style }: MockContainer & {
     accessibilityLabel: string;
     accessibilityHint?: string;
   }) => <input aria-label={accessibilityLabel} data-hint={accessibilityHint} style={style} />,
-  View: ({ accessibilityLiveRegion, children }: MockContainer & { accessibilityLiveRegion?: "assertive" | "polite" }) => (
-    <div aria-live={accessibilityLiveRegion}>{children}</div>
+  View: ({ accessibilityLabel, accessibilityLiveRegion, children }: MockContainer & {
+    accessibilityLiveRegion?: "assertive" | "polite";
+  }) => (
+    <div aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion}>{children}</div>
   ),
 }));
 
@@ -96,6 +100,42 @@ it("announces the initial alert and changed text on iOS", () => {
     ["Could not save."],
     ["Profile saved. Continue to your account."],
   ]);
+});
+
+function LocalizedMessage({ text, accessibilityLabel }: { text: string; accessibilityLabel?: string }) {
+  return <NativeText accessibilityLabel={accessibilityLabel}>{text}</NativeText>;
+}
+
+it("announces initial and updated explicit labels for a custom alert child", () => {
+  const announce = vi.mocked(AccessibilityInfo.announceForAccessibility);
+  const { rerender } = render(
+    <Alert accessibilityLabel="Could not save.">
+      <LocalizedMessage text="Save failed" />
+    </Alert>,
+  );
+
+  expect(screen.getByLabelText("Could not save.")).toHaveTextContent("Save failed");
+  expect(announce).toHaveBeenCalledExactlyOnceWith("Could not save.");
+  rerender(<Alert accessibilityLabel="Could not save."><LocalizedMessage text="Save still failing" /></Alert>);
+  rerender(<Alert accessibilityLabel="Saved."><LocalizedMessage text="Success" /></Alert>);
+  expect(announce.mock.calls).toEqual([["Could not save."], ["Saved."]]);
+});
+
+it("uses labels on nested children without guessing what a custom child renders", () => {
+  const announce = vi.mocked(AccessibilityInfo.announceForAccessibility);
+  const { rerender } = render(<Alert><LocalizedMessage text="Save failed" /></Alert>);
+  expect(screen.getByText("Save failed")).toBeInTheDocument();
+  expect(announce).not.toHaveBeenCalled();
+
+  rerender(
+    <Alert>
+      <Text>
+        <LocalizedMessage text="Save failed" accessibilityLabel="Could not save." />
+        <Text>Try again.</Text>
+      </Text>
+    </Alert>,
+  );
+  expect(announce).toHaveBeenCalledExactlyOnceWith("Could not save. Try again.");
 });
 
 it("queues simultaneous validation errors when the iOS API supports it", () => {

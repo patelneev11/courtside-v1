@@ -88,8 +88,8 @@ BEGIN
   PERFORM pg_temp.expect_denied('DELETE FROM app.user_roles');
   PERFORM pg_temp.expect_rows('DELETE FROM app.accounts', 0);
   PERFORM pg_temp.expect_rows('DELETE FROM app.sessions', 0);
-  PERFORM pg_temp.expect_rows('DELETE FROM app.player_profiles', 0);
-  PERFORM pg_temp.expect_rows('DELETE FROM app.coach_profiles', 0);
+  PERFORM pg_temp.expect_denied('DELETE FROM app.player_profiles');
+  PERFORM pg_temp.expect_denied('DELETE FROM app.coach_profiles');
   PERFORM pg_temp.expect_denied('SELECT 1 FROM app.verification_tokens');
   PERFORM pg_temp.expect_denied('INSERT INTO app.verification_tokens VALUES (''anon'', ''anon'', now())');
   PERFORM pg_temp.expect_denied('UPDATE app.verification_tokens SET expires = now()');
@@ -151,7 +151,7 @@ BEGIN
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.player_profiles (user_id) VALUES (%L)', other));
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.player_profiles SET display_name = ''blocked'' WHERE user_id = %L', other), 0);
-  PERFORM pg_temp.expect_rows(format('DELETE FROM app.player_profiles WHERE user_id = %L', other), 0);
+  PERFORM pg_temp.expect_denied(format('DELETE FROM app.player_profiles WHERE user_id = %L', other));
 
   PERFORM pg_temp.expect_rows(format('SELECT display_name FROM app.coach_profiles WHERE user_id = %L', draft), 0);
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.coach_profiles (user_id) VALUES (%L)', draft));
@@ -162,7 +162,7 @@ BEGIN
     'SELECT stripe_connect_account_id FROM app.coach_profiles WHERE user_id = %L', published));
   PERFORM pg_temp.expect_rows(format(
     'UPDATE app.coach_profiles SET display_name = ''blocked'' WHERE user_id IN (%L, %L)', draft, published), 0);
-  PERFORM pg_temp.expect_rows(format('DELETE FROM app.coach_profiles WHERE user_id IN (%L, %L)', draft, published), 0);
+  PERFORM pg_temp.expect_denied(format('DELETE FROM app.coach_profiles WHERE user_id IN (%L, %L)', draft, published));
 
   PERFORM pg_temp.expect_denied(format('INSERT INTO app.user_roles VALUES (%L, ''admin'')', own));
   PERFORM pg_temp.expect_denied('UPDATE app.users SET is_minor = true');
@@ -172,8 +172,7 @@ BEGIN
   PERFORM pg_temp.expect_denied('INSERT INTO app.verification_tokens VALUES (''player'', ''player'', now())');
   PERFORM pg_temp.expect_denied('UPDATE app.verification_tokens SET expires = now()');
   PERFORM pg_temp.expect_denied('DELETE FROM app.verification_tokens');
-  PERFORM pg_temp.expect_rows(format('DELETE FROM app.player_profiles WHERE user_id = %L', own), 1);
-  PERFORM pg_temp.expect_rows(format('INSERT INTO app.player_profiles (user_id) VALUES (%L)', own), 1);
+  PERFORM pg_temp.expect_denied(format('DELETE FROM app.player_profiles WHERE user_id = %L', own));
 END;
 $$;
 \echo 'PASS: player owns their rows, cannot alter roles or tiers, and sees only published coach directory data'
@@ -184,11 +183,27 @@ BEGIN
   PERFORM pg_temp.expect_rows('SELECT display_name FROM app.coach_profiles WHERE NOT is_public', 1);
   PERFORM pg_temp.expect_rows('UPDATE app.coach_profiles SET bio = ''Updated draft'' WHERE NOT is_public', 1);
   PERFORM pg_temp.expect_denied('UPDATE app.coach_profiles SET subscription_tier = ''tour_pro_coach''');
-  PERFORM pg_temp.expect_rows('DELETE FROM app.coach_profiles WHERE NOT is_public', 1);
-  PERFORM pg_temp.expect_rows('INSERT INTO app.coach_profiles (user_id) VALUES (app.current_user_id())', 1);
+  PERFORM pg_temp.expect_denied('DELETE FROM app.coach_profiles WHERE user_id = app.current_user_id()');
 END;
 $$;
 \echo 'PASS: coach can read and update their own unpublished profile'
+\echo 'PASS: players and coaches cannot delete their own profiles'
+
+RESET ROLE;
+DELETE FROM app.player_profiles WHERE user_id = '00000000-0000-4000-8000-000000000001';
+DELETE FROM app.coach_profiles WHERE user_id = '00000000-0000-4000-8000-000000000004';
+
+SET LOCAL ROLE courtside_app;
+DO $$
+DECLARE
+  own constant uuid := '00000000-0000-4000-8000-000000000001';
+BEGIN
+  PERFORM pg_temp.expect_rows('INSERT INTO app.coach_profiles (user_id) VALUES (app.current_user_id())', 1);
+  PERFORM set_config('app.current_user_id', own::text, true);
+  PERFORM pg_temp.expect_rows(format('INSERT INTO app.player_profiles (user_id) VALUES (%L)', own), 1);
+END;
+$$;
+\echo 'PASS: players and coaches can create their own profiles'
 
 SET LOCAL ROLE courtside_auth;
 SET LOCAL app.current_user_id = '';

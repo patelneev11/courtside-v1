@@ -162,7 +162,7 @@ GRANT SELECT (id, name, email, email_verified, image, is_minor, created_at, upda
 GRANT SELECT ON app.user_roles TO courtside_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON app.accounts TO courtside_app;
 GRANT SELECT, DELETE ON app.sessions TO courtside_app;
-GRANT SELECT, DELETE,
+GRANT SELECT,
   INSERT (user_id, display_name, self_reported_utr, self_reported_ntrp, dominant_hand, backhand_style,
     preferred_surface, home_city, home_state, home_zip, home_radius_miles),
   UPDATE (display_name, self_reported_utr, self_reported_ntrp, dominant_hand, backhand_style,
@@ -170,7 +170,6 @@ GRANT SELECT, DELETE,
   ON app.player_profiles TO courtside_app;
 GRANT SELECT (user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
     home_city, home_state, is_public, created_at, updated_at),
-  DELETE,
   INSERT (user_id, display_name, bio, certifications, playing_background, hourly_rate_cents,
     home_city, home_state, is_public),
   UPDATE (display_name, bio, certifications, playing_background, hourly_rate_cents,
@@ -189,13 +188,29 @@ CREATE POLICY sessions_read_own ON app.sessions FOR SELECT TO courtside_app
   USING (user_id = app.current_user_id());
 CREATE POLICY sessions_delete_own ON app.sessions FOR DELETE TO courtside_app
   USING (user_id = app.current_user_id());
-CREATE POLICY player_profiles_own ON app.player_profiles FOR ALL TO courtside_app
+CREATE POLICY player_profiles_read_own ON app.player_profiles FOR SELECT TO courtside_app
+  USING (user_id = app.current_user_id());
+CREATE POLICY player_profiles_insert_own ON app.player_profiles FOR INSERT TO courtside_app
+  WITH CHECK (
+    user_id = app.current_user_id() AND EXISTS (
+      SELECT FROM app.user_roles WHERE user_id = app.current_user_id() AND role = 'player'
+    )
+  );
+CREATE POLICY player_profiles_update_own ON app.player_profiles FOR UPDATE TO courtside_app
   USING (user_id = app.current_user_id()) WITH CHECK (
     user_id = app.current_user_id() AND EXISTS (
       SELECT FROM app.user_roles WHERE user_id = app.current_user_id() AND role = 'player'
     )
   );
-CREATE POLICY coach_profiles_own ON app.coach_profiles FOR ALL TO courtside_app
+CREATE POLICY coach_profiles_read_own ON app.coach_profiles FOR SELECT TO courtside_app
+  USING (user_id = app.current_user_id());
+CREATE POLICY coach_profiles_insert_own ON app.coach_profiles FOR INSERT TO courtside_app
+  WITH CHECK (
+    user_id = app.current_user_id() AND EXISTS (
+      SELECT FROM app.user_roles WHERE user_id = app.current_user_id() AND role = 'coach'
+    )
+  );
+CREATE POLICY coach_profiles_update_own ON app.coach_profiles FOR UPDATE TO courtside_app
   USING (user_id = app.current_user_id()) WITH CHECK (
     user_id = app.current_user_id() AND EXISTS (
       SELECT FROM app.user_roles WHERE user_id = app.current_user_id() AND role = 'coach'

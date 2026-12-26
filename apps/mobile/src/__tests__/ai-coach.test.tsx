@@ -501,6 +501,7 @@ describe("AI Coach job status", () => {
     const confirm = () => fireEvent.click(screen.getAllByRole("button", { name: "Delete clip" }).at(-1)!);
     confirm();
     await screen.findByText("We couldn't delete this clip.", { exact: false });
+    await act(async () => {});
     confirm();
     await screen.findByText("Clip deleted.");
     const [first, second] = keys("DELETE", "/ai-coach/clips/upload-1");

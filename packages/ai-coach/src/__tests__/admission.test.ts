@@ -69,6 +69,35 @@ describe('admission', () => {
     expect(await store.admit(request({ idempotencyKey: 'k3' }), capped, Date.UTC(2030, 1, 1))).toMatchObject({ ok: true });
   });
 
+  it.each([
+    ['global_daily_cap', Date.UTC(2030, 0, 16), terms({ globalDailyCapMicroUsd: 250 })],
+    ['global_monthly_cap', Date.UTC(2030, 1, 1), terms({ globalMonthlyCapMicroUsd: 250 })],
+    ['user_spend_cap', Date.UTC(2030, 1, 1), terms({}, { monthlySpendCapMicroUsd: 250 })],
+  ])('counts an overnight call against %s of the day it was made', async (reason, midnight, capped) => {
+    const store = new InMemoryJobStore();
+    const before = midnight - 1_000;
+    await store.admit(request({ clip: { ...clip, uploadCompletedAt: before } }), capped, before);
+    await store.claim('job-1', 'worker-1', midnight, 1_000);
+    await store.startAttempt('job-1', midnight);
+    await store.settleCall('job-1', 1, 80);
+    await store.finish('job-1', 'worker-1', { status: 'failed', reason: 'provider_error' }, midnight);
+    const next = request({ idempotencyKey: 'key-2', clip: { ...clip, uploadCompletedAt: before } });
+
+    expect(await store.admit(next, capped, midnight + 1)).toEqual({ ok: false, reason });
+  });
+
+  it('holds the unused reservation of a live job across midnight', async () => {
+    const store = new InMemoryJobStore();
+    const capped = terms({ globalDailyCapMicroUsd: 399 });
+    const midnight = Date.UTC(2030, 0, 16);
+    const early = { ...clip, uploadCompletedAt: midnight - 1_000 };
+    await store.admit(request({ clip: early }), capped, midnight - 1_000);
+    const next = request({ idempotencyKey: 'key-2', clip: early });
+
+    expect(await store.admit(next, capped, midnight)).toEqual({ ok: false, reason: 'global_daily_cap' });
+    expect(await store.admit(next, capped, midnight + 120_000)).toMatchObject({ ok: true });
+  });
+
   it('keeps queue messages to the job ID only', () => {
     expect(queueMessageSchema.safeParse({ jobId: 'job-1' }).success).toBe(true);
     expect(queueMessageSchema.safeParse({ jobId: 'job-1', prompt: 'hi' }).success).toBe(false);

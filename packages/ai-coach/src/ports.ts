@@ -25,9 +25,12 @@ export interface JobStore {
     now: number,
     leaseMs: number,
   ): Promise<{ kind: 'claimed'; job: ClipAnalysisJob } | { kind: 'leased' } | { kind: 'done' }>;
-  /** Counts a provider call and commits its worst-case cost until settled. */
-  startAttempt(jobId: string): Promise<ClipAnalysisJob>;
-  settleCall(jobId: string, actualCostMicroUsd: number): Promise<void>;
+  /**
+   * Counts a provider call and commits its worst-case cost until settled. Spend caps count the cost
+   * in the day and month of `now`, not of admission.
+   */
+  startAttempt(jobId: string, now: number): Promise<ClipAnalysisJob>;
+  settleCall(jobId: string, attempt: number, actualCostMicroUsd: number): Promise<void>;
   release(jobId: string, owner: string): Promise<void>;
   /** Persists the single terminal result. False if the job is already terminal or the lease was lost. */
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;

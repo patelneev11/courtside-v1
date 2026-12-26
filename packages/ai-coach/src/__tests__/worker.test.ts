@@ -164,8 +164,8 @@ describe('worker', () => {
   it('fails a job whose lease lapsed after two crashed attempts', async () => {
     const context = await admitted();
     await context.store.claim('job-1', 'crashed', NOW, 1);
-    await context.store.startAttempt('job-1');
-    await context.store.startAttempt('job-1');
+    await context.store.startAttempt('job-1', NOW);
+    await context.store.startAttempt('job-1', NOW);
     await vi.advanceTimersByTimeAsync(1);
     await deliver(context);
 

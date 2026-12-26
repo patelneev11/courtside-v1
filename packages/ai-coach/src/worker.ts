@@ -85,7 +85,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   if (job.attempts >= MAX_ATTEMPTS) return finish({ status: 'failed', reason: 'attempts_exhausted' });
 
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
-  job = await store.startAttempt(job.id);
+  job = await store.startAttempt(job.id, Date.now());
   const call = { type: 'model_call', jobId: job.id, attempt: job.attempts, mode: provider.mode } as const;
 
   let response;
@@ -115,7 +115,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   }
 
   const costMicroUsd = response.usage.modelCostMicroUsd + response.usage.videoCostMicroUsd;
-  await store.settleCall(job.id, costMicroUsd);
+  await store.settleCall(job.id, job.attempts, costMicroUsd);
   deps.onEvent({ ...call, ...response.usage, estimated: false, costMicroUsd });
 
   if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });

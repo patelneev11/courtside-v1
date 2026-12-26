@@ -9,6 +9,7 @@ const TERMINAL = new Set(['succeeded', 'failed', 'expired']);
 export class InMemoryJobStore implements JobStore {
   private readonly jobs = new Map<string, ClipAnalysisJob>();
   private readonly outbox = new Set<string>();
+  private readonly calls = new Map<string, { recordedAt: number; costMicroUsd: number }>();
   private sequence = 0;
 
   async admit(input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome> {
@@ -51,17 +52,23 @@ export class InMemoryJobStore implements JobStore {
       globalSpendTodayMicroUsd: 0,
       globalSpendThisMonthMicroUsd: 0,
     };
+    const addSpend = (userOwnsIt: boolean, recordedAt: number, microUsd: number) => {
+      const recorded = new Date(recordedAt).toISOString();
+      if (!recorded.startsWith(month)) return;
+      usage.globalSpendThisMonthMicroUsd += microUsd;
+      if (recorded.startsWith(day)) usage.globalSpendTodayMicroUsd += microUsd;
+      if (userOwnsIt) usage.userSpendThisMonthMicroUsd += microUsd;
+    };
     for (const job of this.jobs.values()) {
-      const admitted = new Date(job.admittedAt).toISOString();
-      if (!admitted.startsWith(month)) continue;
-      const spend = TERMINAL.has(job.status)
-        ? job.committedMicroUsd
-        : Math.max(job.reservedMicroUsd, job.committedMicroUsd);
-      usage.globalSpendThisMonthMicroUsd += spend;
-      if (admitted.startsWith(day)) usage.globalSpendTodayMicroUsd += spend;
-      if (job.userId === userId) {
-        usage.userAnalysesThisMonth += 1;
-        usage.userSpendThisMonthMicroUsd += spend;
+      const own = job.userId === userId;
+      if (own && new Date(job.admittedAt).toISOString().startsWith(month)) usage.userAnalysesThisMonth += 1;
+      // A live job can still spend its unused reservation in the current period.
+      if (!TERMINAL.has(job.status) && now < job.deadlineAt) {
+        addSpend(own, now, Math.max(0, job.reservedMicroUsd - job.committedMicroUsd));
+      }
+      for (let attempt = 1; attempt <= job.attempts; attempt++) {
+        const call = this.calls.get(`${job.id}:${attempt}`)!;
+        addSpend(own, call.recordedAt, call.costMicroUsd);
       }
     }
     return usage;
@@ -84,16 +91,20 @@ export class InMemoryJobStore implements JobStore {
     return { kind: 'claimed' as const, job: structuredClone(job) };
   }
 
-  async startAttempt(jobId: string) {
+  async startAttempt(jobId: string, now: number) {
     const job = this.require(jobId);
     job.attempts += 1;
     job.committedMicroUsd += job.worstCaseCallMicroUsd;
+    this.calls.set(`${jobId}:${job.attempts}`, { recordedAt: now, costMicroUsd: job.worstCaseCallMicroUsd });
     return structuredClone(job);
   }
 
-  async settleCall(jobId: string, actualCostMicroUsd: number) {
+  async settleCall(jobId: string, attempt: number, actualCostMicroUsd: number) {
     const job = this.require(jobId);
-    job.committedMicroUsd += actualCostMicroUsd - job.worstCaseCallMicroUsd;
+    const call = this.calls.get(`${jobId}:${attempt}`);
+    if (!call) throw new Error(`Unknown call ${jobId}:${attempt}`);
+    job.committedMicroUsd += actualCostMicroUsd - call.costMicroUsd;
+    call.costMicroUsd = actualCostMicroUsd;
   }
 
   async release(jobId: string, owner: string) {

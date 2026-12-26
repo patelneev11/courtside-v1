@@ -575,3 +575,37 @@ it("shows the server admission time and deadline while a job is active", async (
   expect((await screen.findByText(/Analysis deadline/)).textContent)
     .toBe(`Submitted at ${clock.format(new Date(running.admittedAt))}. Analysis deadline ${clock.format(new Date(running.deadlineAt))}.`);
 });
+
+it.each([
+  ["oversized", new File(["a".repeat(101)], "large.mp4", { type: "video/mp4" }), 2_000, "This clip is larger than 100 B."],
+  ["overlong", new File(["long"], "long.mp4", { type: "video/mp4" }), 5_001, "This clip is longer than 5 seconds."],
+])("keeps the saved retry when an incomplete upload's replacement is %s", async (_kind, file, duration, message) => {
+  sessionStorage.setItem("courtside:ai-coach:adult", JSON.stringify({ pending: { uploadId: "upload", jobKey: "old-key" }, uploadId: "upload" }));
+  vi.mocked(api.createAiCoachClipJob).mockRejectedValueOnce(new AuthError("CLIP_UPLOAD_INCOMPLETE", 409));
+  render(<AiCoach policy={policy} />);
+  click("Start analysis");
+  await screen.findByText("The upload isn't complete.");
+  vi.mocked(readClipDuration).mockResolvedValueOnce(duration);
+  select(file);
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(disabled("Choose a file to re-upload")).toBe(false);
+  click("Try again");
+  expect(await screen.findByText("Analyzing your clip")).toBeTruthy();
+  expect(vi.mocked(api.createAiCoachClipJob).mock.calls[1]).toEqual([{ uploadId: "upload" }, "old-key"]);
+  expect(api.createAiCoachClipUpload).not.toHaveBeenCalled();
+});
+
+it("keeps the selected file and upload grant when a replacement for a failed transfer is invalid", async () => {
+  vi.mocked(uploadAiCoachClip).mockRejectedValueOnce(new Error("network"));
+  render(<AiCoach policy={policy} />);
+  select();
+  await screen.findByText("2 seconds");
+  click("Upload clip");
+  await screen.findByText("We couldn't upload your clip.");
+  select(new File(["text"], "clip.txt", { type: "text/plain" }));
+  expect(await screen.findByText("Choose a supported video file.")).toBeTruthy();
+  expect(screen.getByText("serve.mp4")).toBeTruthy();
+  click("Try again");
+  expect(await screen.findByText("Analyzing your clip")).toBeTruthy();
+  expect(api.createAiCoachClipUpload).toHaveBeenCalledOnce();
+});

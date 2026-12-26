@@ -212,23 +212,38 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
     event.target.value = "";
     if (!file || !policy) return;
     metadata.current?.abort();
-    if (current.pending) remember({ uploadId: current.pending.uploadId });
-    attempt.current = { uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() };
-    setPendingUploadId(undefined);
-    setNotice({});
-    announce("");
-    const error = validateClip(file, null, policy);
-    setSelection({ file, durationMs: null, error, checking: !error });
-    if (error) return;
     const reader = new AbortController();
     metadata.current = reader;
-    const durationMs = await readClipDuration(file, reader.signal).catch(() => null);
-    if (!reader.signal.aborted) setSelection({ file, durationMs, error: validateClip(file, durationMs, policy) });
+    const retryable = !!(current.pending || attempt.current?.upload);
+    const replace = () => {
+      if (current.pending) remember({ uploadId: current.pending.uploadId });
+      attempt.current = { uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() };
+      setPendingUploadId(undefined);
+      setNotice({});
+      announce("");
+    };
+    let error = validateClip(file, null, policy);
+    let durationMs: number | null = null;
+    if (!retryable) {
+      replace();
+      setSelection({ file, durationMs, error, checking: !error });
+    }
+    if (!error) {
+      durationMs = await readClipDuration(file, reader.signal).catch(() => null);
+      if (reader.signal.aborted) return;
+      error = validateClip(file, durationMs, policy);
+    }
+    if (retryable) {
+      if (error) return setNotice((previous) => ({ ...previous, message: error }));
+      replace();
+    }
+    setSelection({ file, durationMs, error });
   }
 
   async function submit() {
     let pending = current.pending;
     if (work || transfer.current || cooldown || (!pending && (!selection || selection.error || selection.checking))) return;
+    metadata.current?.abort();
     const submission = pending ? attempt.current : attempt.current ??= { uploadKey: crypto.randomUUID(), jobKey: crypto.randomUUID() };
     setNotice({});
     setPercent(undefined);
@@ -326,6 +341,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   }
 
   function openAction(next: Action) {
+    metadata.current?.abort();
     actionKey.current = crypto.randomUUID();
     setActionError(undefined);
     setAction(next);

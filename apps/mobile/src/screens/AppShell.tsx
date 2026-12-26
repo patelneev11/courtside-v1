@@ -115,7 +115,7 @@ export function AppShell({ header, book, play, feed, profile, justSetUp, initial
                 ref={(view) => { tabRefs.current[index] = view; }}
                 {...(Platform.OS === "web" ? { tabIndex: selected ? 0 : -1, onKeyDown: (event: KeyboardEvent) => navigateTabs(event, index) } : {})}
                 onPress={() => selectTab(name)}
-                style={{ flex: 1, minWidth: minTouchTarget, minHeight: minTouchTarget, alignItems: "center", justifyContent: "center",
+                style={{ flexGrow: 1, flexShrink: 1, flexBasis: tabs.length > 5 ? "22%" : 0, minWidth: minTouchTarget, minHeight: minTouchTarget, alignItems: "center", justifyContent: "center",
                   padding: spacing.xs, borderTopWidth: spacing.xs, borderTopColor: selected ? theme.primary : "transparent" }}>
                 <Text variant="label">{name}</Text>
               </Pressable>

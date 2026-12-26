@@ -466,6 +466,16 @@ describe("authenticated mobile shell and profile", () => {
       .toEqual(["Book", "Schedule", "Earnings", "Profile"]);
   });
 
+  it("gives an account that is both player and coach every tab, four to a row", async () => {
+    restoreAccount({ roles: ["player", "coach"] });
+    fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
+    render(<App />);
+    await screen.findByRole("tablist", { name: "Main navigation" });
+    expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
+      .toEqual(["Book", "Play", "Feed", "AI Coach", "Schedule", "Earnings", "Profile"]);
+    expect(getComputedStyle(tab("Earnings")).flexBasis).toBe("22%");
+  });
+
   it("keeps focus in the tablist during arrow-key navigation and focuses the heading on activation", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));

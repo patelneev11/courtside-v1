@@ -74,20 +74,22 @@ Phase 2 table access.
 Only `courtside_service` creates court bookings; pending bookings require an expiry before the
 slot starts. To convert a hold, set it to `converted` and link the new booking to it in the same
 transaction. Reservations serialize across the same court or coach, and replacement writes expire
-stale holds and pending court bookings. Request-role cancellations before a reservation starts
-receive a database timestamp.
+stale holds and pending court bookings. Cancellations must start before the reservation;
+the service can finalize a pending cancellation after the slot starts.
 
 The service role manages provider and Stripe IDs, invite-code admissions, age eligibility and
-review moderation, but cannot read the player's virtual bag or edit settled amounts. Account
-deletion must anonymize identities referenced by retained financial records rather than deleting
-them. Persist only a sanitized retry outcome in `idempotency_keys`; never include payment-action
+review moderation, but cannot read the player's virtual bag or edit settled amounts. Only the
+booking owner can pay for a non-split booking; split bookings allow one successful payment per
+payer. Account deletion must anonymize identities referenced by retained financial records
+rather than deleting them. Persist only a sanitized retry outcome in `idempotency_keys`; never include payment-action
 secrets. Scope cancellation keys to the booking and keep completed outcomes for at least 24
 hours. Store only verified Stripe event identifiers/metadata in `payment_events`. Confirmation
 writes enqueue push and email rows separately; workers must deduplicate delivery per row.
 
 Auth.js sets `age_screened_at` and `is_minor` together at signup. A null marker is unscreened;
 never backfill from a default `is_minor = false`. One-on-one lessons and non-draft coaching
-require screened adults. Classes may admit screened adults, screened juniors, or both.
+require screened adults, but a coach can cancel an existing class after losing eligibility.
+Classes may admit screened adults, screened juniors, or both.
 Players can submit verified review drafts after completing a lesson or attending an enrolled class.
 The service checks attendance for invite-only classes, moderates comments and approves publication;
 players can edit drafts but cannot edit a published review until it is unpublished.

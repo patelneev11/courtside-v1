@@ -23,6 +23,7 @@ DROP TABLE app.clubs;
 DROP TABLE app.reservation_guards;
 
 DROP FUNCTION app.keep_financial_provider_ids();
+DROP FUNCTION app.set_booking_payment_payer();
 DROP FUNCTION app.enforce_review_verification();
 DROP FUNCTION app.current_user_is_screened_adult();
 DROP FUNCTION app.stamp_booking_cancellation();

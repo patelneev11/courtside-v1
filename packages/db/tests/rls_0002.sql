@@ -494,19 +494,41 @@ UPDATE app.clubs SET is_active = false WHERE id = '20000000-0000-4000-8000-00000
 UPDATE app.courts SET is_active = false WHERE id = '21000000-0000-4000-8000-000000000001';
 
 SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000002';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000001''', 1);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.class_rosters (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000002'')');
+  PERFORM pg_temp.expect_denied('INSERT INTO app.class_waitlists (class_id, player_id)
+    VALUES (''25000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000002'')');
+END;
+$$;
+
+SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000003';
 
 DO $$
 BEGIN
   PERFORM pg_temp.expect_denied('UPDATE app.coach_classes SET title = ''Closed Venue''
     WHERE id = ''25000000-0000-4000-8000-000000000001''');
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.users SET is_minor = true WHERE id = '00000000-0000-4000-8000-000000000003';
+SET LOCAL ROLE courtside_app;
+DO $$
+BEGIN
   PERFORM pg_temp.expect_rows('UPDATE app.coach_classes SET status = ''cancelled''
     WHERE id = ''25000000-0000-4000-8000-000000000001''', 1);
 END;
 $$;
-\echo 'PASS: coaches can cancel their classes at inactive venues'
+\echo 'PASS: visible classes reject new requests at inactive venues; ineligible coaches can cancel'
 
 RESET ROLE;
+UPDATE app.users SET is_minor = false WHERE id = '00000000-0000-4000-8000-000000000003';
 
 INSERT INTO app.payments (id, payer_id, lesson_id, amount_cents, status) VALUES
   ('27000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001',
@@ -600,6 +622,13 @@ BEGIN
   PERFORM pg_temp.expect_denied('UPDATE app.payouts SET amount_cents = 1');
   PERFORM pg_temp.expect_error('UPDATE app.payments SET stripe_payment_intent_id = ''pi_changed''
     WHERE stripe_payment_intent_id = ''pi_test_taylor''', '23514');
+  PERFORM pg_temp.expect_rows(format('UPDATE app.court_bookings SET split_payment_enabled = true WHERE id = %L', booking), 1);
+  PERFORM pg_temp.expect_rows(format(insert_payment, booking, other_player, 'succeeded'), 1);
+  PERFORM pg_temp.expect_error(format(insert_payment, booking, other_player, 'succeeded'), '23505');
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.payments WHERE booking_id = %L AND status = ''succeeded''',
+    booking), 2);
+  PERFORM pg_temp.expect_error(format('UPDATE app.court_bookings SET split_payment_enabled = false WHERE id = %L',
+    booking), '23503');
 
   PERFORM pg_temp.expect_error(format('INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
     VALUES (%L, ''booking:create'', ''pilot-booking-key'', ''different-request'')', player), '23505');
@@ -746,6 +775,60 @@ BEGIN
     VALUES (''25000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000002'')');
 END;
 $$;
+
+SET LOCAL ROLE courtside_service;
+DO $$
+DECLARE
+  player constant uuid := '00000000-0000-4000-8000-000000000001';
+  club constant uuid := '20000000-0000-4000-8000-000000000002';
+  court constant uuid := '21000000-0000-4000-8000-000000000002';
+  starts timestamptz := clock_timestamp() + interval '1 second';
+  slot uuid;
+  booking uuid;
+BEGIN
+  INSERT INTO app.court_availability (club_id, court_id, starts_at, ends_at, price_cents)
+  VALUES (club, court, starts, starts + interval '1 hour', 100) RETURNING id INTO slot;
+  INSERT INTO app.court_bookings (availability_id, club_id, court_id, player_id, starts_at, ends_at, status)
+  VALUES (slot, club, court, player, starts, starts + interval '1 hour', 'confirmed') RETURNING id INTO booking;
+  UPDATE app.court_bookings SET status = 'cancellation_pending' WHERE id = booking;
+  PERFORM pg_sleep_until(starts);
+  PERFORM pg_temp.expect_rows(format('UPDATE app.court_bookings SET status = ''cancelled'' WHERE id = %L', booking), 1);
+  PERFORM pg_temp.expect_rows(format('SELECT 1 FROM app.court_bookings WHERE id = %L AND cancelled_at >= starts_at',
+    booking), 1);
+  UPDATE app.court_bookings SET status = 'confirmed', cancelled_at = NULL WHERE id = booking;
+  PERFORM pg_temp.expect_error(format('UPDATE app.court_bookings SET status = ''cancellation_pending'' WHERE id = %L',
+    booking), '23514');
+  PERFORM pg_temp.expect_error(format('UPDATE app.court_bookings SET status = ''cancelled'' WHERE id = %L',
+    booking), '23514');
+END;
+$$;
+\echo 'PASS: provider can finalize a timely booking cancellation after the slot starts'
+
+INSERT INTO app.coach_classes (id, coach_id, title, starts_at, ends_at, max_players, status, is_public)
+VALUES ('25000000-0000-4000-8000-000000000005', '00000000-0000-4000-8000-000000000003',
+  'Private review fixture', '2024-06-20 13:00-05', '2024-06-20 14:00-05', 5, 'published', false);
+INSERT INTO app.class_rosters (class_id, player_id, status, enrolled_at)
+VALUES ('25000000-0000-4000-8000-000000000005', '00000000-0000-4000-8000-000000000001', 'enrolled', now());
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.coach_classes
+    WHERE id = ''25000000-0000-4000-8000-000000000005'' AND NOT is_public', 1);
+  PERFORM pg_temp.expect_denied('INSERT INTO app.coach_reviews (player_id, coach_id, class_id, rating)
+    VALUES (''00000000-0000-4000-8000-000000000001'', ''00000000-0000-4000-8000-000000000003'',
+      ''25000000-0000-4000-8000-000000000005'', 5)');
+END;
+$$;
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.class_rosters SET status = 'attended' WHERE class_id = '25000000-0000-4000-8000-000000000005';
+SET LOCAL ROLE courtside_app;
+INSERT INTO app.coach_reviews (player_id, coach_id, class_id, rating)
+VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003',
+  '25000000-0000-4000-8000-000000000005', 5);
+\echo 'PASS: invite-only class reviews are denied until attendance is recorded'
 
 SET LOCAL ROLE courtside_service;
 UPDATE app.class_rosters SET status = 'cancelled'

@@ -106,6 +106,7 @@ CREATE TABLE app.court_bookings (
   CHECK (status <> 'pending' OR expires_at IS NOT NULL),
   CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL)),
   UNIQUE (id, player_id),
+  UNIQUE (id, split_payment_enabled),
   FOREIGN KEY (availability_id, club_id, court_id, starts_at, ends_at)
     REFERENCES app.court_availability(id, club_id, court_id, starts_at, ends_at),
   FOREIGN KEY (hold_id, availability_id, player_id) REFERENCES app.court_holds(id, availability_id, player_id),
@@ -224,6 +225,10 @@ CREATE TABLE app.payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   payer_id uuid NOT NULL REFERENCES app.users(id) ON DELETE RESTRICT,
   booking_id uuid,
+  booking_split boolean CHECK (booking_split IS TRUE OR booking_split IS NULL),
+  booking_owner_id uuid GENERATED ALWAYS AS (
+    CASE WHEN booking_split IS NULL THEN payer_id END
+  ) STORED,
   lesson_id uuid,
   class_id uuid REFERENCES app.coach_classes(id) ON DELETE RESTRICT,
   subscription_id uuid,
@@ -243,7 +248,8 @@ CREATE TABLE app.payments (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (num_nonnulls(booking_id, lesson_id, class_id, subscription_id) = 1),
-  FOREIGN KEY (booking_id, payer_id) REFERENCES app.court_bookings(id, player_id) ON DELETE RESTRICT,
+  FOREIGN KEY (booking_id, booking_owner_id) REFERENCES app.court_bookings(id, player_id) ON DELETE RESTRICT,
+  FOREIGN KEY (booking_id, booking_split) REFERENCES app.court_bookings(id, split_payment_enabled) ON DELETE RESTRICT,
   FOREIGN KEY (lesson_id, payer_id) REFERENCES app.coach_lessons(id, player_id) ON DELETE RESTRICT,
   FOREIGN KEY (subscription_id, payer_id) REFERENCES app.subscriptions(id, user_id) ON DELETE RESTRICT,
   UNIQUE (id, payer_id, currency)
@@ -381,7 +387,8 @@ CREATE INDEX class_rosters_player_class_idx ON app.class_rosters (player_id, cla
 CREATE INDEX class_waitlists_player_class_idx ON app.class_waitlists (player_id, class_id);
 CREATE INDEX subscriptions_user_status_idx ON app.subscriptions (user_id, status);
 CREATE INDEX payments_payer_status_idx ON app.payments (payer_id, status);
-CREATE UNIQUE INDEX payments_succeeded_booking_idx ON app.payments (booking_id) WHERE status = 'succeeded';
+CREATE UNIQUE INDEX payments_succeeded_booking_idx ON app.payments (booking_id, payer_id)
+  WHERE status = 'succeeded';
 CREATE UNIQUE INDEX payments_succeeded_lesson_idx ON app.payments (lesson_id) WHERE status = 'succeeded';
 CREATE UNIQUE INDEX payments_succeeded_class_player_idx ON app.payments (class_id, payer_id) WHERE status = 'succeeded';
 CREATE INDEX idempotency_keys_completed_idx ON app.idempotency_keys (completed_at) WHERE completed_at IS NOT NULL;
@@ -440,6 +447,7 @@ CREATE POLICY courts_internal_read ON app.courts FOR SELECT TO CURRENT_USER USIN
 CREATE POLICY payments_internal_read ON app.payments FOR SELECT TO CURRENT_USER USING (true);
 CREATE POLICY refunds_internal_read ON app.refunds FOR SELECT TO CURRENT_USER USING (true);
 CREATE POLICY users_read_for_booking_checks ON app.users FOR SELECT TO CURRENT_USER USING (true);
+CREATE POLICY court_bookings_read_for_payment_check ON app.court_bookings FOR SELECT TO CURRENT_USER USING (true);
 CREATE POLICY court_holds_internal_expire ON app.court_holds FOR UPDATE TO CURRENT_USER
   USING (status = 'active' AND expires_at <= clock_timestamp()) WITH CHECK (status = 'expired');
 CREATE POLICY court_bookings_internal_expire ON app.court_bookings FOR UPDATE TO CURRENT_USER
@@ -610,7 +618,8 @@ BEGIN
       AND NOT (app.is_screened_adult(NEW.player_id) AND app.is_screened_adult(NEW.coach_id)) THEN
       RAISE EXCEPTION 'One-on-one lessons require two screened adults' USING ERRCODE = 'insufficient_privilege';
     END IF;
-  ELSIF NEW.status <> 'draft' AND NOT app.is_screened_adult(NEW.coach_id) THEN
+  ELSIF NEW.status <> 'draft' AND NOT app.is_screened_adult(NEW.coach_id)
+    AND NOT (TG_OP = 'UPDATE' AND NEW.status = 'cancelled' AND NEW.coach_id = OLD.coach_id) THEN
     RAISE EXCEPTION 'Non-draft classes require a screened adult coach' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
@@ -688,13 +697,20 @@ DECLARE
   cancel_time timestamptz := clock_timestamp();
   starts timestamptz;
 BEGIN
+  IF TG_TABLE_NAME = 'court_bookings' THEN
+    IF NEW.status = 'cancellation_pending'
+      AND (TG_OP = 'INSERT' OR OLD.status <> 'cancellation_pending') AND cancel_time >= NEW.starts_at THEN
+      RAISE EXCEPTION 'Cancellation is not allowed after the start' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
   IF NEW.status = 'cancelled' AND OLD.status <> 'cancelled' THEN
     IF TG_TABLE_NAME = 'class_rosters' THEN
       SELECT starts_at INTO starts FROM app.coach_classes WHERE id = NEW.class_id;
     ELSE
       starts := NEW.starts_at;
     END IF;
-    IF cancel_time >= starts THEN
+    IF cancel_time >= starts
+      AND NOT (TG_TABLE_NAME = 'court_bookings' AND OLD.status = 'cancellation_pending') THEN
       RAISE EXCEPTION 'Cancellation is not allowed after the start' USING ERRCODE = 'check_violation';
     END IF;
     NEW.cancelled_at := cancel_time;
@@ -703,7 +719,7 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER court_bookings_stamp_cancellation BEFORE UPDATE OF status
+CREATE TRIGGER court_bookings_stamp_cancellation BEFORE INSERT OR UPDATE OF status
   ON app.court_bookings FOR EACH ROW EXECUTE FUNCTION app.stamp_booking_cancellation();
 CREATE TRIGGER coach_lessons_stamp_cancellation BEFORE UPDATE OF status
   ON app.coach_lessons FOR EACH ROW EXECUTE FUNCTION app.stamp_booking_cancellation();
@@ -773,6 +789,21 @@ CREATE TRIGGER refunds_keep_provider_id BEFORE UPDATE OF stripe_refund_id ON app
   FOR EACH ROW EXECUTE FUNCTION app.keep_financial_provider_ids('stripe_refund_id');
 CREATE TRIGGER payouts_keep_provider_ids BEFORE UPDATE OF stripe_transfer_id, stripe_payout_id ON app.payouts
   FOR EACH ROW EXECUTE FUNCTION app.keep_financial_provider_ids('stripe_transfer_id', 'stripe_payout_id');
+
+CREATE FUNCTION app.set_booking_payment_payer() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  SELECT CASE WHEN player_id <> NEW.payer_id THEN true END INTO NEW.booking_split
+  FROM app.court_bookings WHERE id = NEW.booking_id;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION app.set_booking_payment_payer() FROM PUBLIC;
+CREATE TRIGGER payments_set_booking_payer BEFORE INSERT OR UPDATE OF booking_id, payer_id, booking_split
+  ON app.payments FOR EACH ROW EXECUTE FUNCTION app.set_booking_payment_payer();
 
 GRANT SELECT (id, name, address, city, state, zip, latitude, longitude, timezone, is_active,
   is_public, created_at, updated_at) ON app.clubs TO courtside_app;
@@ -960,9 +991,9 @@ CREATE POLICY coach_classes_update_own ON app.coach_classes FOR UPDATE TO courts
     coach_id = app.current_user_id()
     AND EXISTS (SELECT FROM app.coach_profiles WHERE user_id = coach_id)
     AND EXISTS (SELECT FROM app.user_roles WHERE user_id = coach_id AND role = 'coach')
-    AND (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
     AND (status = 'cancelled' OR (
-      (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
+      (NOT is_public OR EXISTS (SELECT FROM app.users WHERE id = coach_id AND NOT is_minor))
+      AND (club_id IS NULL OR EXISTS (SELECT FROM app.clubs WHERE id = coach_classes.club_id))
       AND (court_id IS NULL OR EXISTS (
         SELECT FROM app.courts c WHERE (c.club_id, c.id) = (coach_classes.club_id, court_id)
       ))

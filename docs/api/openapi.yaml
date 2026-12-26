@@ -1333,7 +1333,7 @@ components:
         pricing: { $ref: '#/components/schemas/BookingPricing' }
         paymentState:
           type: string
-          enum: [not_required, requires_action, processing, succeeded, failed, refunded]
+          enum: [not_required, requires_action, processing, succeeded, failed, canceled, refunded]
           description: Authoritative Stripe payment state; requires_action covers a card replacement while an intent remains open.
         failureReason:
           type: [string, 'null']

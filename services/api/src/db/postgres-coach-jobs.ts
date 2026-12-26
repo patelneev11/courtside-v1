@@ -143,6 +143,8 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
       deadlineAt: row.deadline_at.getTime(), attempts: row.attempts, ...this.tokenLimits,
       worstCaseCallMicroUsd: Number(row.reserved_cost_microusd) / MAX_ATTEMPTS,
       reservedMicroUsd: Number(row.reserved_cost_microusd), committedMicroUsd: 0,
+      ...(row.lease_owner && row.lease_expires_at &&
+        { lease: { owner: row.lease_owner, expiresAt: row.lease_expires_at.getTime() } }),
     };
   }
 
@@ -193,7 +195,10 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
       }
       await db.query(`UPDATE app.ai_coach_jobs SET status = 'running', lease_owner = $2, lease_expires_at = ${at("$3")}
         WHERE id = $1`, [jobId, owner, now + leaseMs]);
-      return { kind: "claimed" as const, job: this.toJob({ ...row, status: "running" }) };
+      return {
+        kind: "claimed" as const,
+        job: this.toJob({ ...row, status: "running", lease_owner: owner, lease_expires_at: new Date(now + leaseMs) }),
+      };
     });
   }
 
@@ -202,7 +207,12 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
       if (!this.holdsLease(row, owner, now) || now >= +row.deadline_at || row.attempts >= MAX_ATTEMPTS) return null;
       if (!isUsable) return "consent_withdrawn" as const;
       await db.query("UPDATE app.ai_coach_jobs SET attempts = attempts + 1 WHERE id = $1", [jobId]);
-      return this.toJob({ ...row, attempts: row.attempts + 1 });
+      const job = this.toJob({ ...row, attempts: row.attempts + 1 });
+      // Like the reference ledger, the call in flight is committed at its worst case.
+      const { rows: [{ settled }] } = await db.query<{ settled: string }>(
+        "SELECT COALESCE(sum(cost_microusd), 0) AS settled FROM app.ai_coach_spend_ledger WHERE job_id = $1", [jobId],
+      );
+      return { ...job, committedMicroUsd: Number(settled) + job.worstCaseCallMicroUsd };
     });
   }
 

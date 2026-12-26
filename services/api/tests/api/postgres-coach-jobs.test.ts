@@ -1,10 +1,13 @@
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { FEEDBACK_TEMPLATES, type AdmissionTerms, type ClipAnalysisResult } from "@courtside/ai-coach";
+import {
+  FEEDBACK_TEMPLATES, InMemoryQueue, MockClipProvider, processDelivery,
+  type AdmissionTerms, type ClipAnalysisResult, type ClipProvider, type JobStore,
+} from "@courtside/ai-coach";
 import { Pool } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApiServer } from "../../src/app.js";
-import { PostgresCoachJobStore } from "../../src/db/postgres-coach-jobs.js";
+import { PostgresCoachJobStore, type CoachWorkerStore } from "../../src/db/postgres-coach-jobs.js";
 import { PostgresCoachStore } from "../../src/db/postgres-coach-store.js";
 import { PostgresPhaseReceipts } from "../../src/db/postgres-phase-receipts.js";
 import { phaseAsUser } from "../../src/db/postgres-phase-transaction.js";
@@ -203,6 +206,35 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await job(jobId)).toMatchObject({ status: "succeeded", next_retry_at: null, lease_owner: null });
     expect(await coach.feedback(owner, jobId)).toMatchObject({ summary: FEEDBACK_TEMPLATES.early_turn });
     expect(await jobs.claim(jobId, "b", now + 6000, 1000)).toEqual({ kind: "done" });
+  });
+
+  const mock = new MockClipProvider({
+    usage: { inputTokens: 1, outputTokens: 1, modelCostMicroUsd: 2, videoCostMicroUsd: 1 },
+  });
+
+  /** Runs the reference worker over a job admitted now, so global caps must not interfere. */
+  async function work(analyze: (owner: string) => ClipProvider["analyze"]) {
+    const now = Date.now();
+    const large = { globalDailyCapMicroUsd: 1e12, globalMonthlyCapMicroUsd: 1e12 };
+    const { owner, jobId } = await admitted(now, terms(large));
+    await service.query(
+      "UPDATE app.clips SET duration_ms = 2000 WHERE id = (SELECT clip_id FROM app.ai_coach_jobs WHERE id = $1)", [jobId],
+    );
+    const queue = new InMemoryQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 1 });
+    await queue.send(JSON.stringify({ jobId }));
+    await processDelivery({
+      workerId: "worker", store: jobs as CoachWorkerStore as JobStore, queue, retryBackoffMs: 10, onEvent: () => {},
+      provider: { mode: "mock", analyze: analyze(owner) },
+    }, (await queue.receive())!);
+    return { owner, jobId, queue };
+  }
+
+  it("runs the reference worker from claim to published feedback", async () => {
+    const { owner, jobId, queue } = await work(() => (input) => mock.analyze(input));
+    expect(await job(jobId)).toMatchObject({ status: "succeeded", attempts: 1 });
+    expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 3 }]);
+    expect(await coach.feedback(owner, jobId)).toMatchObject({ summary: FEEDBACK_TEMPLATES.early_turn });
+    expect(queue.size).toBe(0);
   });
 
   it("stops work after consent withdrawal and still records the charge", async () => {

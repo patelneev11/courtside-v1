@@ -25,6 +25,8 @@
     {"date": "2026-06-12", "account": "production", "costUsd": 40}
   ],
   "ai": [
-    {"date": "2026-06-11", "account": "staging", "model": "synthetic-anthropic-model", "inputTokens": 300000, "outputTokens": 60000, "clips": 2}
+    {"date": "2026-06-09", "account": "dev", "model": "synthetic-anthropic-model", "inputTokens": 0, "outputTokens": 0},
+    {"date": "2026-06-11", "account": "staging", "model": "synthetic-anthropic-model", "inputTokens": 300000, "outputTokens": 60000, "clips": 2},
+    {"date": "2026-06-12", "account": "production", "model": "synthetic-anthropic-model", "inputTokens": 0, "outputTokens": 0}
   ]
 }

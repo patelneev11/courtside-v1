@@ -6,13 +6,13 @@ locals {
   deployables = {
     web = {
       image   = var.web_image
-      secrets = ["API_URL", "SENTRY_DSN"]
+      secrets = ["API_URL", "SENTRY_DSN_WEB"]
     }
     api = {
       image = var.api_image
       secrets = [
         "AUTH_URL", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY",
-        "AUTH_SECRET", "SENTRY_DSN", "STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET",
+        "AUTH_SECRET", "SENTRY_DSN_API", "STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET",
         "STRIPE_CONNECT_CLIENT_ID", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER",
         "RESEND_API_KEY", "ONESIGNAL_APP_ID", "ONESIGNAL_API_KEY", "GOOGLE_MAPS_API_KEY",
         "CLOUDFLARE_STREAM_ACCOUNT_ID", "CLOUDFLARE_STREAM_API_TOKEN"
@@ -20,7 +20,7 @@ locals {
     }
     ai-coach-worker = {
       image   = var.worker_image
-      secrets = ["DATABASE_URL", "ANTHROPIC_API_KEY", "CLOUDFLARE_STREAM_ACCOUNT_ID", "CLOUDFLARE_STREAM_API_TOKEN"]
+      secrets = ["DATABASE_URL", "SENTRY_DSN_API", "ANTHROPIC_API_KEY", "CLOUDFLARE_STREAM_ACCOUNT_ID", "CLOUDFLARE_STREAM_API_TOKEN"]
     }
   }
   task_environment = {
@@ -191,6 +191,7 @@ resource "aws_ecs_service" "app" {
 
   depends_on = [
     aws_lb_listener_rule.api,
+    aws_lb_listener_rule.web,
     aws_iam_role_policy.execution,
     aws_iam_role_policy.task,
     aws_route_table_association.private,

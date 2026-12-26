@@ -6,13 +6,14 @@ import { parseArgs } from 'node:util';
 export const REQUIRED_KEYS = Object.freeze([
   'NODE_ENV', 'APP_ENV', 'WEB_URL', 'API_URL', 'PORT', 'AUTH_URL', 'SENTRY_ENVIRONMENT',
   'DATABASE_URL', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'AUTH_SECRET',
-  'AWS_REGION', 'SQS_AI_COACH_QUEUE_URL', 'S3_UPLOADS_BUCKET', 'SENTRY_DSN', 'ANTHROPIC_API_KEY',
+  'AWS_REGION', 'SQS_AI_COACH_QUEUE_URL', 'S3_UPLOADS_BUCKET', 'SENTRY_DSN_WEB', 'SENTRY_DSN_MOBILE', 'SENTRY_DSN_API', 'ANTHROPIC_API_KEY',
   'STRIPE_SECRET_KEY', 'STRIPE_PUBLISHABLE_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_CONNECT_CLIENT_ID',
   'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'RESEND_API_KEY', 'ONESIGNAL_APP_ID',
   'ONESIGNAL_API_KEY', 'GOOGLE_MAPS_API_KEY', 'CLOUDFLARE_STREAM_ACCOUNT_ID', 'CLOUDFLARE_STREAM_API_TOKEN'
 ]);
 
 const targets = ['local', 'staging', 'production'];
+const optionalKeys = ['ALLOWED_ORIGINS'];
 const urlKeys = {
   WEB_URL: ['https:', 'http:'],
   API_URL: ['https:', 'http:'],
@@ -20,7 +21,9 @@ const urlKeys = {
   DATABASE_URL: ['postgres:', 'postgresql:'],
   SUPABASE_URL: ['https:', 'http:'],
   SQS_AI_COACH_QUEUE_URL: ['https:', 'http:'],
-  SENTRY_DSN: ['https:', 'http:']
+  SENTRY_DSN_WEB: ['https:', 'http:'],
+  SENTRY_DSN_MOBILE: ['https:', 'http:'],
+  SENTRY_DSN_API: ['https:', 'http:']
 };
 const firstParty = ['WEB_URL', 'API_URL', 'AUTH_URL'];
 const liveLabel = /(?:^|[./_-])(?:prod|production|live)(?:$|[./_-])/i;
@@ -61,6 +64,27 @@ export function validateEnv(envMap, targetEnv = envMap?.APP_ENV) {
     }, 'expected a valid URL scoped to the target environment');
   }
 
+  if (Object.hasOwn(envMap, 'ALLOWED_ORIGINS') && (!hasValue('ALLOWED_ORIGINS') ||
+      !envMap.ALLOWED_ORIGINS.split(',').every((entry) => {
+        const origin = entry.trim();
+        if (!/^https?:\/\/[^/?#\s]+$/.test(origin) || !URL.canParse(origin)) return false;
+        const url = new URL(origin);
+        return !url.username && !url.password && (targetEnv === 'local' || url.protocol === 'https:') &&
+          (targetEnv === 'production' || !liveLabel.test(url.hostname));
+      }))) {
+    errors.push('ALLOWED_ORIGINS: expected comma-separated HTTP(S) origins scoped to the target environment');
+  }
+  check('AWS_REGION', (value) => /^(?:af|ap|ca|cn|eu|il|me|mx|sa|us)(?:-[a-z]+)+-[1-9][0-9]*$/.test(value), 'expected an AWS region');
+  check('SQS_AI_COACH_QUEUE_URL', (value) => {
+    const match = /^https:\/\/sqs\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?\/[0-9]{12}\/[A-Za-z0-9_-]{1,80}$/.exec(value);
+    return match?.[1] === envMap.AWS_REGION && Boolean(match) &&
+      value.includes('.com.cn/') === envMap.AWS_REGION.startsWith('cn-');
+  }, 'expected a standard SQS queue URL in AWS_REGION');
+  check('S3_UPLOADS_BUCKET', (value) => /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(value) &&
+    !/\.\.|^\d+\.\d+\.\d+\.\d+$|^(?:xn--|sthree-|amzn_s3_demo_)|(?:-s3alias|--ol-s3|\.mrap|--x-s3|--table-s3)$/.test(value), 'expected a valid S3 bucket name');
+  check('TWILIO_ACCOUNT_SID', (value) => /^AC[a-f0-9]{32}$/i.test(value) && value.startsWith('AC'), 'expected a Twilio account SID');
+  check('TWILIO_FROM_NUMBER', (value) => /^\+[1-9][0-9]{1,14}$/.test(value), 'expected an E.164 phone number');
+
   if (targetEnv !== 'production') check('S3_UPLOADS_BUCKET', (value) => !liveLabel.test(value), 'must not reference a live bucket');
   if (targetEnv !== 'local') {
     check('AUTH_SECRET', (value) => value.trim().length >= 32 && new Set(value).size >= 8 &&
@@ -75,7 +99,7 @@ export function validateEnv(envMap, targetEnv = envMap?.APP_ENV) {
 
 export function parseEnvFile(contents) {
   const env = Object.create(null);
-  const keys = new Set(REQUIRED_KEYS);
+  const keys = new Set([...REQUIRED_KEYS, ...optionalKeys]);
   const lines = contents.replace(/^\uFEFF/, '').split(/\r?\n/);
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim();

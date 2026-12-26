@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 const isRecord = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const isAmount = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const isQuantity = (value) => Number.isSafeInteger(value) && value >= 0;
+class MissingAiUsageError extends Error {}
 const nanosPerDollar = 1e9;
 const add = (a, b) => {
   const amount = a + b;
@@ -55,8 +56,9 @@ export function buildSpendReport(ledger) {
   if (ledger.coverageStart > `${months[0]}-01` || ledger.coverageEnd < weekEnd) {
     throw new Error('Ledger coverage must include the full week and the beginning of each applicable month.');
   }
+  if (!Array.isArray(ledger.ai)) throw new MissingAiUsageError('Missing AI usage records.');
   if (!isRecord(ledger.budgets?.accounts) || !isRecord(ledger.budgets?.global) || !isRecord(ledger.aiRates) ||
-      !Array.isArray(ledger.aws) || !Array.isArray(ledger.ai)) throw new Error('Missing budgets, rates, or ledger records.');
+      !Array.isArray(ledger.aws)) throw new Error('Missing budgets, rates, or AWS ledger records.');
 
   const names = Object.keys(ledger.budgets.accounts).sort();
   if (!names.length || names.some((name) => !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/.test(name))) {
@@ -85,10 +87,19 @@ export function buildSpendReport(ledger) {
     if (!isRecord(record)) throw new Error('Invalid AWS record.');
     recordSpend(record, 'awsNanos', amountFrom(record, 'costUsd'));
   }
+  const aiCoverage = new Set();
   for (const record of ledger.ai) {
     if (!isRecord(record) || typeof record.model !== 'string' || !Object.hasOwn(ledger.aiRates, record.model) ||
         !isRecord(ledger.aiRates[record.model])) throw new Error('Invalid AI record or missing model price.');
     recordSpend(record, 'aiNanos', aiUsageCost(record, ledger.aiRates[record.model]));
+    if (record.date >= ledger.weekStart && record.date <= weekEnd) {
+      aiCoverage.add(`${record.account}:${record.date.slice(0, 7)}`);
+    }
+  }
+  for (const name of names) {
+    for (const month of months) {
+      if (!aiCoverage.has(`${name}:${month}`)) throw new MissingAiUsageError('Missing AI usage for a budgeted account in the reported week.');
+    }
   }
 
   const assess = (usage, ceilingUsd) => {
@@ -136,8 +147,9 @@ function main() {
     if (values.format === 'both') console.log('\n```json');
     if (values.format !== 'markdown') console.log(JSON.stringify(report, null, 2));
     if (values.format === 'both') console.log('```');
-  } catch {
-    console.error('Invalid ledger or arguments. Use --input and optional --format both|json|markdown.');
+  } catch (error) {
+    console.error(error instanceof MissingAiUsageError ? error.message
+      : 'Invalid ledger or arguments. Use --input and optional --format both|json|markdown.');
     process.exitCode = 1;
   }
 }

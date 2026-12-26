@@ -36,14 +36,26 @@ variable "vpc_cidr" {
 
 variable "web_image" {
   type = string
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@sha256:[a-f0-9]{64}$", var.web_image))
+    error_message = "Provide the web image pinned by SHA-256 digest, not a tag."
+  }
 }
 
 variable "api_image" {
   type = string
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@sha256:[a-f0-9]{64}$", var.api_image))
+    error_message = "Provide the API image pinned by SHA-256 digest, not a tag."
+  }
 }
 
 variable "worker_image" {
   type = string
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@sha256:[a-f0-9]{64}$", var.worker_image))
+    error_message = "Provide the worker image pinned by SHA-256 digest, not a tag."
+  }
 }
 
 variable "allowed_origins" {
@@ -56,6 +68,15 @@ variable "origin_hostname" {
 
 variable "origin_certificate_arn" {
   type = string
+}
+
+variable "origin_verify_secret" {
+  type      = string
+  sensitive = true
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{32,64}$", var.origin_verify_secret))
+    error_message = "Supply 32–64 URL-safe characters with no wildcards."
+  }
 }
 
 variable "viewer_hostname" {
@@ -98,5 +119,13 @@ variable "service_desired_count" {
   validation {
     condition     = contains([0, 1], var.service_desired_count)
     error_message = "Use zero to bootstrap or one to run each staging service."
+  }
+}
+
+variable "budget_notification_email" {
+  type = string
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", var.budget_notification_email))
+    error_message = "Supply the approved staging budget alert email address."
   }
 }

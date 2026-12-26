@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildCeoBugTicket, normalizeSentryEvent, renderMarkdown as renderTicket, verifySignature } from '../sentry/relay-ceo-ticket.mjs';
+import { buildCeoBugTicket, createWebhookServer, normalizeSentryEvent, renderMarkdown as renderTicket, verifySignature } from '../sentry/relay-ceo-ticket.mjs';
 import { buildRollbackPlan, executeRollback, TRUSTED_ENV_IDENTITIES } from '../rollback/rollback.mjs';
 import { parseEnvFile, REQUIRED_KEYS, validateEnv } from '../spend/validate-env.mjs';
 import { budgetStatus, buildSpendReport, renderMarkdown as renderSpend } from '../spend/weekly-spend-tracker.mjs';
@@ -77,6 +79,31 @@ test('Terraform plugs the HTTPS edge into ECS web/API and protects queue, storag
   }
 });
 
+test('Terraform refuses unauthenticated origin requests and gates both forwarding rules', () => {
+  const edge = read('aws/edge.tf');
+  const block = (type, name) => edge.match(new RegExp(`^resource "${type}" "${name}" \\{([\\s\\S]*?)^\\}`, 'm'))?.[1] ?? '';
+  assert.match(block('aws_lb_listener', 'https'), /default_action\s*\{\s*type\s*=\s*"fixed-response"[\s\S]*status_code\s*=\s*"403"/);
+  assert.match(block('aws_cloudfront_distribution', 'app'), /custom_header\s*\{\s*name\s*=\s*local.origin_auth_header\s+value\s*=\s*var.origin_verify_secret/);
+  for (const name of ['web', 'api']) {
+    const rule = block('aws_lb_listener_rule', name);
+    assert.match(rule, /http_header\s*\{\s*http_header_name\s*=\s*local.origin_auth_header\s+values\s*=\s*\[var.origin_verify_secret\]/);
+    assert.ok(rule.includes(`aws_lb_target_group.http["${name}"].arn`));
+  }
+  assert.match(read('aws/variables.tf'), /variable "origin_verify_secret" \{[^}]*sensitive\s*=\s*true/);
+});
+
+test('Terraform uses split Sentry DSNs, digest-pinned workloads and actual budget alerts', () => {
+  const compute = read('aws/compute.tf');
+  const variables = read('aws/variables.tf');
+  const staging = read('aws/environments/staging.tfvars');
+  for (const [service, key, image] of [['web', 'WEB', 'web'], ['api', 'API', 'api'], ['ai-coach-worker', 'API', 'worker']]) {
+    assert.match(compute, new RegExp(`^  \x20\x20${service} = \\{[^}]*"SENTRY_DSN_${key}"`, 'm'));
+    assert.match(staging, new RegExp(`^${image}_image\\s*=\\s*"[^"]+@sha256:[a-f0-9]{64}"$`, 'm'));
+    assert.match(variables, new RegExp(`variable "${image}_image" \\{[\\s\\S]*?@sha256:\\[a-f0-9\\]\\{64\\}\\$[\\s\\S]*?var\\.${image}_image`));
+  }
+  assert.match(read('aws/messaging_storage.tf'), /dynamic "notification" \{\s*for_each\s*=\s*toset\(\[80, 100\]\)[\s\S]*notification_type\s*=\s*"ACTUAL"[\s\S]*subscriber_email_addresses\s*=\s*\[var.budget_notification_email\]/);
+});
+
 const alert = {
   data: {
     project: { slug: 'courtside-api' },
@@ -123,6 +150,37 @@ test('Sentry relay rejects empty, unknown and unsafe payloads', () => {
   assert.throws(() => normalizeSentryEvent({}), /project or environment/);
   assert.throws(() => normalizeSentryEvent({ ...alert, data: { ...alert.data, issue: { ...alert.data.issue, web_url: 'https://sentry.io.example.com/issues/4242/' } } }), /issue link/);
   assert.throws(() => normalizeSentryEvent({ ...alert, errorCount: -1 }), /error count/);
+});
+
+const eventId = 'e4874d664c3540c1a32eab185f12c5ab';
+const documentedIssueAlert = {
+  action: 'triggered',
+  data: {
+    triggered_rule: 'Synthetic error spike',
+    event: {
+      project: 42,
+      title: 'Synthetic issue alert',
+      culprit: 'sandbox-check',
+      tags: [['environment', 'staging']],
+      url: `https://sentry.io/api/0/projects/courtside/courtside-api/events/${eventId}/`,
+      web_url: `https://sentry.io/organizations/courtside/issues/4242/events/${eventId}/`
+    }
+  }
+};
+
+test('Sentry issue alerts resolve numeric and string projects and preserve a safe event URL', () => {
+  const base = documentedIssueAlert.data.event;
+  const normalize = (event, env = {}) => normalizeSentryEvent({ ...documentedIssueAlert, data: { event } }, env);
+  for (const project of [42, '42', 'courtside-api']) {
+    const event = normalize({ ...base, project });
+    assert.equal(event.project, 'courtside-api');
+    assert.equal(event.environment, 'staging');
+    assert.equal(event.issueUrl, base.web_url);
+    assert.equal(buildCeoBugTicket(event).dedupeKey, 'staging:courtside-api:4242');
+  }
+  assert.equal(normalize({ ...base, url: undefined }, { SENTRY_PROJECT_ID_API: '42' }).project, 'courtside-api');
+  assert.throws(() => normalize({ ...base, url: 'https://sentry.io.example.com' + new URL(base.url).pathname }), /project or environment/);
+  assert.throws(() => normalize({ ...base, web_url: base.web_url.replace(eventId, 'not-an-event-id') }), /issue link/);
 });
 
 const metricAlert = {
@@ -180,13 +238,64 @@ test('Sentry CLI formats signed dry runs and fails without a valid required sign
     { env: { SENTRY_CLIENT_SECRET: fakeKey } });
   assert.equal(good.status, 0, good.stderr);
   assert.equal(JSON.parse(good.stdout).dedupeKey, 'production:courtside-api:4242');
-  const stdin = cli('sentry/relay-ceo-ticket.mjs', ['--format', 'markdown'], { input: rawAlert });
+  const stdin = cli('sentry/relay-ceo-ticket.mjs', ['--dry-run', '--format', 'markdown'], { input: rawAlert });
   assert.equal(stdin.status, 0, stdin.stderr);
   assert.match(stdin.stdout, /NEXUS Handoff Document/);
   const bad = cli('sentry/relay-ceo-ticket.mjs', [], { input: rawAlert, env: { SENTRY_CLIENT_SECRET: fakeKey } });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /missing signature/);
   assert.equal(bad.stdout, '');
+  const unsigned = cli('sentry/relay-ceo-ticket.mjs', [], { input: rawAlert });
+  assert.equal(unsigned.status, 1);
+  assert.match(unsigned.stderr, /SENTRY_CLIENT_SECRET is required/);
+  assert.equal(unsigned.stdout, '');
+});
+
+test('Sentry HTTP receiver fails closed and delivers signed alerts for idempotent creation', async (t) => {
+  assert.throws(() => createWebhookServer({}), /SENTRY_CLIENT_SECRET is required/);
+  assert.throws(() => createWebhookServer({ SENTRY_CLIENT_SECRET: fakeKey }), /CEO ticket endpoint/);
+  const tickets = new Map();
+  let posts = 0;
+  let failDelivery = false;
+  const destination = createServer(async (req, res) => {
+    posts++;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const ticket = JSON.parse(Buffer.concat(chunks));
+    if (req.method !== 'POST' || req.headers.authorization !== 'Bearer sandbox-token' ||
+        req.headers['idempotency-key'] !== ticket.dedupeKey) return res.writeHead(400).end();
+    if (failDelivery) return res.writeHead(503).end();
+    tickets.set(ticket.dedupeKey, ticket);
+    res.writeHead(204).end();
+  });
+  async function listen(server) {
+    server.listen(0, '127.0.0.1');
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    await once(server, 'listening');
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  const relay = await listen(createWebhookServer({
+    SENTRY_CLIENT_SECRET: fakeKey,
+    SENTRY_CEO_WEBHOOK_URL: await listen(destination),
+    SENTRY_CEO_WEBHOOK_TOKEN: 'sandbox-token'
+  }));
+  const raw = JSON.stringify(documentedIssueAlert);
+  const sign = (value) => createHmac('sha256', fakeKey).update(value).digest('hex');
+  const post = (body, signature) => fetch(relay + json('sentry/config.json').relay.path, {
+    method: 'POST', headers: signature ? { 'Sentry-Hook-Signature': signature } : {}, body
+  });
+  assert.equal((await post(raw)).status, 401);
+  assert.equal((await post(raw + ' ', sign(raw))).status, 401);
+  assert.equal((await post('{', sign('{'))).status, 400);
+  assert.equal(posts, 0);
+  failDelivery = true;
+  assert.equal((await post(raw, sign(raw))).status, 502);
+  failDelivery = false;
+  assert.equal((await post(raw, sign(raw))).status, 204);
+  assert.equal((await post(raw, sign(raw))).status, 204);
+  assert.equal(posts, 3);
+  assert.equal(tickets.size, 1);
+  assert.equal(tickets.get('staging:courtside-api:4242').issueUrl, documentedIssueAlert.data.event.web_url);
 });
 
 const stagingOptions = { env: 'staging', service: 'api', revision: '12', dryRun: true };
@@ -261,10 +370,15 @@ function validEnv(target = 'staging') {
   return {
     ...Object.fromEntries(REQUIRED_KEYS.map((key) => [key, 'sandbox-fixture'])),
     NODE_ENV: 'production', APP_ENV: target, SENTRY_ENVIRONMENT: target, PORT: '3001',
+    AWS_REGION: 'us-east-1', S3_UPLOADS_BUCKET: 'courtside-staging-uploads',
+    TWILIO_ACCOUNT_SID: 'AC' + '0'.repeat(32), TWILIO_FROM_NUMBER: '+12025550100',
     WEB_URL: `https://${domain}`, API_URL: `https://${domain}/api/v1`, AUTH_URL: `https://${domain}/api/auth`,
     DATABASE_URL: 'postgresql://user:fixture@db.staging.example/test', SUPABASE_URL: 'https://staging.example',
     SQS_AI_COACH_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/111111111111/courtside-staging-ai-coach',
-    SENTRY_DSN: 'https://example-public-id@staging.example/1', AUTH_SECRET: 'fake-Z98abXt3abcDEp0QzW59mNS32raVLb',
+    SENTRY_DSN_WEB: 'https://example-public-id@staging.example/1',
+    SENTRY_DSN_MOBILE: 'https://example-public-id@staging.example/2',
+    SENTRY_DSN_API: 'https://example-public-id@staging.example/3',
+    AUTH_SECRET: 'fake-Z98abXt3abcDEp0QzW59mNS32raVLb',
     STRIPE_SECRET_KEY: `sk_${stripeMode}_Synthetic`, STRIPE_PUBLISHABLE_KEY: `pk_${stripeMode}_Synthetic`
   };
 }
@@ -273,7 +387,10 @@ test('Env validation accepts consistent staging variables and catches an empty e
   assert.deepEqual(validateEnv(validEnv(), 'staging'), []);
   assert.deepEqual(validateEnv(validEnv('production'), 'production'), []);
   assert.equal(validateEnv({}, 'staging').length, REQUIRED_KEYS.length);
-  assert.deepEqual(validateEnv({ ...validEnv(), SENTRY_DSN: '' }, 'staging'), ['SENTRY_DSN: required']);
+  for (const dsn of ['SENTRY_DSN_WEB', 'SENTRY_DSN_MOBILE', 'SENTRY_DSN_API']) {
+    assert.deepEqual(validateEnv({ ...validEnv(), [dsn]: '' }, 'staging'), [`${dsn}: required`]);
+    assert.match(validateEnv({ ...validEnv(), [dsn]: 'not-a-dsn' }, 'staging')[0], new RegExp(`^${dsn}: expected a valid URL`));
+  }
 });
 
 test('Env isolation rejects wrong mode, production endpoints, weak auth, and conflicts without quoting values', () => {
@@ -291,6 +408,24 @@ test('Env isolation rejects wrong mode, production endpoints, weak auth, and con
   }
   const prod = validateEnv({ ...validEnv('production'), STRIPE_SECRET_KEY: 'sk_test_Synthetic', STRIPE_PUBLISHABLE_KEY: 'pk_test_Synthetic' });
   assert.deepEqual(prod.map((error) => error.split(':')[0]), ['STRIPE_SECRET_KEY', 'STRIPE_PUBLISHABLE_KEY']);
+});
+
+test('Env validator accepts optional ECS origins and checks AWS and Twilio formats offline', () => {
+  const good = { ...validEnv(), ...parseEnvFile('ALLOWED_ORIGINS=https://staging.example,https://sandbox.example:8443') };
+  assert.deepEqual(validateEnv(good), []);
+  assert.ok(!REQUIRED_KEYS.includes('ALLOWED_ORIGINS'));
+  for (const [key, value] of Object.entries({
+    ALLOWED_ORIGINS: 'https://staging.example/api,',
+    AWS_REGION: 'not-a-region',
+    SQS_AI_COACH_QUEUE_URL: 'https://sqs.us-west-1.amazonaws.com/111111111111/courtside-staging',
+    S3_UPLOADS_BUCKET: 'BAD BUCKET',
+    TWILIO_ACCOUNT_SID: 'AC-not-a-sid',
+    TWILIO_FROM_NUMBER: '202-555-0100'
+  })) {
+    const errors = validateEnv({ ...good, [key]: value });
+    assert.ok(errors.some((error) => error.startsWith(key + ':')));
+    assert.ok(errors.every((error) => !error.includes(value)));
+  }
 });
 
 test('Env validator CLI supports files and process env and redacts malformed input', (t) => {
@@ -329,14 +464,36 @@ test('Spend report aggregates weekly and month-to-date AWS and AI costs for mult
 
 test('Spend tracker requires both AI token counts and accepts explicit zeros without a clip count', () => {
   const ledger = json('spend/sample-weekly-spend.json');
+  const accountRows = ledger.ai.slice();
+  const rowIndex = accountRows.findIndex(({ account }) => account === 'staging');
   for (const key of ['inputTokens', 'outputTokens']) {
-    const row = { ...ledger.ai[0] };
+    const row = { ...accountRows[rowIndex] };
     delete row[key];
-    assert.throws(() => buildSpendReport({ ...ledger, ai: [row] }), new RegExp(`Invalid quantity for ${key}`));
+    const ai = accountRows.with(rowIndex, row);
+    assert.throws(() => buildSpendReport({ ...ledger, ai }), new RegExp(`Invalid quantity for ${key}`));
+    assert.throws(() => buildSpendReport({ ...ledger, ai: accountRows.with(rowIndex, { ...row, [key]: null }) }),
+      new RegExp(`Invalid quantity for ${key}`));
   }
-  const { date, account, model } = ledger.ai[0];
-  const report = buildSpendReport({ ...ledger, ai: [{ date, account, model, inputTokens: 0, outputTokens: 0 }] });
+  const { date, account, model } = accountRows[rowIndex];
+  const report = buildSpendReport({ ...ledger, ai: accountRows.with(rowIndex, { date, account, model, inputTokens: 0, outputTokens: 0 }) });
   assert.equal(report.global.weekly.aiUsd, 0);
+});
+
+test('Spend tracker rejects missing AI usage reports and accounts rather than showing zero spend', (t) => {
+  const ledger = json('spend/sample-weekly-spend.json');
+  for (const ai of [undefined, null, [], ledger.ai.filter(({ account }) => account !== 'staging')]) {
+    assert.throws(() => buildSpendReport({ ...ledger, ai }), /Missing AI usage/);
+  }
+  assert.throws(() => buildSpendReport({ ...ledger, ai: ledger.ai.map((row) => ({ ...row, date: ledger.coverageStart })) }),
+    /Missing AI usage/);
+  const dir = mkdtempSync(join(tmpdir(), 'foundation-spend-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = join(dir, 'missing-ai.json');
+  writeFileSync(input, JSON.stringify({ ...ledger, ai: [] }));
+  const result = cli('spend/weekly-spend-tracker.mjs', ['--input', input]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Missing AI usage/);
+  assert.equal(result.stdout, '');
 });
 
 test('Spend totals account for calendar boundaries, empty usage and exact thresholds', () => {
@@ -348,7 +505,9 @@ test('Spend totals account for calendar boundaries, empty usage and exact thresh
     { date: '2026-06-29', account: 'dev', costUsd: 3 },
     { date: '2026-07-01', account: 'dev', costUsd: 5 }
   ];
-  ledger.ai = [];
+  ledger.ai = Object.keys(ledger.budgets.accounts).flatMap((account) => ['2026-06-29', '2026-07-01'].map((date) => ({
+    date, account, model: 'synthetic-anthropic-model', inputTokens: 0, outputTokens: 0
+  })));
   const report = buildSpendReport(ledger);
   assert.equal(report.global.weekly.totalUsd, 8);
   assert.equal(report.global.monthly['2026-06'].totalUsd, 7);

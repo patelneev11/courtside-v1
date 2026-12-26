@@ -124,4 +124,15 @@ resource "aws_budgets_budget" "staging" {
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
   depends_on   = [terraform_data.staging_only]
+
+  dynamic "notification" {
+    for_each = toset([80, 100])
+    content {
+      comparison_operator        = "GREATER_THAN"
+      threshold                  = notification.value
+      threshold_type             = "PERCENTAGE"
+      notification_type          = "ACTUAL"
+      subscriber_email_addresses = [var.budget_notification_email]
+    }
+  }
 }

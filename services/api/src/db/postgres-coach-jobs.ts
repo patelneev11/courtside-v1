@@ -1,0 +1,275 @@
+import {
+  CLIP_DEADLINE_MS, MAX_ATTEMPTS, checkCapacity, reservationMicroUsd,
+  type AdmissionTerms, type ClipAnalysisJob, type JobOutcome, type JobStore, type RejectionReason,
+} from "@courtside/ai-coach";
+import type { Pool, PoolClient } from "pg";
+import { hud } from "../ai-coach-hud.js";
+import { phaseTransaction } from "./postgres-phase-transaction.js";
+import { serviceTransaction } from "./service-transaction.js";
+
+type Row = {
+  id: string; user_id: string; clip_id: string | null; idempotency_key: string; status: ClipAnalysisJob["status"];
+  admitted_at: Date; deadline_at: Date; lease_owner: string | null; lease_expires_at: Date | null;
+  next_retry_at: Date | null; attempts: number; reserved_cost_microusd: string; deleted_at: Date | null;
+  size_bytes: string | null; duration_ms: number | null; uploaded_at: Date | null;
+};
+
+/** The JobStore operations a publisher and worker use. */
+export type CoachWorkerStore = Pick<JobStore,
+  "pendingOutbox" | "markPublished" | "claim" | "startAttempt" | "settleCall" | "release" | "finish" | "expireOverdue">;
+
+const at = (param: string) => `(to_timestamp(0) + ${param}::bigint * interval '1 millisecond')`;
+const open = (status: string) => status === "queued" || status === "running";
+
+/** True while job `j` may still be processed: its clip is ready and both grants it needs are current. */
+const usable = (policy: string) => `EXISTS (SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+  WHERE c.id = j.clip_id AND c.status = 'ready' AND (c.expires_at IS NULL OR c.expires_at > now())
+    AND v.revoked_at IS NULL AND v.policy_version = ${policy}
+    AND EXISTS (SELECT 1 FROM app.consent_records h WHERE h.user_id = j.user_id
+      AND h.purpose = 'ai_coach_health_data' AND h.policy_version = ${policy} AND h.revoked_at IS NULL))`;
+
+function transaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>) {
+  const active = serviceTransaction.getStore();
+  return active?.pool === pool ? work(active.client) : phaseTransaction(pool, work);
+}
+
+/**
+ * Atomically checks quota and spend caps and records the reservation, job and outbox entry
+ * (`published_at IS NULL`). The caller verifies consent and the upload in the same transaction.
+ */
+export function admitClipJob(
+  pool: Pool, userId: string, clipId: string, terms: AdmissionTerms, now: number,
+): Promise<{ jobId: string } | { reason: RejectionReason }> {
+  return transaction(pool, async (db) => {
+    // Global caps span users, so admissions serialize until commit.
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended('ai-coach-spend', 0))");
+    const date = new Date(now);
+    const year = date.getUTCFullYear();
+    const month = date.getUTCMonth();
+    const bounds = [
+      Date.UTC(year, month, date.getUTCDate()), Date.UTC(year, month, date.getUTCDate() + 1),
+      Date.UTC(year, month, 1), Date.UTC(year, month + 1, 1),
+    ];
+    // Spend is the ledger plus what jobs still hold: the whole reservation while open, then unsettled calls.
+    const { rows: [sums] } = await db.query<Record<"analyses" | "own" | "today" | "month", string>>(
+      `WITH spend AS (
+        SELECT user_id, recorded_at, cost_microusd FROM app.ai_coach_spend_ledger
+          WHERE recorded_at >= ${at("$4")} AND recorded_at < ${at("$5")}
+        UNION ALL
+        SELECT j.user_id, CASE WHEN o.open THEN ${at("$6")} ELSE j.admitted_at END,
+          j.reserved_cost_microusd / ${MAX_ATTEMPTS} * GREATEST(0,
+            (CASE WHEN o.open THEN ${MAX_ATTEMPTS} ELSE j.attempts END)
+              - (SELECT count(*) FROM app.ai_coach_spend_ledger l WHERE l.job_id = j.id))
+          FROM app.ai_coach_jobs j CROSS JOIN LATERAL (SELECT j.status IN ('queued', 'running')
+            AND j.deleted_at IS NULL AND j.deadline_at > ${at("$6")} AS open) o
+          WHERE j.kind = 'clip_analysis' AND (o.open OR (j.admitted_at >= ${at("$4")} AND j.admitted_at < ${at("$5")}))
+      )
+      SELECT (SELECT count(*) FROM app.ai_coach_jobs WHERE user_id = $1 AND kind = 'clip_analysis'
+          AND admitted_at >= ${at("$4")} AND admitted_at < ${at("$5")}) AS analyses,
+        COALESCE(sum(cost_microusd) FILTER (WHERE user_id = $1), 0) AS own,
+        COALESCE(sum(cost_microusd) FILTER (WHERE recorded_at >= ${at("$2")} AND recorded_at < ${at("$3")}), 0) AS today,
+        COALESCE(sum(cost_microusd), 0) AS month
+        FROM spend WHERE recorded_at >= ${at("$4")} AND recorded_at < ${at("$5")}`,
+      [userId, ...bounds, now],
+    );
+    const usage = {
+      userAnalysesThisMonth: Number(sums.analyses), userSpendThisMonthMicroUsd: Number(sums.own),
+      globalSpendTodayMicroUsd: Number(sums.today), globalSpendThisMonthMicroUsd: Number(sums.month),
+    };
+    if (!Object.values(usage).every(Number.isSafeInteger)) return { reason: "ledger_overflow" as const };
+    const reason = checkCapacity(usage, terms);
+    if (reason) return { reason };
+    const { globalDailyCapMicroUsd: daily, globalMonthlyCapMicroUsd: monthly } = terms.limits;
+    const { rows: [job] } = await db.query<{ id: string }>(
+      `INSERT INTO app.ai_coach_jobs (user_id, kind, clip_id, idempotency_key, admitted_at, deadline_at,
+          reserved_cost_microusd, admitted_daily_limit_microusd, admitted_monthly_limit_microusd)
+        VALUES ($1, 'clip_analysis', $2::uuid, $2::text, ${at("$3")}, ${at("$4")}, $5, $6, $7) RETURNING id`,
+      [userId, clipId, now, now + CLIP_DEADLINE_MS, reservationMicroUsd(terms), Math.min(daily, monthly), monthly],
+    );
+    return { jobId: job.id };
+  });
+}
+
+/** Charges the worst case for every started call that never settled. */
+async function chargeUnsettled(db: PoolClient, jobId: string, now: number) {
+  await db.query(
+    `INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd, recorded_at)
+      SELECT j.id, j.user_id, attempt, j.reserved_cost_microusd / ${MAX_ATTEMPTS}, LEAST(${at("$2")}, j.deadline_at)
+      FROM app.ai_coach_jobs j CROSS JOIN generate_series(1, j.attempts) AS attempt
+      WHERE j.id = $1 ON CONFLICT (job_id, attempt) DO NOTHING`, [jobId, now],
+  );
+}
+
+async function end(db: PoolClient, jobId: string, status: string, failureCode: string | null, now: number) {
+  await db.query(
+    `UPDATE app.ai_coach_jobs SET status = $2, failure_code = $3, finished_at = ${at("$4")},
+      lease_owner = NULL, lease_expires_at = NULL, next_retry_at = NULL WHERE id = $1`,
+    [jobId, status, failureCode, now],
+  );
+  await chargeUnsettled(db, jobId, now);
+}
+
+const fail = (db: PoolClient, jobId: string, reason: string, now: number) =>
+  end(db, jobId, "failed", reason === "consent_withdrawn" ? "CONSENT_REVOKED" : reason, now);
+
+export function expireClipJobs(pool: Pool, now: number, jobId?: string) {
+  return transaction(pool, async (db) => {
+    const { rows } = await db.query<Row>(
+      `SELECT * FROM app.ai_coach_jobs WHERE kind = 'clip_analysis' AND status IN ('queued', 'running')
+        AND deadline_at <= ${at("$1")} AND ($2::uuid IS NULL OR id = $2) FOR UPDATE SKIP LOCKED`, [now, jobId ?? null],
+    );
+    for (const row of rows) await end(db, row.id, "expired", "deadline_exceeded", now);
+    return rows;
+  });
+}
+
+export class PostgresCoachJobStore implements CoachWorkerStore {
+  constructor(
+    private readonly servicePool: Pool,
+    private readonly tokenLimits: { maxInputTokens: number; maxOutputTokens: number },
+    private readonly policyVersion = "v1",
+  ) {}
+
+  private get scopedPolicy() { return `ai-coach-clip:${this.policyVersion}`; }
+
+  private toJob(row: Row): ClipAnalysisJob {
+    return {
+      id: row.id, userId: row.user_id, idempotencyKey: row.idempotency_key, consentVersion: this.scopedPolicy,
+      clip: {
+        uploadId: row.clip_id ?? "", sizeBytes: Number(row.size_bytes ?? 0), durationMs: row.duration_ms ?? 0,
+        uploadCompletedAt: row.uploaded_at?.getTime() ?? 0,
+      },
+      statedInjuries: [], status: row.status, admittedAt: row.admitted_at.getTime(),
+      deadlineAt: row.deadline_at.getTime(), attempts: row.attempts, ...this.tokenLimits,
+      worstCaseCallMicroUsd: Number(row.reserved_cost_microusd) / MAX_ATTEMPTS,
+      reservedMicroUsd: Number(row.reserved_cost_microusd), committedMicroUsd: 0,
+    };
+  }
+
+  /** Locks the job row for the rest of the transaction. */
+  private withJob<T>(jobId: string, work: (db: PoolClient, row: Row | undefined, usable: boolean) => Promise<T>) {
+    return transaction(this.servicePool, async (db) => {
+      await db.query("SELECT 1 FROM app.ai_coach_jobs WHERE id = $1 FOR UPDATE", [jobId]);
+      const { rows: [row] } = await db.query<Row & { usable: boolean }>(
+        `SELECT j.*, k.size_bytes, k.duration_ms, k.updated_at AS uploaded_at, ${usable("$2")} AS usable
+          FROM app.ai_coach_jobs j LEFT JOIN app.clips k ON k.id = j.clip_id
+          WHERE j.id = $1 AND j.kind = 'clip_analysis'`, [jobId, this.scopedPolicy],
+      );
+      return work(db, row, !!row && !row.deleted_at && row.usable);
+    });
+  }
+
+  private holdsLease(row: Row | undefined, owner: string, now: number): row is Row {
+    return !!row && open(row.status) && row.lease_owner === owner && !!row.lease_expires_at && +row.lease_expires_at > now;
+  }
+
+  async pendingOutbox() {
+    const { rows } = await this.servicePool.query<{ id: string }>(
+      `SELECT j.id FROM app.ai_coach_jobs j WHERE j.kind = 'clip_analysis' AND j.status = 'queued'
+        AND j.published_at IS NULL AND j.deleted_at IS NULL AND j.deadline_at > now() AND ${usable("$1")}
+        ORDER BY j.admitted_at LIMIT 100`, [this.scopedPolicy],
+    );
+    return rows.map(({ id }) => id);
+  }
+
+  async markPublished(jobId: string) {
+    await this.servicePool.query(
+      `UPDATE app.ai_coach_jobs j SET published_at = clock_timestamp()
+        WHERE j.id = $1 AND j.published_at IS NULL AND j.deleted_at IS NULL AND ${usable("$2")}`,
+      [jobId, this.scopedPolicy],
+    );
+  }
+
+  claim(jobId: string, owner: string, now: number, leaseMs: number) {
+    return this.withJob(jobId, async (db, row, isUsable) => {
+      if (!row || !open(row.status)) return { kind: "done" as const };
+      if (!isUsable) {
+        await fail(db, jobId, "consent_withdrawn", now);
+        return { kind: "done" as const };
+      }
+      if (row.lease_expires_at && +row.lease_expires_at > now) return { kind: "leased" as const };
+      if (row.next_retry_at && +row.next_retry_at > now) {
+        return { kind: "backoff" as const, retryAt: row.next_retry_at.getTime() };
+      }
+      await db.query(`UPDATE app.ai_coach_jobs SET status = 'running', lease_owner = $2, lease_expires_at = ${at("$3")}
+        WHERE id = $1`, [jobId, owner, now + leaseMs]);
+      return { kind: "claimed" as const, job: this.toJob({ ...row, status: "running" }) };
+    });
+  }
+
+  startAttempt(jobId: string, owner: string, now: number) {
+    return this.withJob(jobId, async (db, row, isUsable) => {
+      if (!this.holdsLease(row, owner, now) || now >= +row.deadline_at || row.attempts >= MAX_ATTEMPTS) return null;
+      if (!isUsable) return "consent_withdrawn" as const;
+      await db.query("UPDATE app.ai_coach_jobs SET attempts = attempts + 1 WHERE id = $1", [jobId]);
+      return this.toJob({ ...row, attempts: row.attempts + 1 });
+    });
+  }
+
+  /** A call that outlived its job (revoked or deleted) is still recorded, and reported as stale. */
+  settleCall(jobId: string, owner: string, attempt: number, actualCostMicroUsd: number, now: number) {
+    return this.withJob(jobId, async (db, row, isUsable) => {
+      if (!row || row.lease_owner !== owner || !row.lease_expires_at || +row.lease_expires_at <= now) return false;
+      if (!Number.isSafeInteger(actualCostMicroUsd) || actualCostMicroUsd < 0 ||
+        !Number.isInteger(attempt) || attempt < 1 || attempt > row.attempts) return false;
+      const { rowCount } = await db.query(
+        `INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd, recorded_at)
+          VALUES ($1, $2, $3, $4, ${at("$5")}) ON CONFLICT (job_id, attempt) DO NOTHING`,
+        [jobId, row.user_id, attempt, actualCostMicroUsd, now],
+      );
+      if (!rowCount) return false;
+      // RLS rejects updates to an open job that may no longer be processed.
+      if (isUsable || row.status === "failed" || row.status === "expired") await db.query(
+        `UPDATE app.ai_coach_jobs SET actual_cost_microusd =
+          (SELECT sum(cost_microusd) FROM app.ai_coach_spend_ledger WHERE job_id = $1) WHERE id = $1`, [jobId],
+      );
+      return open(row.status) && !row.deleted_at;
+    });
+  }
+
+  release(jobId: string, owner: string, retryAt: number, now: number) {
+    return this.withJob(jobId, async (db, row, isUsable) => {
+      if (!this.holdsLease(row, owner, now)) return false;
+      if (!isUsable) {
+        await fail(db, jobId, "consent_withdrawn", now);
+        return false;
+      }
+      await chargeUnsettled(db, jobId, now);
+      await db.query(`UPDATE app.ai_coach_jobs SET status = 'queued', next_retry_at = ${at("$2")},
+        lease_owner = NULL, lease_expires_at = NULL WHERE id = $1`, [jobId, retryAt]);
+      return true;
+    });
+  }
+
+  finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {
+    return this.withJob(jobId, async (db, row, isUsable) => {
+      if (!this.holdsLease(row, owner, now)) return false;
+      if (!isUsable) await fail(db, jobId, "consent_withdrawn", now);
+      else if (outcome.status !== "succeeded") {
+        await end(db, jobId, outcome.status, outcome.reason === "consent_withdrawn" ? "CONSENT_REVOKED" : outcome.reason, now);
+      } else {
+        const duration = row.duration_ms;
+        if (!duration || outcome.result.strokes.some((stroke) =>
+          stroke.phases.some(({ atMs }) => atMs >= duration) ||
+          stroke.swingPath.some(({ atMs, x, y }, i, points) =>
+            atMs >= duration || (i > 0 && atMs <= points[i - 1].atMs) || x < 0 || x > 1 || y < 0 || y > 1),
+        )) await fail(db, jobId, "invalid_result", now);
+        else {
+          const { feedback } = outcome.result;
+          await db.query(`INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, recommendations, hud)
+            VALUES ($1, $2, $3, $4, $5, $6)`, [
+            jobId, row.clip_id, row.user_id, feedback[0], JSON.stringify(feedback.slice(0, 8)),
+            JSON.stringify(hud(duration, outcome.result)),
+          ]);
+          await end(db, jobId, "succeeded", null, now);
+        }
+      }
+      return true;
+    });
+  }
+
+  async expireOverdue(now: number) {
+    const rows = await expireClipJobs(this.servicePool, now);
+    return rows.map((row) => this.toJob({ ...row, status: "expired" }));
+  }
+}

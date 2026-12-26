@@ -68,9 +68,8 @@ export class PostgresActivityStore implements ActivityStore {
           startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() };
       });
     } catch (error) {
-      if (error && typeof error === "object") {
-        if ("constraint" in error && error.constraint === "session_health_metrics_provider_check") throw new ApiError("SERVICE_UNAVAILABLE");
-        if ("code" in error && error.code === "42501") throw new ApiError("CONSENT_REQUIRED");
+      if (error && typeof error === "object" && "code" in error && error.code === "42501") {
+        throw new ApiError("CONSENT_REQUIRED");
       }
       throw error;
     }

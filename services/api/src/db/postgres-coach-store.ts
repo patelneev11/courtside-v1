@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type ClipUploadRequest } from "@courtside/ai-coach";
+import {
+  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type AdmissionTerms, type ClipUploadRequest,
+} from "@courtside/ai-coach";
 import { ApiError } from "../schemas/auth.js";
+import { admitClipJob, expireClipJobs } from "./postgres-coach-jobs.js";
 import { phaseAsUser } from "./postgres-phase-transaction.js";
 import { serviceConnection } from "./service-transaction.js";
 
@@ -26,28 +29,44 @@ export class PostgresCoachStore {
 
   async requireConsent(owner: string) {
     const grant = await phaseAsUser(this.appPool, owner, async (db) => (await db.query<{ id: string }>(
-      `SELECT id FROM app.consent_records WHERE user_id = $1 AND purpose = 'video_analysis'
-        AND policy_version = $2 AND revoked_at IS NULL AND app.current_user_is_screened_adult()`, [owner, this.scopedPolicy],
+      `SELECT v.id FROM app.consent_records v JOIN app.consent_records h ON h.user_id = v.user_id
+        AND h.purpose = 'ai_coach_health_data' AND h.policy_version = v.policy_version AND h.revoked_at IS NULL
+        WHERE v.user_id = $1 AND v.purpose = 'video_analysis' AND v.policy_version = $2 AND v.revoked_at IS NULL
+          AND app.current_user_is_screened_adult()`, [owner, this.scopedPolicy],
     )).rows[0]);
     if (!grant) throw new ApiError("CONSENT_REQUIRED");
     return grant.id;
   }
 
-  grant(owner: string) {
+  /** A grant key is consumed once per user: replaying it cannot restore a revoked grant. */
+  grant(owner: string, key: string) {
     return phaseAsUser(this.appPool, owner, async (db) => {
+      const consumed = await db.query(
+        "SELECT 1 FROM app.consent_records WHERE user_id = $1 AND consumed_grant_key = $2", [owner, key],
+      );
+      if (consumed.rows.length) return;
       await db.query(`UPDATE app.consent_records SET revoked_at = clock_timestamp()
-        WHERE user_id = $1 AND purpose = 'video_analysis' AND revoked_at IS NULL AND policy_version <> $2`,
-      [owner, this.scopedPolicy]);
-      await db.query(`INSERT INTO app.consent_records (user_id, purpose, policy_version)
-        VALUES ($1, 'video_analysis', $2) ON CONFLICT (user_id, purpose) WHERE revoked_at IS NULL DO NOTHING`,
-      [owner, this.scopedPolicy]);
+        WHERE user_id = $1 AND purpose IN ('video_analysis', 'ai_coach_health_data') AND revoked_at IS NULL
+          AND policy_version <> $2`, [owner, this.scopedPolicy]);
+      await db.query(`INSERT INTO app.consent_records (user_id, purpose, policy_version, consumed_grant_key)
+        VALUES ($1, 'video_analysis', $2, $3), ($1, 'ai_coach_health_data', $2, $3) ON CONFLICT DO NOTHING`,
+      [owner, this.scopedPolicy, key]);
     });
+  }
+
+  admit(owner: string, clip: string, terms: AdmissionTerms, now: number) {
+    return admitClipJob(this.servicePool, owner, clip, terms, now);
+  }
+
+  async expireOverdue(jobId: string, now: number) {
+    await expireClipJobs(this.servicePool, now, jobId);
   }
 
   async revoke(owner: string) {
     await phaseAsUser(this.appPool, owner, async (db) => {
       await db.query(`UPDATE app.consent_records SET revoked_at = clock_timestamp()
-        WHERE user_id = $1 AND purpose = 'video_analysis' AND revoked_at IS NULL AND policy_version LIKE 'ai-coach-clip:%'`,
+        WHERE user_id = $1 AND purpose IN ('video_analysis', 'ai_coach_health_data') AND revoked_at IS NULL
+          AND policy_version LIKE 'ai-coach-clip:%'`,
       [owner]);
     });
     await this.service.query(`UPDATE app.ai_coach_jobs j

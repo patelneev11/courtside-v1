@@ -15,10 +15,10 @@ npm start
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
 the PostgreSQL tests against the combined schema, apply migrations
-`0001`–`0003` from `packages/db/migrations/` to a disposable local database
+`0001`–`0004` from `packages/db/migrations/` to a disposable local database
 and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
 credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
-`courtside_service`. PostgreSQL mode requires both migrations. Runtime configuration:
+`courtside_service`. PostgreSQL mode requires all four migrations. Runtime configuration:
 
 - `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
@@ -33,7 +33,7 @@ credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 
 ## Phase 3 competition
 
-Apply migrations `0001`–`0003` before starting the standalone server. Competition uses
+Apply migrations `0001`–`0004` before starting the standalone server. Competition uses
 the existing separate app and service logins. Actor-owned reads and permitted writes
 use the app login with a transaction-local actor ID; operations not granted to the app
 login use the service login. Application locks serialize competition mutations
@@ -124,9 +124,18 @@ entry reaching the API is the verified client IP, not another proxy's address.
 
 PostgreSQL mode persists session logs, social interactions, leaderboard
 visibility, Coach consent and clip tombstones, and idempotency receipts.
-It reads job status and feedback from PostgreSQL. It does not yet admit new
-analysis jobs or run a durable worker or purge process. Manual session
-metrics require a migration allowing the `manual` health provider.
+Manual session metrics are stored with the `manual` health provider and need
+activity `health_data` consent. The AI Coach consent grant records separate
+`video_analysis` and `ai_coach_health_data` rows; users with only an earlier
+video grant must grant again.
+
+Job admission enforces the monthly quota and per-user and global spend caps in
+one transaction and leaves the job in the outbox. `PostgresCoachJobStore`
+implements the publisher and worker side (leases, `next_retry_at` backoff and the
+spend ledger), but the server runs no PostgreSQL publisher, worker or purge
+process, so admitted jobs expire at their deadline. It also has no `termsFor`
+configuration or upload-completion callback, so the standalone server does not
+admit jobs yet.
 
 The process-local sandbox remains the default for direct `createApiServer`
 callers. Tests can inject a `MemoryActivityStore` to supply activity-health

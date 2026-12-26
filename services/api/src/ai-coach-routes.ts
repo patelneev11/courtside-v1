@@ -1,8 +1,9 @@
 import {
   InMemoryQueue, MockClipProvider, ProviderError, admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema,
   runWorker, publishOutbox, providerResultSchema, queueMessageSchema, validateClipUploadGrant,
-  type AdmissionTerms, type ClipAnalysisJob, type ClipProvider, type RejectionReason, type WorkerDeps,
+  type AdmissionTerms, type ClipProvider, type RejectionReason, type WorkerDeps,
 } from "@courtside/ai-coach";
+import { hud } from "./ai-coach-hud.js";
 import type { Reply } from "./db/activity-store.js";
 import { SandboxCoachStore, type ClipRecord, type JobRecord } from "./db/ai-coach-store.js";
 import type { AccountRecord } from "./db/types.js";
@@ -17,7 +18,7 @@ export type CoachOptions = {
   provider?: ClipProvider;
 };
 type ErrorCode = ConstructorParameters<typeof ApiError>[0];
-const admissionErrors: Record<RejectionReason, ErrorCode> = {
+export const admissionErrors: Record<RejectionReason, ErrorCode> = {
   invalid_request: "VALIDATION_ERROR", invalid_terms: "AI_COACH_CAPACITY_UNAVAILABLE",
   age_unverified: "CONSENT_REQUIRED", parental_consent_required: "MINOR_AI_COACH_RESTRICTED",
   consent_required: "CONSENT_REQUIRED", upload_not_found: "CLIP_UPLOAD_NOT_FOUND",
@@ -31,31 +32,6 @@ const admissionErrors: Record<RejectionReason, ErrorCode> = {
 export function secondsToNextUtcMonth(now: number) {
   const date = new Date(now);
   return Math.ceil((Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) - now) / 1000);
-}
-
-function hud(job: ClipAnalysisJob) {
-  const frames = new Map<number, {
-    offsetMs: number; points: { landmark: string; x: number; y: number }[];
-    angles: { joint: string; degrees: number }[]; racketHeadSpeedMps: number | null;
-  }>();
-  const markers: { offsetMs: number; phase: "unit_turn" | "contact" | "follow_through" }[] = [];
-  for (const stroke of job.result?.strokes ?? []) {
-    for (const phase of stroke.phases) markers.push({ offsetMs: phase.atMs, phase: phase.name });
-    for (const { atMs, x, y } of stroke.swingPath) {
-      if (frames.has(atMs)) continue;
-      const contact = stroke.phases.find((phase) => phase.name === "contact")?.atMs === atMs;
-      frames.set(atMs, {
-        offsetMs: atMs, points: [{ landmark: "racket_head", x, y }],
-        angles: contact ? Object.entries(stroke.angles).map(([joint, degrees]) => ({ joint, degrees: Math.abs(degrees) })) : [],
-        racketHeadSpeedMps: contact ? stroke.racketHeadSpeedKph / 3.6 : null,
-      });
-    }
-  }
-  return {
-    durationMs: job.clip.durationMs,
-    frames: [...frames.values()].sort((a, b) => a.offsetMs - b.offsetMs).slice(0, 3600),
-    markers: markers.sort((a, b) => a.offsetMs - b.offsetMs).slice(0, 256),
-  };
 }
 
 function ownedClip(store: SandboxCoachStore, ownerId: string, id: string, replay?: Reply) {
@@ -272,7 +248,7 @@ export function coachRoutes(
         if (job.status !== "succeeded" || !job.result) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
         return ok({
           jobId: job.id, summary: job.result.feedback[0], recommendations: job.result.feedback.slice(0, 8),
-          ...store.playbackFor(row), hud: hud(job),
+          ...store.playbackFor(row), hud: hud(job.clip.durationMs, job.result),
         });
       }),
     ],

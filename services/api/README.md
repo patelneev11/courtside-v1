@@ -102,12 +102,16 @@ entry reaching the API is the verified client IP, not another proxy's address.
 
 ## Activity, Social and AI Coach sandbox
 
-The Phase 4–5 routes default to a process-local store. This sandbox does not
-provide PostgreSQL persistence, cross-replica consistency or a durable purge
-queue. A local caller can inject a `MemoryActivityStore` into `createApiServer`
-to supply activity-health consent, blocks and verified ratings for configured
-venues. Eligibility uses the server-owned age screening record in the auth
-store. AI Coach consent does not grant activity-health consent.
+PostgreSQL mode persists session logs, social interactions, leaderboard
+visibility, Coach consent and clip tombstones, and idempotency receipts.
+It reads job status and feedback from PostgreSQL. It does not yet admit new
+analysis jobs or run a durable worker or purge process. Manual session
+metrics require a migration allowing the `manual` health provider.
+
+The process-local sandbox remains the default for direct `createApiServer`
+callers. Tests can inject a `MemoryActivityStore` to supply activity-health
+consent, blocks and verified venue ratings. Eligibility uses the server-owned
+age screening record. AI Coach consent does not grant activity-health consent.
 
 To enable sandbox clip analysis, supply `coach.termsFor` with server-owned
 entitlement and quota/spend limits, and configure the approved sandbox policy

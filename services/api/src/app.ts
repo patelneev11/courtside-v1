@@ -12,7 +12,9 @@ import {
 } from "./auth/session.js";
 import { BookingService } from "./booking.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
-import { MemoryActivityStore, type ActivityStore } from "./db/activity-store.js";
+import { MemoryActivityStore, type ActivityStore, type PhaseReceipts } from "./db/activity-store.js";
+import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
+import { postgresCoachRoutes } from "./postgres-coach-routes.js";
 import type { BookStore } from "./db/book-store.js";
 import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
@@ -30,7 +32,8 @@ type ApiOptions = {
   authSecret: string;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
-  activity?: ActivityStore; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
+  activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
+  postgresCoach?: PostgresCoachStore;
   booking?: {
     store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
     joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
@@ -66,7 +69,7 @@ async function readJson(request: IncomingMessage) {
 }
 
 export function createApiServer({
-  store, origin, authSecret, rateLimit, trustProxy = false, booking, activity = new MemoryActivityStore(), coach,
+  store, origin, authSecret, rateLimit, trustProxy = false, booking, activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
 }: ApiOptions) {
   const adapter = createCourtsideAuthAdapter(store);
@@ -79,8 +82,9 @@ export function createApiServer({
   };
   const limitActivity = createAuthRateLimiter(activityBudget);
   const limitWithdrawal = createAuthRateLimiter(activityBudget);
-  const mutate = mutations(activity, limitActivity);
-  const coaching = coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, coach);
+  const mutate = mutations(phaseReceipts ?? (activity instanceof MemoryActivityStore ? activity : new MemoryActivityStore()), limitActivity);
+  const coaching = postgresCoach ? { routes: postgresCoachRoutes(postgresCoach, mutate, limitWithdrawal, coach?.termsFor) }
+    : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, coach);
   const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
@@ -370,6 +374,6 @@ export function createApiServer({
       json(response, failure.status, { error: { code: failure.code, message: failure.message, details: {}, requestId } });
     }
   });
-  server.on("close", coaching.stop);
+  if ("stop" in coaching) server.on("close", coaching.stop);
   return server;
 }

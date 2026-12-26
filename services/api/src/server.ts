@@ -4,7 +4,10 @@ import { Pool } from "pg";
 import { createApiServer } from "./app.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
+import { PostgresActivityStore } from "./db/postgres-activity-store.js";
 import { PostgresBookStore } from "./db/postgres-book-store.js";
+import { PostgresCoachStore } from "./db/postgres-coach-store.js";
+import { PostgresPhaseReceipts } from "./db/postgres-phase-receipts.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 import { createBookingClubFixture, createDelayedBookingFixture } from "./integrations/booking-fixture.js";
 import { ApiError } from "./schemas/auth.js";
@@ -39,7 +42,11 @@ function postgresStores(sandbox: boolean) {
   const app = createPool(APP_DATABASE_URL);
   const service = createPool(SERVICE_DATABASE_URL);
   pools.push(auth, app, service);
-  return { store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox) };
+  return {
+    store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox),
+    activity: new PostgresActivityStore(app, service), phaseReceipts: new PostgresPhaseReceipts(service),
+    postgresCoach: new PostgresCoachStore(app, service),
+  };
 }
 
 if (BOOKING_SANDBOX === "true") {
@@ -90,11 +97,12 @@ if (BOOKING_SANDBOX === "true") {
   server.listen(Number(PORT), "127.0.0.1");
 } else {
   const localSandbox = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname);
-  const { store, bookStore } = postgresStores(localSandbox);
+  const { store, bookStore, activity, phaseReceipts, postgresCoach } = postgresStores(localSandbox);
   const stripe = createDelayedBookingFixture();
   function paymentUnavailable(): never { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); }
   const server = createApiServer({
     store, origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
+    activity, phaseReceipts, postgresCoach,
     booking: {
       store: bookStore,
       paymentsEnabled: localSandbox,

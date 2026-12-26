@@ -15,28 +15,27 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
   const socialAdult = (actor: AccountRecord) => requireAdult(actor, "MINOR_SOCIAL_RESTRICTED");
 
   async function visibleIdentity(actor: AccountRecord, id: string) {
-    if (store.blocked(actor.id, id)) return null;
+    if (await store.blocked(actor.id, id)) return null;
     const account = id === actor.id ? actor : await getAccount(id);
-    return account && !store.blocked(actor.id, id) && screenedAdult(account) ? account : null;
+    return account && screenedAdult(account) && !await store.blocked(actor.id, id) ? account : null;
   }
 
   async function lookUpPost(actor: AccountRecord, id: string, communityOnly = false) {
-    const post = store.post(id);
+    const post = await store.post(id, actor.id);
     if (post?.visibility === "private" && !communityOnly && post.authorId === actor.id) return { post, author: actor };
     if (post?.visibility === "community") {
       const author = await visibleIdentity(actor, post.authorId);
-      if (author && store.post(id) === post) return { post, author };
+      if (author && (await store.post(id, actor.id))?.visibility === "community") return { post, author };
     }
     throw new ApiError("POST_NOT_FOUND");
   }
 
   async function visibleComments(actor: AccountRecord, post: Post) {
-    const comments = await Promise.all(store.comments(post.id).map(async (comment) => {
+    const comments = await Promise.all((await store.comments(post.id, actor.id)).map(async (comment) => {
       const author = await visibleIdentity(actor, comment.authorId);
       return author && { comment, author };
     }));
-    return comments.filter((row) => row !== null)
-      .filter(({ author }) => !store.blocked(actor.id, author.id) && screenedAdult(author));
+    return comments.filter((row) => row !== null);
   }
 
   function commentView({ comment, author }: { comment: Comment; author: AccountRecord }) {
@@ -46,50 +45,53 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
   async function postView(actor: AccountRecord, post: Post, author: AccountRecord) {
     const [kudos, comments] = post.visibility === "community"
       ? await Promise.all([
-        Promise.all(store.kudos(post.id).map((id) => visibleIdentity(actor, id))),
+        Promise.resolve(store.kudos(post.id, actor.id)).then((ids) => Promise.all(ids.map((id) => visibleIdentity(actor, id)))),
         visibleComments(actor, post),
       ]) : [[], []];
-    if (store.post(post.id) !== post || (post.visibility === "community" &&
-        (store.blocked(actor.id, author.id) || !screenedAdult(author)))) throw new ApiError("POST_NOT_FOUND");
-    const visibleKudos = kudos.filter((account) => account !== null)
-      .filter((account) => !store.blocked(actor.id, account.id) && screenedAdult(account));
+    if ((await store.post(post.id, actor.id))?.visibility !== post.visibility || (post.visibility === "community" &&
+        (await store.blocked(actor.id, author.id) || !screenedAdult(author)))) throw new ApiError("POST_NOT_FOUND");
+    const visibleKudos = kudos.filter((account) => account !== null);
     return {
       id: post.id, authorDisplayName: displayName(author), text: post.text, visibility: post.visibility,
       kudosCount: visibleKudos.length, viewerHasKudos: visibleKudos.some((account) => account.id === actor.id),
-      commentCount: comments.filter(({ author }) => !store.blocked(actor.id, author.id) && screenedAdult(author)).length,
+      commentCount: comments.length,
       viewerIsAuthor: actor.id === post.authorId, createdAt: post.createdAt,
     };
   }
 
   return [
-    route("GET", "/sessions", ({ actor, url }) => {
-      const result = page(store.logs(actor.id), dateKey, -1, [actor.id, "sessions"], parse(pageQuery, query(url)));
+    route("GET", "/sessions", async ({ actor, url }) => {
+      const result = page(await store.logs(actor.id), dateKey, -1, [actor.id, "sessions"], parse(pageQuery, query(url)));
       return ok({ ...result, items: result.items.map(logView) });
     }),
     route("POST", "/sessions", async (ctx) => {
       const input = parse(sessionInput, await ctx.readJson());
-      return mutate(ctx, input, () => {
+      return mutate(ctx, input, async () => {
         const log: ActivityLog = {
           id: randomUUID(), ownerId: ctx.actor.id, startsAt: input.startsAt, endsAt: input.endsAt,
           distanceMeters: input.distanceMeters ?? null, caloriesBurned: input.caloriesBurned ?? null,
           createdAt: new Date().toISOString(),
         };
-        store.createLog(log);
-        return created(logView(log), `/api/v1/sessions/${log.id}`);
-      }, { authorize: () => {
-        if ((input.distanceMeters != null || input.caloriesBurned != null) && !store.hasActivityHealthConsent(ctx.actor.id)) {
+        const saved = await store.createLog(log);
+        return created(logView(saved), `/api/v1/sessions/${saved.id}`);
+      }, { referenceOnly: true, restore: async (receipt) => {
+        const log = await store.log(receipt.location!.split("/").at(-1)!, ctx.actor.id);
+        if (!log) throw new ApiError("SESSION_NOT_FOUND");
+        return { ...receipt, body: logView(log) };
+      }, authorize: async () => {
+        if ((input.distanceMeters != null || input.caloriesBurned != null) && !await store.hasActivityHealthConsent(ctx.actor.id)) {
           throw new ApiError("CONSENT_REQUIRED");
         }
       } });
     }),
-    route("GET", "/sessions/:id", ({ actor }, id) => {
-      const log = store.log(parse(uuid, id).toLowerCase());
+    route("GET", "/sessions/:id", async ({ actor }, id) => {
+      const log = await store.log(parse(uuid, id).toLowerCase(), actor.id);
       if (!log || log.ownerId !== actor.id) throw new ApiError("SESSION_NOT_FOUND");
       return ok(logView(log));
     }),
     route("GET", "/feed", async ({ actor, url }) => {
       const filters = parse(pageQuery, query(url));
-      const visible = await Promise.all(store.posts().map(async (post) => {
+      const visible = await Promise.all((await store.posts(actor.id)).map(async (post) => {
         try {
           const { author } = await lookUpPost(actor, post.id);
           return await postView(actor, post, author);
@@ -102,9 +104,8 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
     }),
     route("POST", "/feed", async (ctx) => {
       const input = parse(postInput, await ctx.readJson());
-      return mutate(ctx, input, () => {
-        const post = { ...input, id: randomUUID(), authorId: ctx.actor.id, createdAt: new Date().toISOString() };
-        store.createPost(post);
+      return mutate(ctx, input, async () => {
+        const post = await store.createPost({ ...input, id: randomUUID(), authorId: ctx.actor.id, createdAt: new Date().toISOString() });
         return created({
           ...input, id: post.id, authorDisplayName: displayName(ctx.actor), createdAt: post.createdAt,
           kudosCount: 0, viewerHasKudos: false, viewerIsAuthor: true, commentCount: 0,
@@ -117,23 +118,20 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
     }),
     route("DELETE", "/feed/posts/:id", (ctx, rawId) => {
       const id = parse(uuid, rawId).toLowerCase();
-      return mutate(ctx, null, () => {
-        store.deletePost(id);
+      return mutate(ctx, null, async () => {
+        await store.deletePost(id, ctx.actor.id);
         return noContent;
-      }, { limited: true, authorize: (replay) => {
-        if (!replay && store.post(id)?.authorId !== ctx.actor.id) throw new ApiError("POST_NOT_FOUND");
+      }, { limited: true, authorize: async (replay) => {
+        if (!replay && (await store.post(id, ctx.actor.id))?.authorId !== ctx.actor.id) throw new ApiError("POST_NOT_FOUND");
       } });
     }),
     ...(["PUT", "DELETE"] as const).map((method) => route(method, "/feed/posts/:id/kudos", async (ctx, rawId) => {
       const id = parse(uuid, rawId).toLowerCase();
-      const { post, author } = await lookUpPost(ctx.actor, id, true);
-      return mutate(ctx, null, () => {
-        store.setKudos(id, ctx.actor.id, method === "PUT");
+      return mutate(ctx, null, async () => {
+        await store.setKudos(id, ctx.actor.id, method === "PUT");
         return noContent;
-      }, { limited: true, authorize: () => {
-        if (store.post(id) !== post || store.blocked(ctx.actor.id, author.id) || !screenedAdult(author)) {
-          throw new ApiError("POST_NOT_FOUND");
-        }
+      }, { limited: true, authorize: async () => {
+        await lookUpPost(ctx.actor, id, true);
         if (method === "PUT") socialAdult(ctx.actor);
       } });
     })),
@@ -147,15 +145,11 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
     route("POST", "/feed/posts/:id/comments", async (ctx, rawId) => {
       const id = parse(uuid, rawId).toLowerCase();
       const input = parse(commentInput, await ctx.readJson());
-      const { post, author } = await lookUpPost(ctx.actor, id, true);
-      return mutate(ctx, input, () => {
-        const comment = { ...input, id: randomUUID(), authorId: ctx.actor.id, createdAt: new Date().toISOString() };
-        store.createComment(id, comment);
+      return mutate(ctx, input, async () => {
+        const comment = await store.createComment(id, { ...input, id: randomUUID(), authorId: ctx.actor.id, createdAt: new Date().toISOString() });
         return created(commentView({ comment, author: ctx.actor }));
-      }, { limited: true, authorize: () => {
-        if (store.post(id) !== post || store.blocked(ctx.actor.id, author.id) || !screenedAdult(author)) {
-          throw new ApiError("POST_NOT_FOUND");
-        }
+      }, { limited: true, authorize: async () => {
+        await lookUpPost(ctx.actor, id, true);
         socialAdult(ctx.actor);
       } });
     }),
@@ -163,27 +157,25 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
       const filters = parse(leaderboardQuery, query(url));
       const scope: Scope = filters.clubId ? { clubId: filters.clubId.toLowerCase(), courtName: filters.courtName }
         : { city: filters.city!, state: filters.state! };
-      const ratings = store.ranked(scope);
+      const ratings = await store.ranked(scope, actor.id);
       if (!ratings) throw new ApiError("LEADERBOARD_SCOPE_NOT_FOUND");
       const eligible = await Promise.all(ratings.map(async (entry) => {
         const account = await visibleIdentity(actor, entry.playerId);
-        return account && { ...entry, account };
+        return account && await store.visible(entry.playerId) && !await store.blocked(actor.id, entry.playerId) && { ...entry, account };
       }));
-      const ranked = eligible.filter((entry) => entry !== null)
-        .filter((entry) => store.visible(entry.playerId) && !store.blocked(actor.id, entry.playerId) &&
-          screenedAdult(entry.account))
+      const ranked = eligible.filter((entry) => entry !== null && entry !== false)
         .sort((a, b) => b.courtsideRating - a.courtsideRating || a.playerId.localeCompare(b.playerId))
         .map((entry, index) => ({ ...entry, rank: index + 1 }));
       const result = page(ranked, (row) => [row.courtsideRating, row.playerId], -1, [actor.id, "leaderboard", scope], filters);
       return ok({ ...result, items: result.items.map(({ account, rank, courtsideRating }) =>
         ({ displayName: displayName(account), rank, courtsideRating })) });
     }),
-    route("GET", "/leaderboards/me/visibility", ({ actor }) =>
-      ok({ visible: screenedAdult(actor) && store.visible(actor.id) })),
+    route("GET", "/leaderboards/me/visibility", async ({ actor }) =>
+      ok({ visible: screenedAdult(actor) && await store.visible(actor.id) })),
     route("PUT", "/leaderboards/me/visibility", async (ctx) => {
       const input = parse(visibilityInput, await ctx.readJson());
-      return mutate(ctx, input, () => {
-        store.setVisible(ctx.actor.id, input.visible);
+      return mutate(ctx, input, async () => {
+        await store.setVisible(ctx.actor.id, input.visible);
         return ok(input);
       }, { authorize: () => {
         if (input.visible) requireAdult(ctx.actor, "MINOR_LEADERBOARD_RESTRICTED");

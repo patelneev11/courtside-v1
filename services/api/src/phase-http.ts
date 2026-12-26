@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { z } from "zod";
-import type { ActivityStore, Reply } from "./db/activity-store.js";
+import type { PhaseReceipts, Reply } from "./db/activity-store.js";
 import type { AccountRecord } from "./db/types.js";
 import { ApiError } from "./schemas/auth.js";
 
@@ -44,10 +44,11 @@ export function requireAdult(actor: AccountRecord, minor: MinorCode) {
 }
 
 const receiptLifetimeMs = 24 * 60 * 60 * 1000;
-export function mutations(store: ActivityStore, rateLimit: (actor: string) => number) {
+export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => number) {
   return async (
     ctx: Context, input: unknown, execute: (scope: string) => Reply | Promise<Reply>,
-    options: { limited?: boolean; authorize?: (replay?: Reply) => void; rateLimit?: (actor: string) => number } = {},
+    options: { limited?: boolean; authorize?: (replay?: Reply) => void | Promise<void>;
+      referenceOnly?: boolean; restore?: (receipt: Reply) => Promise<Reply>; rateLimit?: (actor: string) => number } = {},
   ) => {
     const key = ctx.request.headers["idempotency-key"];
     if (typeof key !== "string" || !key.length || key.length > 255) throw new ApiError("VALIDATION_ERROR");
@@ -56,33 +57,40 @@ export function mutations(store: ActivityStore, rateLimit: (actor: string) => nu
       JSON.stringify([ctx.actor.id, ctx.request.method, ctx.url.pathname.toLowerCase(), key]),
     ).digest("hex");
     const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const receipt = store.receipt(scope, now);
-    options.authorize?.(receipt?.response);
-    if (receipt) {
-      if (fingerprint !== receipt.fingerprint || (receipt.response?.expiresAt ?? Infinity) <= now) {
-        throw new ApiError("IDEMPOTENCY_CONFLICT");
+    const run = async () => {
+      const pending = store.receipt(scope, now);
+      const receipt = pending instanceof Promise ? await pending : pending;
+      const authorized = options.authorize?.(receipt?.response);
+      if (authorized) await authorized;
+      if (receipt) {
+        if (fingerprint !== receipt.fingerprint || (receipt.response?.expiresAt ?? Infinity) <= now) {
+          throw new ApiError("IDEMPOTENCY_CONFLICT");
+        }
+        if (!receipt.response) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
+        return store.atomic && options.restore ? options.restore(receipt.response) : receipt.response;
       }
-      if (!receipt.response) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
-      return receipt.response;
-    }
-    if (options.limited) {
-      const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
-      if (retry) {
-        ctx.response.setHeader("Retry-After", retry);
-        throw new ApiError("RATE_LIMITED");
+      if (options.limited) {
+        const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
+        if (retry) {
+          ctx.response.setHeader("Retry-After", retry);
+          throw new ApiError("RATE_LIMITED");
+        }
       }
-    }
-    store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });
-    try {
-      const response = await execute(scope);
-      store.saveReceipt(scope, {
-        fingerprint, response, expiresAt: Date.now() + receiptLifetimeMs,
-      });
-      return response;
-    } catch (error) {
-      store.clearReceipt(scope);
-      throw error;
-    }
+      const reservation = store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });
+      if (reservation) await reservation;
+      try {
+        const response = await execute(scope);
+        await store.saveReceipt(scope, {
+          fingerprint, response: store.atomic && options.referenceOnly ? { ...response, body: undefined } : response,
+          expiresAt: Date.now() + receiptLifetimeMs,
+        });
+        return response;
+      } catch (error) {
+        await store.clearReceipt(scope);
+        throw error;
+      }
+    };
+    return store.atomic ? store.atomic(ctx.actor.id, `phase:${ctx.request.method}:${ctx.url.pathname.toLowerCase()}`, scope, run) : run();
   };
 }
 export type Mutate = ReturnType<typeof mutations>;

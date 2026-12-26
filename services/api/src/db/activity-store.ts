@@ -10,27 +10,32 @@ export type Scope = { city: string; state: string } | { clubId: string; courtNam
 export type VerifiedRating = { playerId: string; courtsideRating: number };
 export type Reply = { status: number; body?: unknown; location?: string; expiresAt?: number };
 export type Receipt = { fingerprint: string; response?: Reply; expiresAt: number };
+type Stored<T> = T | Promise<T>;
 
 export interface ActivityStore {
-  hasActivityHealthConsent(userId: string): boolean;
-  blocked(a: string, b: string): boolean;
-  logs(ownerId: string): ActivityLog[];
-  log(id: string): ActivityLog | undefined;
-  createLog(log: ActivityLog): void;
-  posts(): Post[];
-  post(id: string): Post | undefined;
-  createPost(post: Post): void;
-  deletePost(id: string): void;
-  kudos(postId: string): string[];
-  setKudos(postId: string, authorId: string, present: boolean): void;
-  comments(postId: string): Comment[];
-  createComment(postId: string, comment: Comment): void;
-  ranked(scope: Scope): VerifiedRating[] | undefined;
-  visible(userId: string): boolean;
-  setVisible(userId: string, visible: boolean): void;
-  receipt(key: string, now: number): Receipt | undefined;
-  saveReceipt(key: string, receipt: Receipt): void;
-  clearReceipt(key: string): void;
+  hasActivityHealthConsent(userId: string): Stored<boolean>;
+  blocked(a: string, b: string): Stored<boolean>;
+  logs(ownerId: string): Stored<ActivityLog[]>;
+  log(id: string, actorId: string): Stored<ActivityLog | undefined>;
+  createLog(log: ActivityLog): Stored<ActivityLog>;
+  posts(actorId: string): Stored<Post[]>;
+  post(id: string, actorId: string): Stored<Post | undefined>;
+  createPost(post: Post): Stored<Post>;
+  deletePost(id: string, actorId: string): Stored<void>;
+  kudos(postId: string, actorId: string): Stored<string[]>;
+  setKudos(postId: string, authorId: string, present: boolean): Stored<void>;
+  comments(postId: string, actorId: string): Stored<Comment[]>;
+  createComment(postId: string, comment: Comment): Stored<Comment>;
+  ranked(scope: Scope, actorId: string): Stored<VerifiedRating[] | undefined>;
+  visible(userId: string): Stored<boolean>;
+  setVisible(userId: string, visible: boolean): Stored<void>;
+}
+
+export interface PhaseReceipts {
+  atomic?<T>(ownerId: string, operation: string, scope: string, work: () => Promise<T>): Promise<T>;
+  receipt(key: string, now: number): Stored<Receipt | undefined>;
+  saveReceipt(key: string, receipt: Receipt): Stored<void>;
+  clearReceipt(key: string): Stored<void>;
 }
 
 export class MemoryActivityStore implements ActivityStore {
@@ -64,11 +69,11 @@ export class MemoryActivityStore implements ActivityStore {
 
   logs(ownerId: string) { return [...this.sessions.values()].filter((log) => log.ownerId === ownerId); }
   log(id: string) { return this.sessions.get(id); }
-  createLog(log: ActivityLog) { this.sessions.set(log.id, log); }
+  createLog(log: ActivityLog) { this.sessions.set(log.id, log); return log; }
 
   posts() { return [...this.feed.values()]; }
   post(id: string) { return this.feed.get(id); }
-  createPost(post: Post) { this.feed.set(post.id, post); }
+  createPost(post: Post) { this.feed.set(post.id, post); return post; }
   deletePost(id: string) {
     this.feed.delete(id);
     this.reactions.delete(id);
@@ -89,6 +94,7 @@ export class MemoryActivityStore implements ActivityStore {
     const thread = this.comments(id);
     thread.push(comment);
     this.threads.set(id, thread);
+    return comment;
   }
 
   ranked(scope: Scope) { return this.rankings.get(JSON.stringify(scope)); }

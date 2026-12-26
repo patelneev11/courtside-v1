@@ -325,7 +325,7 @@ it("does not show or load the Coach Dashboard for a player even if a coach profi
   render(<AppShell><CoachDashboard /></AppShell>);
   const nav = await screen.findByRole("navigation");
   await screen.findByRole("heading", { name: "Coach access" });
-  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Feed", "Profile"]);
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Feed", "AI Coach", "Profile"]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/profiles/coach/me"))).toBe(false);
 });
 

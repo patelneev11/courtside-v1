@@ -7,19 +7,20 @@ These rules apply to every spec in this folder.
 | [Foundation](foundation.md) | Web and mobile sign-up, sign-in and role onboarding |
 | [Book and Profile](book-and-profile.md) | Courts, coaches, classes, payments, confirmations and player profile |
 | [Play and Gauntlet](play-and-gauntlet.md) | Play, leagues, match scheduling, score confirmation and Gauntlet |
-| [Feed and Ratings](feed-and-ratings.md) | Activity, court sessions, Courtside Elo, leaderboards and minor privacy |
+| [Feed and Ratings](feed-and-ratings.md) | Posts, private sessions, Courtside Elo, leaderboards and safety |
 | [AI Coach and Classes](ai-coach-and-classes.md) | Clip upload, analysis and feedback, coach class management and payouts |
 
-Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). The shared components follow `packages/ui` on `main`, including the primitives from [PR #5](https://github.com/patelneev11/courtside-v1/pull/5). Auth fields, limits and error codes follow the API contract in [PR #11](https://github.com/patelneev11/courtside-v1/pull/11).
+Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). Use the [OpenAPI contract](../api/openapi.yaml) and [competition, activity and coaching API notes](../api/phase-3-5-design.md) from [PR #24](https://github.com/patelneev11/courtside-v1/pull/24), alongside the auth contract from [PR #11](https://github.com/patelneev11/courtside-v1/pull/11). Shared UI follows [`packages/ui`](../../packages/ui/README.md): primitives from [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), and `Logo`, `Icon`, [typography and motion tokens](../../packages/ui/src/tokens/index.ts) from [PR #37](https://github.com/patelneev11/courtside-v1/pull/37).
 
 ## Components and tokens
 
-Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`, `Modal`, `Sheet`, `Tabs`, `RatingBadge`, `Pill`, `Avatar`, `EmptyState`. Use `Modal` for dialog patterns and `Sheet` for bottom sheets.
+Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`, `Modal`, `Sheet`, `Tabs`, `RatingBadge`, `Pill`, `Avatar`, `EmptyState`, `Logo`, `Icon`. Use `Modal` for dialog patterns and `Sheet` for bottom sheets.
 
 | Use | Value |
 | --- | --- |
-| Page title (one per screen) | `Text variant="display"` (web `h1`) |
-| Section title / card title | `heading` (`h2`) / `subheading` (`h3`) |
+| Page title (one per screen) | `display` (40/44) or `hero` (56/60) for a prominent title; both are web `h1` |
+| Section title / card title | `heading` (28/34, web `h2`) / `subheading` (20/28, web `h3`) |
+| Eyebrow above a title | `kicker` (12/16); not a heading |
 | Body, field label, helper | `body`, `label`, `caption` |
 | UTR, NTRP, Courtside rating, biometric and biomechanical readings | `metric` (JetBrains Mono). Prices, times and dates stay in Inter. |
 | Spacing | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32 |
@@ -28,6 +29,10 @@ Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): 
 | Colors | `background`, `surface`, `primary`, `accent`, `text`, `textSecondary`, `border`, `error`, `onPrimary`, `onAccent` |
 
 Do not hard-code hex values. The app passes `mode="light"` or `"dark"` to `ThemeProvider`, following the system setting.
+
+- **Logo:** `full`, `emblem`, `wordmark` or `lockup`; sizes `sm`/`md`/`lg` (36/56/88). The wordmark uses the serif brand stack: Georgia, Iowan Old Style, Times New Roman, serif (system serif on Android).
+- **Icon:** `sm`/`md`/`lg` (16/20/24). Decorative by default; pass `accessibilityLabel` only for a standalone meaningful image. Label icon-only buttons on the button itself and keep the shared touch target. The [20-icon registry](../../packages/ui/src/tokens/icons.ts) is `calendar`, `clock`, `mapPin`, `search`, `user`, `users`, `trophy`, `court`, `racquet`, `tennisBall`, `video`, `sparkles`, `check`, `chevronRight`, `chevronDown`, `plus`, `close`, `bell`, `settings`, `arrowRight`.
+- **Motion:** use `@courtside/ui/tokens`'s `motion`: `instant` 80, `fast` 150, `normal` 240, `slow` 380, `expressive` 520 ms; `standard`, `emphasize`, `exit`, `spring` easing; `snappy` and `gentle` springs. Web `ThemeProvider` disables its component motion on `prefers-reduced-motion`; custom web motion must honor it too. Native screens must read the platform preference and apply `reducedMotion` (0 ms, linear) explicitly.
 
 `Button`: one `primary` per view; `secondary` for alternatives; `ghost` for Back, Cancel and text actions.
 
@@ -48,7 +53,10 @@ Gap between cards is `lg`; between sections, `xxl`.
 Every screen lists five states: **empty**, **loading**, **error**, **success** and **locked by tier**. "N/A" means the state cannot occur there.
 
 - **Loading:** keep the title and filters visible. Show a text status ("Loading courts…"), announced once. Skeletons are decorative and hidden from screen readers. A submitting button uses `loading` and changes its label ("Signing in").
-- **Error:** `Alert variant="error"` next to what failed. Map stable error codes and recognized structured details to local copy; never show raw provider or server messages. Keep what the user typed unless the flow requires clearing it. Offer a retry only when safe.
+- **Error:** `Alert variant="error"` next to what failed. For `{error: {code, message, details, requestId}}`, map `code` and recognized `details` to local copy and keep `requestId` for support; never show raw server or provider messages. Keep what the user typed unless the flow requires clearing it. Scoped 404s use the same unavailable view for unknown, non-owned, blocked and otherwise hidden objects, without saying why.
+- **Pagination:** use opaque, actor- and filter-bound `nextCursor` values with the same endpoint and filters. `limit` is 1–100 (default 20). Reset when filters or actor change; keep loaded rows if a later page fails.
+- **Writes:** cookie-authenticated writes require an allowlisted `Origin` and the session-bound `X-CSRF-Token`. Bearer-authenticated requests are exempt from these CSRF requirements, not from authorization.
+- **Retry:** where the operation takes `Idempotency-Key`, reuse the same key for the same actor, operation, target and unchanged request after an interrupted attempt; use a new key for an intentional new attempt or where the API requires it after expiry. The server checks the request fingerprint, rechecks authorization before replay and keeps completed outcomes replayable for at least 24 hours. For `IDEMPOTENCY_IN_PROGRESS`, recover the existing attempt; for `IDEMPOTENCY_CONFLICT`, don't blindly retry. Honor `Retry-After` for `RATE_LIMITED`. Keep private reads and capability URLs out of caches and logs.
 - **Offline before submit or during a read:** "You're offline. Check your connection and try again." Button: "Try again". Payment is never queued. If a booking attempt may already have reached the server or Stripe, use [Payment and booking recovery](book-and-profile.md#payment-and-booking-recovery), not the generic retry action.
 - **Session expired** (signed-in screens): go to Sign in with "Sign in again to continue.", then return to the same screen. No booking or charge is retried automatically; recover any unresolved attempt before offering a new one.
 - **Locked by tier:** only when the API says so. Keep the item visible with a `Badge` naming the tier, one sentence on what it unlocks, and "See plans" only when a catalog exists. Otherwise offer current plan details and a way back. Clients never decide entitlements. Features deferred to v2 are hidden, not locked.
@@ -101,11 +109,11 @@ These additions are still needed; apps should not build their own copies. Names 
 | `Text`: secondary tone | Standalone secondary text | Foundation |
 | `Skeleton` | Loading placeholders | Book |
 | `Progress` | Labelled determinate upload progress and indeterminate status on web and native | AI Coach |
-| `TextArea` | Labelled multiline notes with accessible errors | Session logging |
+| `TextArea` | Labelled multiline text with accessible errors | Feed posts, comments and safety reports |
 
 ## Open decisions
 
-Screens must not guess these. Each needs an answer before the affected part is built.
+Screens must not guess unresolved policy. Where the pilot contract settles behavior, follow it without waiting for future scope.
 
 | # | Question | Owner | Spec behavior until answered |
 | --- | --- | --- | --- |
@@ -117,9 +125,9 @@ Screens must not guess these. Each needs an answer before the affected part is b
 | 6 | Native tier upgrades use store billing (ADR 0004, founder gate). | Founder | Show the current plan only until catalog support and approval; no purchase controls until billing is supported and approved. |
 | 7 | Should a refused under-13 applicant be blocked from retrying with another date? PR #11 defines no retry block. | Security & Privacy | No retry link; no device marker is stored. |
 | 8 | Accounts created before age screening need a recheck (PR #11 denies them lessons, classes and coach publishing with `AGE_INELIGIBLE`). No recheck endpoint or screen exists. | Architect, Security & Privacy | Not designed. |
-| 9 | League entry and division rules, match format and confirmation window, dispute/review and expiry actions, and Gauntlet entry and progression rules. | Competition, CEO | Render only API-provided rules, windows and actions. No UI-calculated standings or advancement. |
-| 10 | Can ages 13–17 participate in interactive fixtures without exposing their participation? What guardian consent or public opt-in, if any, is permitted? | Security & Privacy, Founder | Profiles and feeds stay private. No disclosure to other players, public rankings or opt-in control; no fixture that would expose participation. |
-| 11 | Which verified results, eligibility rules and tie handling determine each city or club leaderboard? | Activity & Social, Competition | Use only server-authorized rows and ranks. No client ranking or score inclusion rules. |
-| 12 | What clip formats, size/duration limits, tier quotas and retry quota effects are approved? | AI, Founder | No numeric limits or quota promises in the client. Upload needs API limits; show only API-authorized actions. |
-| 13 | Which recurrence and waitlist operations, roster fields (including any minor-related handling), and class-code lifecycle are supported? | Coach app, Backend, Security & Privacy | Show only approved, API-authorized actions and data. No minor participation in rosters pending approval. |
-| 14 | What payout timing and status explanations are approved for each launch region? | Payments, Founder | Show only returned status and dates. Do not estimate deposit timing. |
+| 9 | Settled for the pilot: league enrollment, independent score reports and Gauntlet runs. | Competition, CEO | PR #24 owns placement, match format, review and progression. No waitlist, separate confirm/dispute controls or expiry window in the contract. |
+| 10 | Settled for the pilot: screened-adult competition, community sharing and leaderboard opt-in. Future minor participation or consent policy is not approved. | Security & Privacy, Founder | Minors and unscreened players retain private activity and rating history; do not offer public opt-in or reveal participation. |
+| 11 | Settled for the pilot: city, club and court rankings use verified venue-attributed play and separate opt-in. | Activity & Social, Competition | Use server-authorized rows and ranks, including any tie handling; do not compute rank or inclusion in the client. |
+| 12 | Open: approved clip formats, numeric size/duration limits and tier quotas. | AI, Founder | PR #24 defines admission and retry semantics, not numeric limits or allowance promises. Use approved configuration when available. |
+| 13 | Deferred: recurrence, waitlist, edit/cancel, and code redisplay or rotation. | Coach app, Backend, Security & Privacy | PR #24 defines single-occurrence create, a code on invite-only creation and an owner-only confirmed roster. No controls for deferred operations. |
+| 14 | Open: payout timing and status explanations per launch region. | Payments, Founder | Show the returned status and dates; do not infer a deposit date or promise arrival. |

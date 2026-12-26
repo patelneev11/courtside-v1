@@ -68,6 +68,22 @@ export type FeedPost = {
 export type CreateFeedCommentInput = { text: string };
 export type FeedComment = CreateFeedCommentInput & { id: string; authorDisplayName: string; createdAt: string };
 export type Page<T> = { items: T[]; nextCursor: string | null };
+export type CreateClipUploadInput = { contentType: string; sizeBytes: number };
+export type ClipUpload = { id: string; uploadUrl: string; contentType: string; expiresAt: string };
+export type ClipJob = {
+  id: string; uploadId: string; status: "queued" | "running" | "succeeded" | "failed" | "expired";
+  admittedAt: string; deadlineAt: string; finishedAt: string | null;
+  failureCode: "ANALYSIS_FAILED" | "DEADLINE_EXCEEDED" | "CONSENT_REVOKED" | null;
+};
+export type ClipHudFrame = {
+  offsetMs: number; points: { landmark: string; x: number; y: number }[];
+  angles: { joint: string; degrees: number }[]; racketHeadSpeedMps: number | null;
+};
+export type ClipStrokeMarker = { offsetMs: number; phase: "unit_turn" | "contact" | "follow_through" };
+export type ClipFeedback = {
+  jobId: string; summary: string; recommendations: string[]; playbackUrl: string; playbackExpiresAt: string;
+  hud: { durationMs: number; frames: ClipHudFrame[]; markers: ClipStrokeMarker[] };
+};
 type Pagination = { cursor?: string; limit?: number };
 type Location = { city?: string; state?: string };
 
@@ -102,7 +118,58 @@ async function writeJson<T>(...args: Parameters<typeof write>): Promise<T> {
 
 const byId = (path: string, id: string) => `${path}/${encodeURIComponent(id)}`;
 
+export async function uploadAiCoachClip(upload: ClipUpload, file: Blob, signal: AbortSignal, onProgress: (percent: number) => void) {
+  const url = new URL(upload.uploadUrl);
+  if (!upload.uploadUrl.startsWith("https://") || url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid clip upload URL");
+  signal.throwIfAborted();
+  if (url.origin === window.location.origin) {
+    const result = await fetch(url, {
+      method: "PUT", body: file, headers: { "Content-Type": upload.contentType }, credentials: "omit", signal,
+    });
+    if (!result.ok) throw new Error("Clip upload failed");
+    return;
+  }
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const failed = () => reject(new Error("Clip upload failed"));
+    xhr.open("PUT", url.href);
+    xhr.withCredentials = false;
+    xhr.setRequestHeader("Content-Type", upload.contentType);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress(Math.round(100 * event.loaded / event.total));
+    };
+    xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : failed();
+    xhr.onerror = failed;
+    xhr.onabort = () => reject(signal.reason);
+    xhr.onloadend = () => signal.removeEventListener("abort", abort);
+    signal.addEventListener("abort", abort, { once: true });
+    try { xhr.send(file); } catch (error) {
+      signal.removeEventListener("abort", abort);
+      reject(error);
+    }
+  });
+}
+
 export const api = {
+  grantAiCoachConsent: async (input: { policyVersion: string; video: true; health: true }, key: string) => {
+    await write("/ai-coach/consent", "PUT", input, key);
+  },
+  revokeAiCoachConsent: async (key: string) => {
+    await write("/ai-coach/consent", "DELETE", undefined, key);
+  },
+  createAiCoachClipUpload: (input: CreateClipUploadInput, key: string) =>
+    writeJson<ClipUpload>("/ai-coach/clips/uploads", "POST", input, key),
+  deleteAiCoachClip: async (id: string, key: string) => {
+    await write(byId("/ai-coach/clips", id), "DELETE", undefined, key);
+  },
+  createAiCoachClipJob: (input: { uploadId: string }, key: string) =>
+    writeJson<{ jobId: string }>("/ai-coach/jobs", "POST", input, key),
+  getAiCoachClipJob: (id: string) => get<ClipJob>(byId("/ai-coach/jobs", id)),
+  deleteAiCoachClipJob: async (id: string, key: string) => {
+    await write(byId("/ai-coach/jobs", id), "DELETE", undefined, key);
+  },
+  getAiCoachClipFeedback: (id: string) => get<ClipFeedback>(`${byId("/ai-coach/jobs", id)}/feedback`),
   me: () => get<Account>("/me"),
   updateMe: (input: { name?: string | null; image?: string | null }) => writeJson<Account>("/me", "PATCH", input),
   entitlements: () => get<Entitlements>("/me/entitlements"),

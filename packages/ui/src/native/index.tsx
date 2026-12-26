@@ -302,6 +302,10 @@ export type NativeModalProps = ModalProps & { returnFocusRef?: RefObject<NativeF
 
 function focusAccessibilityNode(node: NativeFocusTarget | undefined) {
   if (node == null) return;
+  if (Platform.OS === "web") {
+    if (typeof node === "object" && "focus" in node && typeof node.focus === "function") node.focus();
+    return;
+  }
   const handle = findNodeHandle(node);
   if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
 }
@@ -337,7 +341,7 @@ function Overlay({
           borderWidth: 1, borderColor: theme.border, gap: spacing.md,
         }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md }}>
-            <NativeText ref={heading} accessible accessibilityRole="header"
+            <NativeText ref={heading} accessible accessibilityRole="header" {...(Platform.OS === "web" ? { tabIndex: -1 } : {})}
               style={{ ...textStyle("subheading"), color: theme.text, flex: 1 }}>{title}</NativeText>
             <Pressable
               accessibilityRole="button" accessibilityLabel={closeLabel} onPress={onClose}

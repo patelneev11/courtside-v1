@@ -3,6 +3,9 @@
 Migration 0001 creates the `app` schema on PostgreSQL (including local Supabase).
 Migration 0002 adds venues, slot holds and bookings, coaching, verified reviews, payments,
 refunds, memberships and the virtual bag.
+Migration 0003 adds competition (leagues, matches, standings, Gauntlet, partner matching, ratings,
+Honor Scores, blocks and reports), activity and social (session logs, feed, follows, challenges,
+court leaderboards) and AI Coach (consent, connected apps, clips, jobs, analyses, drills, workouts).
 Run these commands from `packages/db` against a disposable sandbox database only.
 The connection applying the migration needs permission to create roles and schema objects
 and to install the trusted `btree_gist` extension if it is absent;
@@ -11,18 +14,21 @@ fixture loading needs a local administrative role that can bypass forced RLS.
 ```sh
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.up.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0003_pilot_city_compete_social_ai_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.sql
 ```
 
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.
 Set `DATABASE_URL` to test a **fresh, disposable local database** using `psql` instead.
-The test applies both migrations, loads the northwest Chicago suburbs fixtures twice, asserts
-RLS, rolls back in reverse order and reapplies both migrations. The external database is left
-with unseeded `app` tables. Rolling back both migrations removes the schema and its grants,
-leaving the cluster-wide group roles in place.
+The test applies all three migrations, loads the northwest Chicago suburbs fixtures twice, asserts
+RLS, checks that rolling back 0003 restores the 0002 schema, rolls back the rest in reverse order
+and reapplies all three. The external database is left with unseeded `app` tables. Rolling back
+every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
 
 ## Backend handoff
 
@@ -110,3 +116,18 @@ Players can submit verified review drafts after completing a lesson or attending
 The service checks attendance for invite-only classes, moderates comments and approves publication.
 Coaches cannot read unpublished reviews about them. Players can edit drafts but cannot edit a
 published review until it is unpublished.
+
+For Compete, Activity and AI Coach queries, use explicit columns here too. Signed-in adults see
+open Gauntlet posts; matches, standings and brackets are limited to participants. The server
+pairs players, settles disputed or expired score confirmations, and writes standings, brackets,
+ratings, Honor Score averages (readable once a player has five ratings) and leaderboard entries
+(opted-in adults only). Partner locations are coarse and readable only by their owner and the
+service role. Minors' feed posts are always `only_me`, and minors and adults are never matched.
+The server also maintains `app.club_memberships`, which gates `club` posts.
+
+Health metrics need an active `health_data` consent and are never readable by
+`courtside_service`. Clip uploads, analysis jobs and results need an active `video_analysis`
+consent. `app.ai_coach_jobs` is also the outbox (`published_at`). Policy helpers
+live in the `app_private` schema, which runtime roles cannot use directly.
+
+Video feedback needs a current `video_analysis` grant from a screened adult: clips record the grant they were uploaded under, so a new grant does not restore older results. Owners call `app.delete_clip` or `app.delete_ai_coach_job` to hide rows and mark them for purge. After removing the stored object, `courtside_service` calls `app.purge_clip` (or `app.purge_ai_coach_job`), which removes the storage key and derived results but keeps the job's cost and quota accounting. Each match participant files one score report; the service settles the reports. A new schedule proposal replaces the pending one. A block in either direction hides shared pairings, matches, reports, proposals and partner requests. Feed posts default to `only_me`.

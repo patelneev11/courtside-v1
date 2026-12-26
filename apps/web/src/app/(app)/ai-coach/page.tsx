@@ -1,5 +1,6 @@
-import { Placeholder } from "@/components/Placeholder";
+import { AiCoach } from "@/components/AiCoach";
+import { configuredClipPolicy } from "@/lib/ai-coach";
 
 export default function Page() {
-  return <Placeholder title="AI Coach" body="Your training insights will appear here." />;
+  return <AiCoach policy={configuredClipPolicy()} />;
 }

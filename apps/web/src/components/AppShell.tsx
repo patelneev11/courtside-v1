@@ -10,7 +10,7 @@ import { Feedback, useResource } from "./Phase2";
 import "./phase2.css";
 
 const navigation = [
-  ["Book", "/book"], ["Feed", "/feed"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
+  ["Book", "/book"], ["Feed", "/feed"], ["AI Coach", "/ai-coach"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
 ] as const;
 
 const AccountContext = createContext<Account | null>(null);

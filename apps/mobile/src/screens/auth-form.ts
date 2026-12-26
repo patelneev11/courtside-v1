@@ -1,15 +1,14 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "../api/auth";
 
-type Field = "name" | "email" | "password" | "dateOfBirth" | "role";
+type Field = "name" | "email" | "password" | "dateOfBirth";
 type FieldErrors = Partial<Record<Field, string>>;
-const orderedFields: Field[] = ["name", "email", "password", "dateOfBirth", "role"];
+const orderedFields: Field[] = ["name", "email", "password", "dateOfBirth"];
 const invalidEmail = "Enter an email address, like name@example.com.";
 
 export const passwordHelp = "Use 12–128 characters.";
-export const birthDateHelp = "Use YYYY-MM-DD. We use this to check age eligibility.";
+export const birthDateHelp = "We use your date of birth to check age eligibility.";
 export const ageIneligibleMessage = "You must be at least 13 to create a Courtside account.";
-export const nameError = (value: string) => value.trim() ? undefined : "Enter your name.";
 export function passwordError(value: string, form: "signup" | "login") {
   if (!value) return "Enter your password.";
   const length = [...value].length;
@@ -28,7 +27,7 @@ export function birthDateError(value: string) {
       return value > todayLocal ? "Date of birth can't be in the future." : undefined;
     }
   }
-  return "Enter a valid date in YYYY-MM-DD format.";
+  return "Enter a valid month, day and four-digit year.";
 }
 export function emailError(email: string, form: "signup" | "login") {
   if (!email.trim()) return form === "login" ? "Enter your email." : invalidEmail;
@@ -68,7 +67,6 @@ function validationFields(error: unknown, activeFields: Field[]): FieldErrors {
     email: invalidEmail,
     password: "Check your password and try again.",
     dateOfBirth: "Check your date of birth and try again.",
-    role: "Choose player or coach.",
   };
   return Object.fromEntries(activeFields.filter((key) => Object.hasOwn(values, key)).map((key) => [key, messages[key]]));
 }

@@ -9,6 +9,7 @@ REVOKE SELECT (home_city, home_state) ON app.player_profiles FROM courtside_serv
 DROP POLICY idempotency_keys_service_release_in_progress ON app.idempotency_keys;
 
 DROP TABLE app.ai_coach_spend_ledger;
+DROP FUNCTION app_private.clear_ai_coach_spend_ledger_links();
 DROP INDEX app.ai_coach_jobs_retry_idx;
 ALTER TABLE app.ai_coach_jobs
   DROP COLUMN next_retry_at,

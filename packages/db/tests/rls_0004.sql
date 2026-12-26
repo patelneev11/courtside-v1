@@ -42,6 +42,11 @@ INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint,
   ('00000000-0000-4000-8000-000000000001', 'store-test', 'old-complete', 'test',
     200, '{}', now() - interval '2 days', now() - interval '25 hours');
 
+INSERT INTO app.users (id, email, is_minor, age_screened_at) VALUES
+  ('40000000-0000-4000-8000-000000000001', 'consent-minor@example.test', true, now()),
+  ('40000000-0000-4000-8000-000000000002', 'consent-unscreened@example.test', false, NULL),
+  ('40000000-0000-4000-8000-000000000003', 'ledger-deletion@example.test', false, now());
+
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '00000000-0000-4000-8000-000000000001';
 
@@ -72,6 +77,8 @@ BEGIN
   PERFORM pg_temp.expect_error(format(grant_sql, ''), '23514');
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.consent_records
     WHERE purpose = ''ai_coach_health_data'' AND consumed_grant_key = ''test-grant'' AND revoked_at IS NULL', 1);
+  PERFORM pg_temp.expect_error('UPDATE app.consent_records SET consumed_grant_key = ''changed''
+    WHERE purpose = ''ai_coach_health_data''', '42501');
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.session_health_metrics WHERE provider = ''manual''', 0);
   PERFORM pg_temp.expect_rows('DELETE FROM app.session_health_metrics WHERE provider = ''manual''', 0);
   PERFORM pg_temp.expect_error('INSERT INTO app.session_health_metrics (session_id, player_id, provider)
@@ -80,6 +87,20 @@ BEGIN
     VALUES (app.current_user_id(), ''health_connect'')', '42501');
   UPDATE app.consent_records SET revoked_at = now() WHERE purpose = 'ai_coach_health_data';
   PERFORM pg_temp.expect_error(format(grant_sql, 'test-grant'), '23505');
+END;
+$$;
+
+DO $$
+DECLARE
+  subject text;
+BEGIN
+  FOREACH subject IN ARRAY ARRAY['40000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000002']
+  LOOP
+    PERFORM set_config('app.current_user_id', subject, true);
+    PERFORM pg_temp.expect_error('INSERT INTO app.consent_records
+      (user_id, purpose, policy_version, consumed_grant_key)
+      VALUES (app.current_user_id(), ''ai_coach_health_data'', ''v1'', ''denied-grant'')', '42501');
+  END LOOP;
 END;
 $$;
 \echo 'PASS: manual health metrics keep owner and consent RLS; AI Coach health grant stays separate and cannot be reused'
@@ -92,6 +113,8 @@ DECLARE
   owner_id constant uuid := '00000000-0000-4000-8000-000000000001';
   other_id constant uuid := '00000000-0000-4000-8000-000000000002';
   job_id constant uuid := '41900000-0000-4000-8000-000000000001';
+  deleted_user_job constant uuid := '41900000-0000-4000-8000-000000000002';
+  deleted_user constant uuid := '40000000-0000-4000-8000-000000000003';
   job_sql constant text :=
     'INSERT INTO app.ai_coach_jobs (id, user_id, kind, idempotency_key, deadline_at,
       admitted_daily_limit_microusd, admitted_monthly_limit_microusd)
@@ -103,7 +126,11 @@ BEGIN
   PERFORM pg_temp.expect_error('SELECT 1 FROM app.session_health_metrics WHERE provider = ''manual''', '42501');
   PERFORM pg_temp.expect_error(format(job_sql, job_id, owner_id, -1, 10000), '23514');
   PERFORM pg_temp.expect_error(format(job_sql, job_id, owner_id, 1000, -1), '23514');
+  PERFORM pg_temp.expect_error(format(job_sql, job_id, owner_id, NULL, 10000), '23514');
+  PERFORM pg_temp.expect_error(format(job_sql, job_id, owner_id, 1000, NULL), '23514');
+  PERFORM pg_temp.expect_error(format(job_sql, job_id, owner_id, 1000, 999), '23514');
   PERFORM pg_temp.expect_rows(format(job_sql, job_id, owner_id, 1000, 10000), 1);
+  PERFORM pg_temp.expect_rows(format(job_sql, deleted_user_job, deleted_user, NULL, NULL), 1);
   PERFORM pg_temp.expect_error(format('UPDATE app.ai_coach_jobs SET next_retry_at = admitted_at - interval ''1 second''
     WHERE id = %L', job_id), '23514');
   PERFORM pg_temp.expect_rows(format('UPDATE app.ai_coach_jobs SET next_retry_at = admitted_at + interval ''1 minute''
@@ -119,6 +146,9 @@ BEGIN
   PERFORM pg_temp.expect_error(format(spend_sql, job_id, other_id, 3, 5, '2030-02-01 00:00:00+00'), '23503');
   PERFORM pg_temp.expect_error(format(spend_sql, job_id, owner_id, 0, 5, '2030-02-01 00:00:00+00'), '23514');
   PERFORM pg_temp.expect_error(format(spend_sql, job_id, owner_id, 3, -1, '2030-02-01 00:00:00+00'), '23514');
+  PERFORM pg_temp.expect_error(format(spend_sql, NULL, owner_id, 3, 5, '2030-02-01 00:00:00+00'), '42501');
+  PERFORM pg_temp.expect_error(format(spend_sql, job_id, NULL, 3, 5, '2030-02-01 00:00:00+00'), '42501');
+  PERFORM pg_temp.expect_rows(format(spend_sql, deleted_user_job, deleted_user, 1, 30, '2030-03-01 00:00:00+00'), 1);
   PERFORM pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_spend_ledger
     WHERE recorded_at >= ''2030-02-01 00:00:00+00'' AND recorded_at < ''2030-02-02 00:00:00+00''
     HAVING sum(cost_microusd) = 20', 1);
@@ -144,7 +174,37 @@ BEGIN
   PERFORM pg_temp.expect_error('INSERT INTO app.ai_coach_spend_ledger DEFAULT VALUES', '42501');
 END;
 $$;
+
+SET LOCAL ROLE courtside_auth;
+
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_error('SELECT 1 FROM app.ai_coach_spend_ledger', '42501');
+  PERFORM pg_temp.expect_error('INSERT INTO app.ai_coach_spend_ledger DEFAULT VALUES', '42501');
+  PERFORM pg_temp.expect_error('UPDATE app.ai_coach_spend_ledger SET cost_microusd = 0', '42501');
+  PERFORM pg_temp.expect_error('DELETE FROM app.ai_coach_spend_ledger', '42501');
+END;
+$$;
 \echo 'PASS: AI Coach retry and admitted limits persist; only the service can read and append per-attempt spend'
+
+SELECT pg_temp.expect_rows('DELETE FROM app.users WHERE id = ''40000000-0000-4000-8000-000000000003''', 1);
+
+RESET ROLE;
+
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('DELETE FROM app.ai_coach_jobs WHERE id = ''41900000-0000-4000-8000-000000000001''', 1);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_spend_ledger
+    WHERE job_id IS NULL AND user_id IS NULL AND
+      ((attempt = 1 AND cost_microusd = 10 AND recorded_at = ''2030-01-31 23:59:59+00'')
+        OR (attempt = 2 AND cost_microusd = 20 AND recorded_at = ''2030-02-01 00:00:00+00''))', 2);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_jobs WHERE id = ''41900000-0000-4000-8000-000000000002''', 0);
+  PERFORM pg_temp.expect_rows('SELECT 1 FROM app.ai_coach_spend_ledger
+    WHERE job_id IS NULL AND user_id IS NULL AND attempt = 1 AND cost_microusd = 30
+      AND recorded_at = ''2030-03-01 00:00:00+00''', 1);
+END;
+$$;
+\echo 'PASS: deleting a job or user clears both links and retains per-attempt spend'
 
 SET LOCAL ROLE courtside_service;
 

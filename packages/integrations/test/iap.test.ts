@@ -1,11 +1,12 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppleIapTestStub, createGooglePlayBillingTestStub } from "../src/index.js";
-import type { AppleSubscription, GooglePlaySubscription, NativeStoreProvider } from "../src/index.js";
+import type { AppleSubscription, GooglePlaySubscription } from "../src/index.js";
 
-const options = { environment: "sandbox", notificationSigningKey: "fixture_store_key" };
+const options = { environment: "sandbox", notificationSigningKey: "fixture_store_key",
+  bundleId: "app.courtside.ios", packageName: "app.courtside.android",
+  audience: "https://app.courtside.app/pubsub", serviceAccountEmail: "pubsub@fixture.example.test" };
 const accountId = "player_fixture";
-const receipt = "receipt_fixture";
 const purchaseToken = "token_fixture";
 const common = { environment: "sandbox", accountId, productId: "tier_monthly", tierId: "tour",
   expiresAt: "2030-01-01T00:00:00Z", status: "active", autoRenewing: true } as const;
@@ -13,31 +14,72 @@ const appleSubscription: AppleSubscription = { ...common, provider: "apple_iap",
 const googleSubscription: GooglePlaySubscription = { ...common, provider: "google_play", purchaseToken, acknowledged: false };
 
 function apple() {
-  return createAppleIapTestStub({ ...options, receipts: [{ receipt, subscription: appleSubscription }] });
+  return createAppleIapTestStub({ ...options, purchases: [appleSubscription] });
 }
 
 function google() {
   return createGooglePlayBillingTestStub({ ...options, purchases: [googleSubscription] });
 }
 
-function sign(provider: NativeStoreProvider, body: string) {
-  return createHmac("sha256", options.notificationSigningKey).update(`${provider}.`).update(body).digest("hex");
+function sign(typ: string, value: object) {
+  const base = [JSON.stringify({ alg: "HS256", typ }), JSON.stringify(value)]
+    .map((part) => Buffer.from(part).toString("base64url")).join(".");
+  const signature = createHmac("sha256", options.notificationSigningKey).update(base).digest("base64url");
+  return `${base}.${signature}`;
+}
+
+function tamper(token: string) {
+  const [header, payload, signature] = token.split(".");
+  return `${header}.${payload}.${signature?.startsWith("A") ? "B" : "A"}${signature?.slice(1)}`;
+}
+
+function transaction(overrides: object = {}) {
+  return sign("apple-transaction-fixture", {
+    bundleId: options.bundleId, environment: "Sandbox", transactionId: appleSubscription.transactionId, ...overrides,
+  });
+}
+
+function applePush(event: object, overrides: object = {}) {
+  return { signedPayload: sign("apple-notification-fixture", { ...event, data: {
+    bundleId: options.bundleId, environment: "Sandbox", signedTransactionInfo: transaction(), ...overrides,
+  } }) };
+}
+
+function googlePush(event: { eventId: string }, payloadOverrides: object = {}, claimsOverrides: object = {}) {
+  const data = Buffer.from(JSON.stringify({ ...event, packageName: options.packageName, environment: "sandbox",
+    purchaseToken, ...payloadOverrides })).toString("base64");
+  const now = Math.floor(Date.now() / 1_000);
+  const message = { messageId: event.eventId, data };
+  return { message, oidcToken: sign("google-oidc-fixture", {
+    iss: "https://accounts.google.com", aud: options.audience, email: options.serviceAccountEmail,
+    email_verified: true, iat: now, exp: now + 60, ...message, ...claimsOverrides,
+  }) };
 }
 
 describe("sandbox native tiers", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it.each([createAppleIapTestStub, createGooglePlayBillingTestStub])("rejects non-sandbox configuration", (create) => {
     for (const environment of ["production", "live", ""]) {
       expect(() => create({ ...options, environment })).toThrow(expect.objectContaining({ code: "sandbox_required" }));
     }
     expect(() => create({ ...options, notificationSigningKey: "not_a_fixture_key" }))
       .toThrow(expect.objectContaining({ code: "sandbox_required" }));
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => create(options)).toThrow(expect.objectContaining({ code: "stub_forbidden_in_production" }));
   });
 
   it("verifies Apple receipts and restores only the sandbox account's purchases", async () => {
     const adapter = apple();
-    await expect(adapter.verifyReceipt({ receipt, accountId })).resolves.toEqual(appleSubscription);
-    await expect(adapter.verifyReceipt({ receipt: "", accountId })).rejects.toMatchObject({ code: "purchase_not_found" });
-    await expect(adapter.verifyReceipt({ receipt, accountId: "other" })).rejects.toMatchObject({ code: "purchase_not_found" });
+    const signedTransactionInfo = transaction();
+    await expect(adapter.verifyReceipt({ signedTransactionInfo, accountId })).resolves.toEqual(appleSubscription);
+    await expect(adapter.verifyReceipt({ signedTransactionInfo: "", accountId }))
+      .rejects.toMatchObject({ code: "invalid_provider_signature" });
+    await expect(adapter.verifyReceipt({ signedTransactionInfo, accountId: "other" })).rejects.toMatchObject({ code: "purchase_not_found" });
+    for (const override of [{ bundleId: "app.other" }, { environment: "Production" }]) {
+      await expect(adapter.verifyReceipt({ signedTransactionInfo: transaction(override), accountId }))
+        .rejects.toMatchObject({ code: "invalid_provider_payload" });
+    }
     await expect(adapter.restorePurchases(accountId)).resolves.toEqual([appleSubscription]);
     await expect(adapter.restorePurchases("other")).resolves.toEqual([]);
     await expect(adapter.restorePurchases("")).rejects.toMatchObject({ code: "account_id_required" });
@@ -45,10 +87,14 @@ describe("sandbox native tiers", () => {
 
   it("verifies, acknowledges idempotently and restores Google Play purchases", async () => {
     const adapter = google();
-    const lookup = { accountId, purchaseToken };
+    const lookup = { accountId, purchaseToken, packageName: options.packageName, subscriptionId: common.productId };
     await expect(adapter.verifySubscriptionPurchase(lookup)).resolves.toEqual(googleSubscription);
     await expect(adapter.verifySubscriptionPurchase({ ...lookup, purchaseToken: "" }))
       .rejects.toMatchObject({ code: "purchase_not_found" });
+    await expect(adapter.verifySubscriptionPurchase({ ...lookup, subscriptionId: "other_product" }))
+      .rejects.toMatchObject({ code: "purchase_not_found" });
+    await expect(adapter.verifySubscriptionPurchase({ ...lookup, packageName: "app.other" }))
+      .rejects.toMatchObject({ code: "invalid_provider_payload" });
     await expect(adapter.acknowledgePurchase({ ...lookup, accountId: "other" }))
       .rejects.toMatchObject({ code: "purchase_not_found" });
     const acknowledged = { ...googleSubscription, acknowledged: true };
@@ -59,26 +105,75 @@ describe("sandbox native tiers", () => {
     await expect(adapter.restorePurchases("")).rejects.toMatchObject({ code: "account_id_required" });
   });
 
-  it.each([
-    ["apple_iap", appleSubscription, apple().verifyAndParseServerNotification, ["renewed", "refunded", "revoked", "expired"]],
-    ["google_play", googleSubscription, google().verifyAndParseRtdnNotification, ["renewed", "canceled", "refunded", "expired"]],
-  ] as const)("parses signed %s sandbox notifications without consuming them", async (provider, subscription, parse, events) => {
-    for (const type of events) {
-      const event = { id: "event_fixture", type, subscription };
-      const raw = JSON.stringify(event);
-      const signature = sign(provider, raw);
-      await expect(parse(Buffer.from(raw), signature)).resolves.toEqual(event);
-      await expect(parse(raw, signature)).resolves.toEqual(event);
-      await expect(parse(raw + " ", signature)).rejects.toMatchObject({ code: "invalid_notification_signature" });
-      const otherProvider = provider === "apple_iap" ? "google_play" : "apple_iap";
-      await expect(parse(raw, sign(otherProvider, raw))).rejects.toMatchObject({ code: "invalid_notification_signature" });
+  it.each(["active", "grace_period"] as const)("returns expired %s purchases as non-grantable across both stores", async (status) => {
+    const expiry = { status, expiresAt: "2000-01-01T00:00:00Z" };
+    const appleAdapter = createAppleIapTestStub({ ...options, purchases: [{ ...appleSubscription, ...expiry }] });
+    const googleAdapter = createGooglePlayBillingTestStub({ ...options, purchases: [{ ...googleSubscription, ...expiry }] });
+    const expected = { status: "expired", autoRenewing: false };
+    await expect(appleAdapter.verifyReceipt({ accountId, signedTransactionInfo: transaction() })).resolves.toMatchObject(expected);
+    await expect(appleAdapter.restorePurchases(accountId)).resolves.toMatchObject([expected]);
+    await expect(googleAdapter.verifySubscriptionPurchase({
+      accountId, purchaseToken, packageName: options.packageName, subscriptionId: common.productId,
+    })).resolves.toMatchObject(expected);
+    await expect(googleAdapter.restorePurchases(accountId)).resolves.toMatchObject([expected]);
+  });
+
+  it.each(["apple", "google"] as const)("validates %s notification state, purchase identity, ordering and replay", async (provider) => {
+    const appleAdapter = apple();
+    const googleAdapter = google();
+    const event = { eventId: "renewal", type: "renewed", status: "active", signedAt: Date.now(), version: 2 };
+    const parse = (value: typeof event, overrides: object = {}) => provider === "apple"
+      ? appleAdapter.verifyAndParseServerNotification(applePush(value, overrides))
+      : googleAdapter.verifyAndParseRtdnNotification(googlePush(value, overrides));
+    const subscription = provider === "apple" ? appleSubscription : googleSubscription;
+    const forged = { ...event, subscription: { accountId: "other", tierId: "other" } };
+    await expect(parse(forged)).resolves.toEqual({
+      eventId: event.eventId, type: event.type, signedAt: event.signedAt, version: event.version, subscription,
+    });
+    await expect(parse(event)).rejects.toMatchObject({ code: "notification_replayed" });
+    await expect(parse({ ...event, eventId: "older", version: 1 })).rejects.toMatchObject({ code: "notification_out_of_order" });
+    await expect(parse({ ...event, eventId: "mismatch", type: "expired" })).rejects.toMatchObject({ code: "invalid_notification" });
+    for (const signedAt of [event.signedAt - 310_000, event.signedAt + 310_000]) {
+      await expect(parse({ ...event, eventId: "outside", signedAt }))
+        .rejects.toMatchObject({ code: "notification_outside_window" });
     }
-    for (const raw of [
-      "",
-      JSON.stringify({ id: "event_fixture", type: "renewed", subscription: { ...subscription, environment: "production" } }),
-      JSON.stringify({ id: "event_fixture", type: "unsupported", subscription }),
-    ]) {
-      await expect(parse(raw, sign(provider, raw))).rejects.toMatchObject({ code: "invalid_notification" });
+    const unknown = provider === "apple" ? { signedTransactionInfo: transaction({ transactionId: "unknown" }) }
+      : { purchaseToken: "unknown" };
+    await expect(parse({ ...event, eventId: "unknown", version: 3 }, unknown)).rejects.toMatchObject({ code: "purchase_not_found" });
+    const providerOnlyEvent = provider === "apple" ? { type: "revoked", status: "revoked" }
+      : { type: "canceled", status: "active" };
+    for (const [index, change] of [providerOnlyEvent, { type: "refunded", status: "refunded" },
+      { type: "expired", status: "expired" }].entries()) {
+      await expect(parse({ ...event, ...change, eventId: change.type, version: index + 3 }))
+        .resolves.toMatchObject({ type: change.type, subscription: { ...subscription, status: change.status, autoRenewing: false } });
+    }
+  });
+
+  it("rejects untrusted Apple nested/outer signatures and Google OIDC signatures, claims and Pub/Sub data", async () => {
+    const event = { eventId: "event", type: "renewed", status: "active", signedAt: Date.now(), version: 1 };
+    const appleAdapter = apple();
+    const googleAdapter = google();
+    const invalidSignature = { code: "invalid_provider_signature" };
+    const invalidPayload = { code: "invalid_provider_payload" };
+    const appleMessage = applePush(event);
+    await expect(appleAdapter.verifyAndParseServerNotification({ signedPayload: tamper(appleMessage.signedPayload) }))
+      .rejects.toMatchObject(invalidSignature);
+    await expect(appleAdapter.verifyAndParseServerNotification(applePush(event, { signedTransactionInfo: "unsigned" })))
+      .rejects.toMatchObject(invalidSignature);
+    await expect(appleAdapter.verifyAndParseServerNotification(applePush(event, { bundleId: "app.other" })))
+      .rejects.toMatchObject(invalidPayload);
+    const push = googlePush(event);
+    await expect(googleAdapter.verifyAndParseRtdnNotification({ ...push, oidcToken: tamper(push.oidcToken) }))
+      .rejects.toMatchObject(invalidSignature);
+    await expect(googleAdapter.verifyAndParseRtdnNotification({ ...push, message: { ...push.message, data: "" } }))
+      .rejects.toMatchObject(invalidPayload);
+    await expect(googleAdapter.verifyAndParseRtdnNotification(googlePush(event, { environment: "production" })))
+      .rejects.toMatchObject(invalidPayload);
+    await expect(googleAdapter.verifyAndParseRtdnNotification(googlePush(event, { packageName: "app.other" })))
+      .rejects.toMatchObject(invalidPayload);
+    for (const overrides of [{ aud: "https://other.example.test" }, { email: "other@fixture.example.test" },
+      { exp: Math.floor(Date.now() / 1_000) - 1 }]) {
+      await expect(googleAdapter.verifyAndParseRtdnNotification(googlePush(event, {}, overrides))).rejects.toMatchObject(invalidPayload);
     }
   });
 });

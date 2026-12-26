@@ -39,6 +39,9 @@ permissions:
 jobs:
   validate-dispatch:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       api_digest: ${{ steps.inputs.outputs.api_digest }}
       web_digest: ${{ steps.inputs.outputs.web_digest }}
@@ -57,6 +60,10 @@ jobs:
           SOURCEMAPS_ARTIFACT: ${{ inputs.sourcemaps_artifact }}
           SOURCEMAPS_RUN_ID: ${{ inputs.sourcemaps_run_id }}
         run: |
+          if [[ "$DRY_RUN" != "true" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Live staging deploys must run from main."
+            exit 1
+          fi
           for component in api web worker; do
             target="$component"
             if [[ "$component" == "worker" ]]; then target=ai-coach; fi
@@ -84,6 +91,37 @@ jobs:
               exit 1
             fi
           fi
+      - name: Download build sourcemaps before deployment
+        if: ${{ !inputs.dry_run && inputs.target != 'ai-coach' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.sourcemaps_artifact }}
+          run-id: ${{ inputs.sourcemaps_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sentry-sourcemaps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: ${{ !inputs.dry_run && inputs.target != 'ai-coach' }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: ${{ !inputs.dry_run && inputs.target != 'ai-coach' }}
+        with:
+          node-version: '24'
+      - name: Verify required build sourcemaps
+        if: ${{ !inputs.dry_run && inputs.target != 'ai-coach' }}
+        shell: bash
+        env:
+          PROJECTS: &staging-projects ${{ inputs.target == 'all' && 'courtside-web,courtside-api' || inputs.target == 'web' && 'courtside-web' || 'courtside-api' }}
+          RELEASE_VERSION: ${{ inputs.release_version || github.sha }}
+        run: |
+          node --input-type=module -e '
+            import { validateSourcemaps } from "./infra/sentry/release.mjs";
+            validateSourcemaps({
+              version: process.env.RELEASE_VERSION,
+              projects: process.env.PROJECTS,
+              sourcemapsRoot: process.argv[1],
+            });
+          ' "$RUNNER_TEMP/sentry-sourcemaps"
 
   deploy-api:
     needs: validate-dispatch
@@ -121,10 +159,6 @@ jobs:
               printf 'Smoke: GET %s%s and require HTTP 2xx.\n' "${base_url%/}" "$SMOKE_PATH"
             fi
             exit 0
-          fi
-          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "::error::Live staging deploys must run from main."
-            exit 1
           fi
           missing=()
           for setting in AWS_STAGING_DEPLOY_ROLE_ARN AWS_REGION ECR_REGISTRY ECS_CLUSTER_STAGING; do
@@ -228,7 +262,7 @@ jobs:
     with:
       dry_run: ${{ inputs.dry_run }}
       release_version: ${{ inputs.release_version || github.sha }}
-      projects: ${{ inputs.target == 'all' && 'courtside-web,courtside-api' || inputs.target == 'web' && 'courtside-web' || 'courtside-api' }}
+      projects: *staging-projects
       skip_commits: ${{ inputs.release_version != '' && inputs.release_version != github.sha }}
       sourcemaps_artifact: ${{ inputs.sourcemaps_artifact }}
       sourcemaps_run_id: ${{ inputs.sourcemaps_run_id }}

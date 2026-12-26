@@ -1,7 +1,8 @@
 # Reconcile the npm workspace lockfile
 
 Use this checklist whenever a Foundation or later PR changes a root workspace
-manifest. The CI gate checks both `npm ci` and this audit.
+manifest. CI gates on `npm ci`; run this audit separately while the root
+lockfile is being reconciled.
 
 1. Update a clean integration branch from `main`. Use Node 24 and npm **10.8.3**:
    `nvm use 24`, then `npm -v`. If it differs, provision the pinned npm before continuing.

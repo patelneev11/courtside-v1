@@ -48,7 +48,7 @@ test('staging deploy is manual, dry-run by default, serialized and scoped by tar
     assert.ok(job.includes(`needs.validate-dispatch.outputs.${digest}`));
     assert.match(job, target === 'api' ? /permissions: &deploy-permissions/ : /permissions: \*deploy-permissions/);
   }
-  assert.equal(section(jobs, 4, 'permissions').trim(), 'contents: read\n      id-token: write');
+  assert.equal(section(section(jobs, 2, 'deploy-api'), 4, 'permissions').trim(), 'contents: read\n      id-token: write');
   assert.match(jobs, /if: \$\{\{ !inputs\.dry_run \}\}\n +uses: aws-actions\/configure-aws-credentials/);
   assert.match(jobs, /Roll out prebuilt Fargate image and smoke test\n +if: \$\{\{ !inputs\.dry_run \}\}/);
   assert.match(jobs, /ecr describe-images .*--image-ids "imageDigest=\$IMAGE_DIGEST"/);
@@ -78,7 +78,7 @@ test('staging preflight normalizes immutable digests and rejects tags or incompl
       env: {
         PATH: process.env.PATH, TARGET: 'api', DRY_RUN: 'true', API_DIGEST: digest,
         WEB_DIGEST: '', WORKER_DIGEST: '', RELEASE_VERSION: 'staging_1.0-rc1',
-        SOURCEMAPS_ARTIFACT: '', SOURCEMAPS_RUN_ID: '', GITHUB_OUTPUT: output, ...overrides,
+        SOURCEMAPS_ARTIFACT: '', SOURCEMAPS_RUN_ID: '', GITHUB_OUTPUT: output, GITHUB_REF: 'refs/heads/main', ...overrides,
       },
     });
     return { ...result, outputs: readFileSync(output, 'utf8') };
@@ -94,6 +94,7 @@ test('staging preflight normalizes immutable digests and rejects tags or incompl
   }
   assert.match(preflight({ DRY_RUN: 'false', TARGET: 'all' }).stdout, /required for web/);
   assert.match(preflight({ DRY_RUN: 'false' }).stdout, /require a sourcemaps artifact/);
+  assert.match(preflight({ DRY_RUN: 'false', GITHUB_REF: 'refs/heads/topic' }).stdout, /must run from main/);
   assert.match(preflight({ RELEASE_VERSION: '_staging' }).stdout, /Invalid Sentry release version/);
   const valid = preflight({ DRY_RUN: 'false', SOURCEMAPS_ARTIFACT: 'build-maps', SOURCEMAPS_RUN_ID: '42' });
   assert.equal(valid.status, 0, valid.stderr);
@@ -101,10 +102,50 @@ test('staging preflight normalizes immutable digests and rejects tags or incompl
 });
 
 test('staging records Sentry deploys only for the selected API and web targets', () => {
-  const release = section(read('../../.github/workflows/deploy-staging.yml'), 2, 'sentry-release');
+  const workflow = read('../../.github/workflows/deploy-staging.yml');
+  const release = section(workflow, 2, 'sentry-release');
   assert.match(release, /if: \$\{\{ inputs\.target != 'ai-coach' &&/);
-  assert.match(release, /projects: \$\{\{ inputs\.target == 'all' && 'courtside-web,courtside-api' \|\| inputs\.target == 'web' && 'courtside-web' \|\| 'courtside-api' \}\}/);
+  assert.match(release, /projects: \*staging-projects/);
+  assert.match(workflow, /PROJECTS: &staging-projects \$\{\{ inputs\.target == 'all' && 'courtside-web,courtside-api' \|\| inputs\.target == 'web' && 'courtside-web' \|\| 'courtside-api' \}\}/);
   assert.doesNotMatch(release, /courtside-mobile/);
+});
+
+test('live Sentry artifact download and selected map checks gate every ECS rollout', (t) => {
+  const workflow = read('../../.github/workflows/deploy-staging.yml');
+  const job = section(workflow, 2, 'validate-dispatch');
+  const [download, verify] = job.split('- name: Verify required build sourcemaps');
+  assert.match(download, /Download build sourcemaps before deployment\n +if: \$\{\{ !inputs\.dry_run && inputs\.target != 'ai-coach' \}\}\n +uses: actions\/download-artifact@/);
+  assert.match(verify, /if: \$\{\{ !inputs\.dry_run && inputs\.target != 'ai-coach' \}\}/);
+  const root = mkdtempSync(join(tmpdir(), 'courtside-artifact-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preflight = (projects) => spawnSync('bash', ['-e', '-o', 'pipefail'], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)),
+    input: section(verify, 8, 'run'),
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, PROJECTS: projects, RELEASE_VERSION: 'abc123', RUNNER_TEMP: root },
+  });
+  for (const [pathname, projects] of [
+    ['services/api/dist', 'courtside-api'],
+    ['apps/web/.next', 'courtside-web,courtside-api'],
+  ]) {
+    const invalid = preflight(projects);
+    assert.equal(invalid.status, 1, invalid.error);
+    assert.match(invalid.stderr, /Missing Sentry sourcemaps/);
+    assert.ok(invalid.stderr.includes(pathname));
+    const directory = join(root, 'sentry-sourcemaps', pathname);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'part.js.map'), '{}');
+    const valid = preflight(projects);
+    assert.equal(valid.status, 0, valid.stderr);
+  }
+});
+
+test('CI runs both release suites without making the lockfile audit a blocking check', () => {
+  const workflow = read('../../.github/workflows/ci.yml');
+  const readiness = section(workflow, 2, 'release-readiness');
+  assert.match(readiness, /run: node infra\/scripts\/test-infra\.mjs/);
+  assert.match(readiness, /run: node infra\/scripts\/test-staging-release\.mjs/);
+  assert.doesNotMatch(workflow, /reconcile-lockfile\.mjs --check/);
 });
 
 test('Sentry is callable and manually dispatchable, staging-only, and defaults to dry-run', () => {

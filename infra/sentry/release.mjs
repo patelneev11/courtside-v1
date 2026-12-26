@@ -14,6 +14,7 @@ const sourcemapDirectories = new Map(sentry.projects.map(({ slug, platform }) =>
 const defaultProjects = [...sourcemapDirectories.keys()].join(',');
 const containsSourcemaps = (path) => globSync('**/*.map', { cwd: path, withFileTypes: true })
   .some((entry) => entry.isFile());
+const sourcemapPath = (config, project) => join(config.sourcemapsRoot ?? '.', sourcemapDirectories.get(project));
 
 export function validateReleaseConfig({
   environment = 'staging', version, projects = defaultProjects,
@@ -42,11 +43,20 @@ export function buildSentryCommands(config) {
     ...(config.skipCommits ? [] : [[...release, 'set-commits', version, '--auto']]),
     ...projects.map((project) => [
       'sentry-cli', 'releases', '-p', project, 'files', version, 'upload-sourcemaps',
-      join(config.sourcemapsRoot ?? '.', sourcemapDirectories.get(project)),
+      sourcemapPath(config, project),
     ]),
     [...release, 'finalize', version],
     [...release, 'deploys', version, 'new', '-e', environment],
   ];
+}
+
+export function validateSourcemaps(config, hasSourcemaps = containsSourcemaps) {
+  const { projects } = validateReleaseConfig(config);
+  const missing = projects.map((project) => sourcemapPath(config, project))
+    .filter((path) => !hasSourcemaps(path));
+  if (missing.length) {
+    throw new Error(`Missing Sentry sourcemaps: ${missing.join(', ')}.`);
+  }
 }
 
 export function runSentryRelease(config, { env = {}, execute, hasSourcemaps = containsSourcemaps } = {}) {
@@ -54,11 +64,7 @@ export function runSentryRelease(config, { env = {}, execute, hasSourcemaps = co
   if (!config.dryRun) {
     const missing = ['SENTRY_AUTH_TOKEN', 'SENTRY_ORG'].filter((key) => !env[key]?.trim());
     if (missing.length) throw new Error(`Live Sentry release requires: ${missing.join(', ')}.`);
-    const missingSourcemaps = commands.filter((command) => command.includes('upload-sourcemaps'))
-      .map((command) => command.at(-1)).filter((path) => !hasSourcemaps(path));
-    if (missingSourcemaps.length) {
-      throw new Error(`Missing Sentry sourcemaps: ${missingSourcemaps.join(', ')}.`);
-    }
+    validateSourcemaps(config, hasSourcemaps);
     for (const command of commands) execute(command, env);
   }
   return commands;

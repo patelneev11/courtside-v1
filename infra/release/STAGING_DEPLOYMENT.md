@@ -18,7 +18,8 @@ For a future live staging dispatch from `main`:
    Set `sourcemaps_artifact` and `sourcemaps_run_id` to the artifact name and
    run ID from the same build in this repository. The artifact must preserve
    the paths `services/api/dist` and/or `apps/web/.next` relative to its root,
-   with `.map` files for every selected project. The manually dispatched Sentry
+   with `.map` files for every selected project. Preflight downloads and checks
+   the artifact before any ECS rollout starts. The manually dispatched Sentry
    workflow also accepts `apps/mobile/dist` for a separate mobile release.
 3. Verify the staged ECS revision and smoke result. The AI coach worker has
    only the ECS check and does not create a Sentry deploy event. A Sentry upload

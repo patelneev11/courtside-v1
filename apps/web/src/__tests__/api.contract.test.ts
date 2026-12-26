@@ -3,6 +3,45 @@ import { api, uploadAiCoachClip } from "@/lib/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
+const pagination = { cursor: "a/b?", limit: 20 };
+it.each([
+  ["/sessions?cursor=a%2Fb%3F&limit=20", () => api.sessions(pagination)],
+  ["/sessions/a%2Fb", () => api.session("a/b")],
+  ["/feed?cursor=a%2Fb%3F&limit=20", () => api.feed(pagination)],
+  ["/feed/posts/a%2Fb", () => api.feedPost("a/b")],
+  ["/feed/posts/a%2Fb/comments?cursor=a%2Fb%3F&limit=20", () => api.feedComments("a/b", pagination)],
+])("reads %s", async (path, run) => {
+  const payload = { items: [], nextCursor: "a/b?" };
+  const fetch = vi.fn().mockResolvedValue(Response.json(payload));
+  vi.stubGlobal("fetch", fetch);
+  await expect(run()).resolves.toEqual(payload);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1" + path, { cache: "no-store" });
+});
+
+const sessionInput = { startsAt: "2026-12-26T10:00:00Z", endsAt: "2026-12-26T11:00:00Z", distanceMeters: null, caloriesBurned: 0 };
+const postInput = { text: "Good rally", visibility: "community" } as const;
+const commentInput = { text: "Nice!" };
+it.each([
+  ["POST", "/sessions", () => api.createSession(sessionInput, "attempt"), sessionInput],
+  ["POST", "/feed", () => api.createFeedPost(postInput, "attempt"), postInput],
+  ["DELETE", "/feed/posts/a%2Fb", () => api.deleteFeedPost("a/b", "attempt"), undefined],
+  ["PUT", "/feed/posts/a%2Fb/kudos", () => api.giveFeedKudos("a/b", "attempt"), undefined],
+  ["DELETE", "/feed/posts/a%2Fb/kudos", () => api.removeFeedKudos("a/b", "attempt"), undefined],
+  ["POST", "/feed/posts/a%2Fb/comments", () => api.createFeedComment("a/b", commentInput, "attempt"), commentInput],
+])("writes %s %s with CSRF and idempotency", async (method, path, run, body) => {
+  const payload = { ...body, id: "saved" };
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "token" }))
+    .mockResolvedValueOnce(body ? Response.json(payload, { status: 201 }) : new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(run()).resolves.toEqual(body ? payload : undefined);
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store" });
+  expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1" + path, {
+    method,
+    headers: { "X-CSRF-Token": "token", "Idempotency-Key": "attempt", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+});
+
 const grant = { id: "upload", uploadUrl: "https://storage.example.test/signed", contentType: "video/mp4", expiresAt: "2099-01-01T00:00:00Z" };
 const consent = { policyVersion: "sandbox", video: true, health: true } as const;
 

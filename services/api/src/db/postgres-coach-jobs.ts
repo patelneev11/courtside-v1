@@ -90,23 +90,27 @@ export function admitClipJob(
   });
 }
 
-/** Charges the worst case for every started call that never settled. */
+/**
+ * Charges the worst case for every started call that never settled. From startAttempt until release,
+ * next_retry_at holds when the latest call started, which is the period its cost belongs to.
+ */
 async function chargeUnsettled(db: PoolClient, jobId: string, now: number) {
   await db.query(
     `INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd, recorded_at)
-      SELECT j.id, j.user_id, attempt, j.reserved_cost_microusd / ${MAX_ATTEMPTS}, LEAST(${at("$2")}, j.deadline_at)
+      SELECT j.id, j.user_id, attempt, j.reserved_cost_microusd / ${MAX_ATTEMPTS},
+        COALESCE(j.next_retry_at, LEAST(${at("$2")}, j.deadline_at))
       FROM app.ai_coach_jobs j CROSS JOIN generate_series(1, j.attempts) AS attempt
       WHERE j.id = $1 ON CONFLICT (job_id, attempt) DO NOTHING`, [jobId, now],
   );
 }
 
 async function end(db: PoolClient, jobId: string, status: string, failureCode: string | null, now: number) {
+  await chargeUnsettled(db, jobId, now);
   await db.query(
     `UPDATE app.ai_coach_jobs SET status = $2, failure_code = $3, finished_at = ${at("$4")},
       lease_owner = NULL, lease_expires_at = NULL, next_retry_at = NULL WHERE id = $1`,
     [jobId, status, failureCode, now],
   );
-  await chargeUnsettled(db, jobId, now);
 }
 
 const fail = (db: PoolClient, jobId: string, reason: string, now: number) =>
@@ -218,7 +222,12 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
     return this.withJob(jobId, async (db, row, isUsable) => {
       if (!this.holdsLease(row, owner, now) || now >= +row.deadline_at || row.attempts >= MAX_ATTEMPTS) return null;
       if (!isUsable) return "consent_withdrawn" as const;
-      await db.query("UPDATE app.ai_coach_jobs SET attempts = attempts + 1 WHERE id = $1", [jobId]);
+      // A call abandoned with its lease is charged before its start time is overwritten.
+      await chargeUnsettled(db, jobId, now);
+      await db.query(
+        `UPDATE app.ai_coach_jobs SET attempts = attempts + 1, next_retry_at = GREATEST(${at("$2")}, admitted_at)
+          WHERE id = $1`, [jobId, now],
+      );
       const job = this.toJob({ ...row, attempts: row.attempts + 1 });
       // Like the reference ledger, the call in flight is committed at its worst case.
       const { rows: [{ settled }] } = await db.query<{ settled: string }>(
@@ -236,7 +245,8 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
         !Number.isInteger(attempt) || attempt < 1 || attempt > row.attempts) return false;
       const { rowCount } = await db.query(
         `INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd, recorded_at)
-          VALUES ($1, $2, $3, $4, ${at("$5")}) ON CONFLICT (job_id, attempt) DO NOTHING`,
+          SELECT id, user_id, $3::int, $4::bigint, COALESCE(next_retry_at, ${at("$5")}) FROM app.ai_coach_jobs
+          WHERE id = $1 AND user_id = $2 ON CONFLICT (job_id, attempt) DO NOTHING`,
         [jobId, row.user_id, attempt, actualCostMicroUsd, now],
       );
       if (!rowCount) return false;

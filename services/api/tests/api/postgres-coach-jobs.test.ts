@@ -237,6 +237,29 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(queue.size).toBe(0);
   });
 
+  it("charges a call to the day and month it started, not when it settled or was swept", async () => {
+    const start = Date.UTC(year, 8, 30, 23, 59, 59);
+    const after = start + 2000;
+    const recorded = async (jobId: string) => (await service.query<{ recorded_at: Date }>(
+      "SELECT recorded_at FROM app.ai_coach_spend_ledger WHERE job_id = $1 ORDER BY attempt", [jobId],
+    )).rows.map((row) => row.recorded_at.getTime());
+
+    const settled = await admitted(start);
+    await jobs.claim(settled.jobId, "a", start, 60_000);
+    await jobs.startAttempt(settled.jobId, "a", start);
+    expect(await jobs.settleCall(settled.jobId, "a", 1, 3, after)).toBe(true);
+    expect(await recorded(settled.jobId)).toEqual([start]);
+
+    const retried = await admitted(start);
+    await jobs.claim(retried.jobId, "a", start, 1000);
+    await jobs.startAttempt(retried.jobId, "a", start);
+    // Worker a dies; b takes over the expired lease and dies too.
+    await jobs.claim(retried.jobId, "b", after, 1000);
+    expect(await jobs.startAttempt(retried.jobId, "b", after)).toMatchObject({ attempts: 2, committedMicroUsd: 20 });
+    await jobs.expireOverdue(start + 120_000);
+    expect(await recorded(retried.jobId)).toEqual([start, after]);
+  });
+
   it("stops work after consent withdrawal and still records the charge", async () => {
     const now = noon(4);
     const { owner, jobId } = await admitted(now);

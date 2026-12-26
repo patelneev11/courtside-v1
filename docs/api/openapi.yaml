@@ -1039,7 +1039,7 @@ paths:
       tags: [Leagues]
       summary: Start league enrollment
       description: >-
-        Requires a screened adult player. The server assigns the division using Courtside rating and applies league capacity, timing and fee rules. One active enrollment per player and league. Stripe test mode handles any in-person league fee; enrollment is confirmed only when the place and any required payment are confirmed.
+        Requires a screened adult player. The server assigns the division using Courtside rating and applies league capacity, timing and fee rules. The pilot rejects a full league with 409 LEAGUE_ENROLLMENT_UNAVAILABLE before creating an enrollment or initiating payment. League waitlisting and automatic promotion are deferred. One active enrollment per player and league. Stripe test mode handles any in-person league fee; enrollment is confirmed only when the place and any required payment are confirmed.
       parameters:
         - $ref: '#/components/parameters/LeagueId'
         - $ref: '#/components/parameters/CsrfTokenHeader'

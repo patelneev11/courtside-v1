@@ -29,7 +29,10 @@ line-calling features do not change the architecture's v1 boundaries.
   Pilot league and Gauntlet participation is screened-adult-only pending
   approval of minor matching rules. League fees, when required, use Stripe test
   mode; enforce capacity and one enrollment per player without changing the
-  existing booking kind union.
+  existing booking kind union. A full league returns
+  `409 LEAGUE_ENROLLMENT_UNAVAILABLE` without creating an enrollment or
+  initiating payment. The pilot does not waitlist players or promote them
+  automatically when a place opens.
 - Pairings, playoffs, division placement, Gauntlet progression and dispute
   review are server-owned. Score reports and schedule acceptance are atomic
   per match; a stale proposal cannot replace an accepted schedule. An optional,

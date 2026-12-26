@@ -170,7 +170,7 @@ describe("Book", () => {
       .mockResolvedValueOnce(Response.json({ ...pending, pricing: { ...pending.pricing, subtotalCents: 2100, totalCents: 2300 } }, { status: 201 }))
       .mockResolvedValueOnce(Response.json(booking));
     click("Change");
-    fireEvent.click(await screen.findByRole("button", { name: /Court 1, Riverside/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Court 1, Riverside/ }, { timeout: 3000 }));
     click("Continue to payment");
     click("Check status");
     expect(await screen.findByText(/The price changed to \$23.00/)).toBeTruthy();

@@ -139,6 +139,7 @@ describe("AI Coach consent and upload", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Give consent" })).toBeNull();
     expect(calls("PUT", "/ai-coach/consent")).toHaveLength(0);
+    await waitFor(() => expect(resolveNotice).toBeDefined());
     resolveNotice(Response.json({ version: "approved-v4", text: "Approved notice from the server." }));
     await screen.findByText("Approved notice from the server.");
     expect(screen.getByText("Notice version approved-v4")).toBeTruthy();

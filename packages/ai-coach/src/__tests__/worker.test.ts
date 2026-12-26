@@ -274,6 +274,16 @@ describe('worker', () => {
     });
   });
 
+  it.each([{ inputTokens: 1_001 }, { outputTokens: 501 }])(
+    'fails a call over its token limit and records the real cost: %o',
+    async (over) => {
+      const context = await admitted(provider(async (input) => ({ ...(await mock.analyze(input)), usage: { ...usage, ...over } })));
+      await deliver(context);
+
+      expect(await job(context)).toMatchObject({ status: 'failed', failureReason: 'token_limit_exceeded', committedMicroUsd: 40 });
+    },
+  );
+
   it('fails on a malformed provider result', async () => {
     const context = await admitted(provider(async () => ({ result: { strokes: 'none' }, usage })));
     await deliver(context);

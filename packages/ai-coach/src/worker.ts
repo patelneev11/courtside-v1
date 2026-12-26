@@ -135,6 +135,9 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
 
   if (Date.now() >= job.deadlineAt) return finish({ status: 'expired', reason: 'deadline_exceeded' });
   if (!usage.success) return finish({ status: 'failed', reason: 'invalid_result' });
+  if (usage.data.inputTokens > job.maxInputTokens || usage.data.outputTokens > job.maxOutputTokens) {
+    return finish({ status: 'failed', reason: 'token_limit_exceeded' });
+  }
   const result = clipAnalysisResultSchema.safeParse(response.result);
   return finish(
     result.success ? { status: 'succeeded', result: result.data } : { status: 'failed', reason: 'invalid_result' },

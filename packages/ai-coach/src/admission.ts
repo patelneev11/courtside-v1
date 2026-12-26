@@ -27,6 +27,7 @@ export type RejectionReason =
   | 'upload_incomplete'
   | 'clip_too_large'
   | 'clip_too_long'
+  | 'input_too_long'
   | 'quota_exhausted'
   | 'user_spend_cap'
   | 'global_daily_cap'
@@ -47,6 +48,9 @@ export function validateRequest(
   if (clip.uploadCompletedAt > now) return { ok: false, reason: 'upload_incomplete' };
   if (clip.sizeBytes > limits.maxClipBytes) return { ok: false, reason: 'clip_too_large' };
   if (clip.durationMs > limits.maxClipDurationMs) return { ok: false, reason: 'clip_too_long' };
+  // A token is at least one UTF-8 byte, so the byte length bounds the tokens the text can add.
+  const textBytes = parsed.data.statedInjuries.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  if (textBytes > limits.maxInputTokens) return { ok: false, reason: 'input_too_long' };
   return { ok: true, request: parsed.data };
 }
 

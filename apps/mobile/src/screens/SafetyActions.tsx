@@ -15,6 +15,7 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
 }) {
   const theme = useTheme();
   const reasonLabelId = useId();
+  const reasonErrorId = useId();
   const blockRef = useRef<View>(null);
   const reportRef = useRef<View>(null);
   const returnFocus = useRef<View>(null);
@@ -24,6 +25,7 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
   const [problem, setProblem] = useState<string>();
+  const [reasonError, setReasonError] = useState<string>();
   const [blockedTarget, setBlockedTarget] = useState<SafetyTarget>();
   const write = usePlayWrite();
   const reportTarget = target ?? blockedTarget;
@@ -35,8 +37,9 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
 
   function submit() {
     const block = dialog === "block";
-    if (!reportTarget || (block ? !target : !reason)) {
-      setProblem("Choose a reason.");
+    if (!reportTarget || (block && !target)) return;
+    if (!block && !reason) {
+      setReasonError("Choose a reason.");
       return;
     }
     setError(undefined);
@@ -72,7 +75,7 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
     }}
       style={openerStyle} accessibilityRole="button"><Text variant="label">Block player</Text></Pressable>}
     {reportTarget && <Pressable ref={reportRef} onPress={() => {
-      returnFocus.current = reportRef.current; setProblem(undefined); setDialog("report");
+      returnFocus.current = reportRef.current; setProblem(undefined); setReasonError(undefined); setDialog("report");
     }}
       style={openerStyle} accessibilityRole="button"><Text variant="label">Report</Text></Pressable>}
     <PlayStatus>{notice}</PlayStatus>
@@ -89,10 +92,14 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
           {dialog === "block" ? <Text>Block this player? Their visible activity and matches will no longer appear. This does not forfeit a match.</Text>
             : <>
               <View nativeID={reasonLabelId}><Text variant="label">Reason</Text></View>
-              <View accessibilityRole="radiogroup" accessibilityLabel="Reason" aria-labelledby={reasonLabelId} style={{ gap: spacing.sm }}>
+              <View accessibilityRole="radiogroup" accessibilityLabel="Reason" aria-labelledby={reasonLabelId}
+                aria-invalid={reasonError ? true : undefined} aria-describedby={reasonError ? reasonErrorId : undefined}
+                style={{ gap: spacing.sm }}>
                 {(Object.keys(reasons) as ReportReason[]).map((value) => <PlayChoice key={value} label={reasons[value]}
-                  checked={reason === value} disabled={write.busy} onPress={() => { setReason(value); setProblem(undefined); }} />)}
+                  checked={reason === value} disabled={write.busy} error={reasonError} errorId={reasonErrorId}
+                  onPress={() => { setReason(value); setReasonError(undefined); setProblem(undefined); }} />)}
               </View>
+              {reasonError && <View nativeID={reasonErrorId}><PlayError focus>{reasonError}</PlayError></View>}
               <Text variant="label">Details (optional)</Text>
               <TextInput accessibilityLabel="Details (optional)" value={details} onChangeText={setDetails} editable={!write.busy}
                 maxLength={2000} multiline style={{
@@ -102,7 +109,8 @@ export function SafetyActions({ token, target, onBlocked, onUnavailable }: {
                 }} />
             </>}
           {problem && <PlayError focus>{problem}</PlayError>}
-          <Button loading={write.busy} onPress={submit}>{dialog === "block" ? write.busy ? "Blocking" : "Confirm block"
+          <PlayStatus>{write.busy ? (dialog === "block" ? "Blocking" : "Sending report") : undefined}</PlayStatus>
+          <Button disabled={write.busy} onPress={submit}>{dialog === "block" ? write.busy ? "Blocking" : "Confirm block"
             : write.busy ? "Sending report" : "Send report"}</Button>
         </PlayColumn>
       </ScrollView>

@@ -39,12 +39,13 @@ export function PlayScreen({ token, account, active, safetyRevision, onBlocked }
   const overview = usePlayRead(readOverview);
   const matches = usePlayPage<SinglesMatch, Page<SinglesMatch>>(mayParticipate && !restricted ? readMatches : undefined,
     `${safetyRevision}:${matchRevision}`);
-  const denied = !mayParticipate || restricted || ageRestricted(matches.error) || code(matches.error) === "FORBIDDEN";
-  const eligible = !denied && (!!matches.data || authorized);
+  const serverDenied = ageRestricted(matches.error) || code(matches.error) === "FORBIDDEN";
+  const denied = !mayParticipate || restricted || serverDenied;
+  const eligible = !denied && (!matches.loading || authorized);
   useEffect(() => {
-    if (denied) setAuthorized(false);
-    else if (matches.data) setAuthorized(true);
-  }, [denied, matches.data]);
+    if (serverDenied) setRestricted(true);
+    if (!denied && !matches.loading) setAuthorized(true);
+  }, [denied, matches.loading, serverDenied]);
   const restrict = useCallback(() => setRestricted(true), []);
   const refreshMatches = () => setMatchRevision((value) => value + 1);
   const back = useCallback(() => setRoutes((current) => current.length > 1 ? current.slice(0, -1) : current), []);

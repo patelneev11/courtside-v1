@@ -93,6 +93,24 @@ it.each([true, false])("keeps discovery and league filters without private contr
   expect(screen.queryByRole("switch")).toBeNull();
 });
 
+it("keeps independent competition controls available after a transient match-list outage", async () => {
+  routes((path) => path === "/play" ? overview()
+    : path.startsWith("/matches") ? apiError("UNAVAILABLE", 503)
+      : path.endsWith("/visibility") ? Response.json({ visible: false })
+        : path.endsWith("/divisions") || path === "/gauntlet/runs" ? page() : page([league]));
+  play();
+  await screen.findByText("We couldn't load your matches.");
+  expect(screen.queryByText(/Competition is available/)).toBeNull();
+  press("Leagues");
+  await waitPress(/View league/);
+  expect(await screen.findByRole("button", { name: "Join league" })).toBeTruthy();
+  press("Back to leagues"); press("Back to Play"); press("Gauntlet");
+  expect(await screen.findByRole("button", { name: "Start a run" })).toBeTruthy();
+  press("Back to Play"); press("Leaderboards");
+  expect(await screen.findByRole("switch", { name: /^Show me on leaderboards/ })).toBeTruthy();
+  expect(screen.queryByText(/Only screened adults/)).toBeNull();
+});
+
 it("recovers a paid league entry through the owner GET and never pays again while processing", async () => {
   let reads = 0;
   routes((_path, method) => method === "POST" ? Response.json(enrollment, { status: 201 })
@@ -127,6 +145,33 @@ it("recovers a lost enrollment response with the same key, then does not retry a
   expect(keys[0]).toBeTruthy(); expect(keys).toEqual([keys[0], keys[0]]);
 });
 
+it("reads the owner resource from Location after a lost join response and never renders stale payment actions", async () => {
+  let writes = 0;
+  let reads = 0;
+  routes((path, method) => {
+    if (method === "POST") return ++writes === 1 ? Promise.reject(new Error("interrupted"))
+      : Response.json(enrollment, { status: 201, headers: { Location: "/api/v1/leagues/l1/enrollments/canonical" } });
+    expect(path).toBe("/leagues/l1/enrollments/canonical");
+    return ++reads === 1 ? apiError("UNAVAILABLE", 503)
+      : Response.json({ ...enrollment, paymentState: "processing", paymentAction: null });
+  });
+  render(<ThemeProvider mode="light"><LeagueEnrollment token="token" userId={account.id} leagueId="l1"
+    divisions={[]} onRestricted={noop} /></ThemeProvider>);
+  await waitPress("Join league");
+  await waitPress("Check status");
+  await screen.findByText("We couldn't check your entry. Check status before paying again.");
+  expect(screen.queryByRole("button", { name: "Complete sandbox payment" })).toBeNull();
+  press("Check status");
+  await screen.findByText("Confirming your entry");
+  expect(screen.queryByRole("button", { name: "Complete sandbox payment" })).toBeNull();
+  expect(requested().map(([path]) => path)).toEqual([
+    "/leagues/l1/enrollments", "/leagues/l1/enrollments", "/leagues/l1/enrollments/canonical", "/leagues/l1/enrollments/canonical",
+  ]);
+  const keys = requested().slice(0, 2).map(([, request]) => new Headers(request?.headers).get("Idempotency-Key"));
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+});
+
 it("focuses invalid scheduling input and sends a time, but does not let the proposer accept it", async () => {
   const proposal = { id: "p", proposedByUserId: account.id, startsAt: time, endsAt: "2025-01-01T13:00:00Z" };
   routes((_path, method) => Response.json(method === "POST" ? { ...match, scheduleProposal: proposal } : match));
@@ -159,11 +204,29 @@ it("refreshes a conflicting accept and submits an independent score only after r
   fill(/Set 1: Player one/, "4");
   fill(/Set 1: Player two/, "6");
   expect(screen.queryByRole("button", { name: "Submit score" })).toBeNull();
+  button("Review score").focus();
   press("Review score");
   expect(screen.getByText(/Set 1: Player one 4, Player two 6/)).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Review your score" }));
+  button("Submit score").focus();
   press("Submit score");
   await waitFor(() => expect(screen.getAllByText(/score reports differ/).length).toBeGreaterThan(0));
   expect(screen.queryByRole("button", { name: "Review score" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Match result" }));
+});
+
+it("focuses the Gauntlet heading when cancellation removes the action", async () => {
+  routes((path, method) => path === "/play" ? overview() : path.startsWith("/matches") ? page()
+    : path === "/gauntlet/runs" ? page([run])
+      : Response.json(method === "POST" ? { ...run, status: "cancelled" } : run));
+  play();
+  await screen.findByText("No matches yet.");
+  press("Gauntlet");
+  await waitPress("View run");
+  (await screen.findByRole("button", { name: "Cancel search" })).focus();
+  press("Cancel search");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel search" })).toBeNull());
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Gauntlet" }));
 });
 
 it("refreshes a conflicting Gauntlet cancellation and then exposes only the returned assignment", async () => {
@@ -228,13 +291,35 @@ it("hides a blocked participant immediately while retaining the authorized repor
   press("Report");
   await waitPress("Send report");
   expect(await screen.findByText("Choose a reason.")).toBeTruthy();
+  const reason = screen.getByRole("radio", { name: "Harassment" });
+  const errorId = reason.getAttribute("aria-describedby");
+  expect(errorId).toBeTruthy();
+  expect(reason.getAttribute("aria-invalid")).toBe("true");
+  expect(document.getElementById(errorId!)?.textContent).toBe("Choose a reason.");
   fireEvent.click(screen.getByRole("radio", { name: "Harassment" }));
+  expect(reason.getAttribute("aria-invalid")).toBeNull();
   fill("Details (optional)", "Test report");
   press("Send report");
   expect(await screen.findByText("Report sent.")).toBeTruthy();
   expect(requested().find(([path]) => path === "/safety/reports")?.[1]?.body)
     .toBe(JSON.stringify({ target: { kind: "match", id: "m1" }, reason: "harassment", details: "Test report" }));
   expect(screen.queryByText("Player two")).toBeNull();
+});
+
+it("shows a stationary pending state and preserves report text when sending fails", async () => {
+  let finish: (value: Response) => void = noop;
+  routes((path) => path === "/matches/m1" ? Response.json(match)
+    : new Promise<Response>((resolve) => { finish = resolve; }));
+  detail();
+  await waitPress("Report");
+  fireEvent.click(screen.getByRole("radio", { name: "Harassment" }));
+  fill("Details (optional)", "Keep this report text");
+  press("Send report");
+  expect(button("Sending report").getAttribute("aria-disabled")).toBe("true");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  finish(apiError("UNAVAILABLE", 503));
+  await screen.findByText("We couldn't send your report. Try again.");
+  expect((screen.getByLabelText("Details (optional)") as HTMLTextAreaElement).value).toBe("Keep this report text");
 });
 
 it("refreshes the private blocked-player list after removing an existing block", async () => {

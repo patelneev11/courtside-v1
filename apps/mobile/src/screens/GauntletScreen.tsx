@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Text as NativeText } from "react-native";
 import { Button, Card, Text } from "@courtside/ui/native";
 import type { Page } from "../api/bookings";
 import { cancelRun, getRun, listRuns, startRun, type GauntletRun } from "../api/play";
 import { ageRestricted, code, competitionNotice, usePlayRead, usePlayPage, usePlayWrite } from "./play-data";
-import { MoreResults, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
+import { focusPlayTarget, MoreResults, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
 import { RouteHeading } from "./RouteHeading";
 import { SafetyActions } from "./SafetyActions";
 
@@ -26,6 +27,7 @@ function RunDetail({ token, runId, onBack, onMatch, onBlocked, onRestricted }: {
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string>();
   const seen = useRef(new Set<string>());
+  const heading = useRef<NativeText>(null);
   const run = current.data;
   const assignment = hidden ? null : run?.currentMatchId;
   useEffect(() => {
@@ -45,12 +47,17 @@ function RunDetail({ token, runId, onBack, onMatch, onBlocked, onRestricted }: {
     setError(undefined);
     void write.run(runId, async (key) => {
       const result = await cancelRun(token, runId, key);
+      focusPlayTarget(heading.current);
       current.replace(result);
       setNotice(status[result.status]);
     }, (cause) => {
       if (ageRestricted(cause)) onRestricted();
-      else if (code(cause) === "GAUNTLET_RUN_NOT_FOUND") current.reject(cause);
+      else if (code(cause) === "GAUNTLET_RUN_NOT_FOUND") {
+        focusPlayTarget(heading.current);
+        current.reject(cause);
+      }
       else if (code(cause) === "GAUNTLET_RUN_STATE_CONFLICT") {
+        focusPlayTarget(heading.current);
         setError("This run changed. Check its current status.");
         refresh();
       } else setError("We couldn't cancel your search. Try again.");
@@ -58,7 +65,7 @@ function RunDetail({ token, runId, onBack, onMatch, onBlocked, onRestricted }: {
   }
 
   return <PlayColumn>
-    <RouteHeading>Gauntlet</RouteHeading>
+    <RouteHeading focusRef={heading}>Gauntlet</RouteHeading>
     <Button variant="ghost" onPress={onBack} disabled={write.busy}>Back to Gauntlet runs</Button>
     <PlayStatus>{current.loading ? "Loading Gauntlet…" : notice}</PlayStatus>
     {error && <PlayError focus>{error}</PlayError>}

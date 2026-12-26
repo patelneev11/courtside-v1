@@ -1,10 +1,10 @@
 import { useCallback, useRef, useState } from "react";
-import { TextInput } from "react-native";
+import { Text as NativeText, TextInput } from "react-native";
 import { Badge, Button, Card, Text } from "@courtside/ui/native";
 import { acceptSchedule, getMatch, proposeSchedule, reportScore, type MatchSetScore, type SinglesMatch } from "../api/play";
 import { AuthInput } from "./AuthInput";
 import { ageRestricted, code, competitionNotice, displayTime, matchStatus, opponent, usePlayRead, usePlayWrite } from "./play-data";
-import { PlayColumn, PlayError, PlayStatus } from "./PlayControls";
+import { focusPlayTarget, PlayColumn, PlayError, PlayStatus } from "./PlayControls";
 import { RouteHeading } from "./RouteHeading";
 import { SafetyActions } from "./SafetyActions";
 
@@ -86,7 +86,7 @@ function ScoreForm({ match, busy, onSubmit }: { match: SinglesMatch; busy: boole
   }
 
   if (review) return <Card><PlayColumn>
-    <Text variant="subheading">Review your score</Text>
+    <RouteHeading variant="subheading">Review your score</RouteHeading>
     <Sets sets={review} match={match} />
     <Button variant="secondary" disabled={busy} onPress={() => setReview(undefined)}>Edit score</Button>
     <Button loading={busy} onPress={() => onSubmit(review)}>{busy ? "Submitting score" : "Submit score"}</Button>
@@ -121,6 +121,7 @@ export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, on
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [hidden, setHidden] = useState(false);
+  const heading = useRef<NativeText>(null);
   const match = hidden ? undefined : current.data;
   const proposal = match?.scheduleProposal;
   const open = match?.status === "unscheduled" || match?.status === "scheduled";
@@ -133,14 +134,16 @@ export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, on
     setError(undefined);
     void write.run(identity, async (key) => {
       const next = await request(key);
+      if (resultView) focusPlayTarget(heading.current);
       current.replace(next);
       setAnotherTime(false);
       setNotice(message(next));
       onChange();
     }, (cause) => {
       if (ageRestricted(cause)) onRestricted();
-      else if (code(cause) === "MATCH_NOT_FOUND") { setHidden(true); onChange(); }
+      else if (code(cause) === "MATCH_NOT_FOUND") { focusPlayTarget(heading.current); setHidden(true); onChange(); }
       else if (code(cause) === "MATCH_STATE_CONFLICT") {
+        focusPlayTarget(heading.current);
         setAnotherTime(false);
         current.retry();
         onChange();
@@ -151,7 +154,7 @@ export function MatchScreen({ token, userId, id, onBack, onChange, onBlocked, on
   }
 
   return <PlayColumn>
-    <RouteHeading key={String(resultView)}>{resultView ? "Match result" : "Schedule match"}</RouteHeading>
+    <RouteHeading key={String(resultView)} focusRef={heading}>{resultView ? "Match result" : "Schedule match"}</RouteHeading>
     <Button variant="ghost" disabled={write.busy} onPress={onBack}>Back to Play</Button>
     <PlayStatus>{current.loading ? (resultView ? "Loading score…" : "Loading match…") : notice}</PlayStatus>
     {hidden || code(current.error) === "MATCH_NOT_FOUND" ? <PlayError>{unavailable}</PlayError>

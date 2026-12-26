@@ -139,6 +139,7 @@ describe("mobile authentication", () => {
     expect(clearAccessToken).not.toHaveBeenCalled();
     fireEvent.click(button("Try again"));
     expect(await screen.findByText(account.email)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Skip for now" })).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 

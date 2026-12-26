@@ -42,7 +42,9 @@ export async function listStandings(token: string, leagueId: string, divisionId:
   return (await apiRequest<Page<DivisionStanding>>(withQuery(`${leaguePath(leagueId)}/divisions/${encodeURIComponent(divisionId)}/standings`, query), { token })).data;
 }
 export async function joinLeague(token: string, leagueId: string, idempotencyKey: string) {
-  return (await apiRequest<LeagueEnrollment>(`${leaguePath(leagueId)}/enrollments`, { token, method: "POST", idempotencyKey })).data;
+  const { data, location } = await apiRequest<LeagueEnrollment>(`${leaguePath(leagueId)}/enrollments`, { token, method: "POST", idempotencyKey });
+  const resource = location?.match(/(?:^|\/)leagues\/([^/]+)\/enrollments\/([a-z\d-]+)$/i);
+  return { enrollment: data, enrollmentId: resource?.[1] === encodeURIComponent(leagueId) ? resource[2] : data.id };
 }
 export async function getEnrollment(token: string, leagueId: string, enrollmentId: string) {
   return (await apiRequest<LeagueEnrollment>(`${leaguePath(leagueId)}/enrollments/${encodeURIComponent(enrollmentId)}`, { token })).data;

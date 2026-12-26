@@ -82,6 +82,7 @@ export function LeagueEnrollment({ token, userId, leagueId, divisions, onRestric
     setPhase(mode === "check" ? "checking" : "joining");
     if (mode === "check") setChecking(true);
     try {
+      const replay = mode === "check" && !current.current?.id;
       if (mode === "new" || !current.current) {
         const attempt = { key: bookingKey(), startedAt: Date.now() };
         await saveAttempt(storageKey, attempt);
@@ -93,10 +94,14 @@ export function LeagueEnrollment({ token, userId, leagueId, divisions, onRestric
         setStopped(true);
         return;
       }
-      const result = attempt.id ? await getEnrollment(token, leagueId, attempt.id) : await joinLeague(token, leagueId, attempt.key);
-      current.current = { ...attempt, id: result.id };
-      await saveAttempt(storageKey, current.current);
-      setEnrollment(result);
+      if (attempt.id) {
+        setEnrollment(await getEnrollment(token, leagueId, attempt.id));
+      } else {
+        const { enrollment: result, enrollmentId } = await joinLeague(token, leagueId, attempt.key);
+        current.current = { ...attempt, id: enrollmentId };
+        await saveAttempt(storageKey, current.current);
+        setEnrollment(replay ? await getEnrollment(token, leagueId, enrollmentId) : result);
+      }
       setChecking(false);
     } catch (cause) {
       if (ageRestricted(cause)) onRestricted();

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
-import { loadStripe } from "@stripe/stripe-js";
+import { loadStripe } from "@stripe/stripe-js/pure";
 import { Alert, Button, Text, useTheme } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import type { SandboxPaymentProps } from "./SandboxPayment";

@@ -45,12 +45,47 @@ describe("club adapters", () => {
     });
   });
 
+  it("releases a hold after a failed payment without releasing a subsequent booking", async () => {
+    const club = createFakeClubAdapter({ clubId: "club_fixture", slots: [slot] });
+    const unavailable = { status: "unavailable" };
+    await expect(club.releaseHold("unknown")).resolves.toEqual(unavailable);
+    const held = await club.hold(slot.slotRef, "first hold");
+    if (held.status !== "held") throw new Error("Fixture slot was not held");
+    await expect(club.getAvailability(window)).resolves.toEqual({ status: "available", slots: [] });
+    await expect(club.releaseHold(held.holdRef)).resolves.toEqual({ status: "released", holdRef: held.holdRef });
+    await expect(club.releaseHold(held.holdRef)).resolves.toEqual(unavailable);
+    await expect(club.getAvailability(window)).resolves.toEqual({ status: "available", slots: [slot] });
+
+    const replacement = await club.hold(slot.slotRef, "replacement hold");
+    if (replacement.status !== "held") throw new Error("Released slot was not held again");
+    await expect(club.book(replacement.holdRef, "book")).resolves.toMatchObject({ status: "booked" });
+    await expect(club.releaseHold(replacement.holdRef)).resolves.toEqual(unavailable);
+    await expect(club.getAvailability(window)).resolves.toEqual({ status: "available", slots: [] });
+  });
+
+  it.each([false, true])("reconciles and deduplicates hold release (lost response: %s)", async (lostResponse) => {
+    const club = createFakeClubAdapter({
+      clubId: "club_fixture", slots: [slot], ambiguousRequestIds: lostResponse ? ["release"] : [],
+    });
+    const held = await club.hold(slot.slotRef, "hold");
+    if (held.status !== "held") throw new Error("Fixture slot was not held");
+    const release = { status: "released", holdRef: held.holdRef };
+    const outcome = lostResponse ? { status: "ambiguous", reconciliationRequired: true } : release;
+    await expect(club.releaseHold(held.holdRef, "release")).resolves.toEqual(outcome);
+    await expect(club.reconcileOperation({ requestId: "release" })).resolves.toEqual(release);
+    await expect(club.hold(slot.slotRef, "replacement")).resolves.toMatchObject({ status: "held" });
+    await expect(club.releaseHold(held.holdRef, "release")).resolves.toEqual(outcome);
+    await expect(club.releaseHold("unknown", "release")).rejects.toMatchObject({ code: "request_id_conflict" });
+    await expect(club.getAvailability(window)).resolves.toEqual({ status: "available", slots: [] });
+  });
+
   it("permits direct bookings for providers without holds and reports unsupported capabilities", async () => {
     const club = createFakeClubAdapter({
       clubId: "club_fixture", slots: [slot], capabilities: { holds: false, cancellations: false },
     });
     expect(club.capabilities).toEqual({ bookable: true, holds: false, cancellations: false, webhooks: false });
     await expect(club.hold(slot.slotRef, "hold")).resolves.toEqual({ status: "unsupported" });
+    await expect(club.releaseHold("hold_fixture")).resolves.toEqual({ status: "unsupported" });
     await expect(club.book(slot.slotRef, "book")).resolves.toMatchObject({ status: "booked" });
     await expect(club.cancel("booking_fixture", "cancel")).resolves.toEqual({ status: "unsupported" });
     const readOnly = createFakeClubAdapter({ clubId: "read_only", slots: [slot], capabilities: { bookable: false } });
@@ -64,6 +99,7 @@ describe("club adapters", () => {
     const club = createFakeClubAdapter({ clubId: "read_only", slots: [slot], capabilities });
     expect(club.capabilities).toMatchObject({ bookable: false, holds: false, cancellations: false });
     await expect(club.hold(slot.slotRef, "hold")).resolves.toEqual({ status: "unsupported" });
+    await expect(club.releaseHold("hold_fixture")).resolves.toEqual({ status: "unsupported" });
     await expect(club.book(slot.slotRef, "book")).resolves.toEqual({ status: "unsupported" });
     await expect(club.cancel("booking_fixture", "cancel")).resolves.toEqual({ status: "unsupported" });
   });
@@ -116,6 +152,7 @@ describe("club adapters", () => {
       status: "deep_link", deepLinkUrl: "https://club.test/book", collectsPayment: false, providesConfirmation: false,
     });
     await expect(club.hold(slot.slotRef, "hold")).resolves.toEqual({ status: "unsupported" });
+    await expect(club.releaseHold("hold_fixture", "release")).resolves.toEqual({ status: "unsupported" });
     await expect(club.book(slot.slotRef, "book")).resolves.toEqual({ status: "unsupported" });
     await expect(club.cancel("booking_fixture", "cancel")).resolves.toEqual({ status: "unsupported" });
     await expect(club.reconcileOperation({ requestId: "book" })).resolves.toEqual({ status: "unsupported" });

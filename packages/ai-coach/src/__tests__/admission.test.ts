@@ -4,6 +4,41 @@ import { queueMessageSchema } from '../schema.js';
 import { adult, newStore, NOW, request, terms, uploadRecord } from './helpers.js';
 
 describe('admission', () => {
+  it.each([
+    ['negative cap', terms({ globalDailyCapMicroUsd: -1 })],
+    ['fractional quota', terms({}, { monthlyAnalyses: 1.5 })],
+    ['nonfinite limit', terms({ maxClipBytes: Infinity })],
+    ['unsafe cap', terms({}, { monthlySpendCapMicroUsd: Number.MAX_SAFE_INTEGER + 1 })],
+    ['overflowing reservation', terms({ worstCaseCallMicroUsd: Number.MAX_SAFE_INTEGER })],
+  ] as const)('rejects %s before admitting a job', async (_label, invalid) => {
+    const store = newStore();
+    expect(await store.admit('user-1', request(), invalid, NOW)).toEqual({ ok: false, reason: 'invalid_terms' });
+    expect(await store.pendingOutbox()).toEqual([]);
+  });
+
+  it('rejects a projected total above the safe integer range as a cap hit', async () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const capped = terms({ worstCaseCallMicroUsd: Math.floor(max / 2), globalDailyCapMicroUsd: max,
+      globalMonthlyCapMicroUsd: max }, { monthlySpendCapMicroUsd: max });
+    const store = newStore();
+    expect(await store.admit('user-1', request(), capped, NOW)).toMatchObject({ ok: true });
+    expect(await store.admit('user-2', request({ uploadId: 'upload-2' }), capped, NOW))
+      .toEqual({ ok: false, reason: 'global_daily_cap' });
+  });
+
+  it('fails closed if settled calls cause a ledger total to overflow', async () => {
+    const store = newStore();
+    await store.admit('user-1', request(), terms(), NOW);
+    await store.admit('user-2', request({ uploadId: 'upload-2' }), terms(), NOW);
+    await store.claim('job-1', 'owner', NOW, 1_000);
+    await store.startAttempt('job-1', 'owner', NOW);
+    expect(await store.settleCall('job-1', 'owner', 1, Number.MAX_SAFE_INTEGER, NOW)).toBe(true);
+    await store.finish('job-1', 'owner', { status: 'failed', reason: 'cost_overrun' }, NOW);
+    expect(await store.admit('user-1', request({ idempotencyKey: 'next', uploadId: 'upload-3' }), terms(), NOW))
+      .toEqual({ ok: false, reason: 'ledger_overflow' });
+    expect(await store.pendingOutbox()).toEqual(['job-1', 'job-2']);
+  });
+
   it('admits with a 120 s deadline, worst-case reservation and outbox entry', async () => {
     const store = newStore();
     const outcome = await store.admit('user-1', request(), terms(), NOW);
@@ -100,7 +135,7 @@ describe('admission', () => {
     const store = newStore();
     await store.admit('user-1', request(), capped, NOW);
 
-    expect(await store.admit('user-1', request({ idempotencyKey: 'key-2' }), capped, NOW)).toEqual({ ok: false, reason });
+    expect(await store.admit('user-1', request({ idempotencyKey: 'key-2', uploadId: 'upload-3' }), capped, NOW)).toEqual({ ok: false, reason });
   });
 
   it('allows only one of two concurrent admissions into the last slot', async () => {
@@ -108,7 +143,7 @@ describe('admission', () => {
     const last = terms({}, { monthlyAnalyses: 1 });
     const outcomes = await Promise.all([
       store.admit('user-1', request(), last, NOW),
-      store.admit('user-1', request({ idempotencyKey: 'key-2' }), last, NOW),
+      store.admit('user-1', request({ idempotencyKey: 'key-2', uploadId: 'upload-3' }), last, NOW),
     ]);
 
     expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
@@ -119,8 +154,8 @@ describe('admission', () => {
     const capped = terms({ globalDailyCapMicroUsd: 200 }, { monthlyAnalyses: 2 });
     await store.admit('user-1', request(), capped, NOW);
 
-    expect(await store.admit('user-1', request({ idempotencyKey: 'k2' }), capped, NOW + 86_400_000)).toMatchObject({ ok: true });
-    expect(await store.admit('user-1', request({ idempotencyKey: 'k3' }), capped, Date.UTC(2030, 1, 1))).toMatchObject({ ok: true });
+    expect(await store.admit('user-1', request({ idempotencyKey: 'k2', uploadId: 'upload-3' }), capped, NOW + 86_400_000)).toMatchObject({ ok: true });
+    expect(await store.admit('user-1', request({ idempotencyKey: 'k3', uploadId: 'upload-4' }), capped, Date.UTC(2030, 1, 1))).toMatchObject({ ok: true });
   });
 
   it.each([
@@ -135,7 +170,7 @@ describe('admission', () => {
     await store.startAttempt('job-1', 'worker-1', midnight);
     await store.settleCall('job-1', 'worker-1', 1, 80, midnight);
     await store.finish('job-1', 'worker-1', { status: 'failed', reason: 'provider_error' }, midnight);
-    const next = request({ idempotencyKey: 'key-2' });
+    const next = request({ idempotencyKey: 'key-2', uploadId: 'upload-3' });
 
     expect(await store.admit('user-1', next, capped, midnight + 1)).toEqual({ ok: false, reason });
   });
@@ -145,7 +180,7 @@ describe('admission', () => {
     const capped = terms({ globalDailyCapMicroUsd: 399 });
     const midnight = Date.UTC(2030, 0, 16);
     await store.admit('user-1', request(), capped, midnight - 1_000);
-    const next = request({ idempotencyKey: 'key-2' });
+    const next = request({ idempotencyKey: 'key-2', uploadId: 'upload-3' });
 
     expect(await store.admit('user-1', next, capped, midnight)).toEqual({ ok: false, reason: 'global_daily_cap' });
     expect(await store.admit('user-1', next, capped, midnight + 120_000)).toMatchObject({ ok: true });

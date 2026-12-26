@@ -31,13 +31,22 @@ fi
 
 echo 'Applying 0001_core_schema.up.sql'
 run_sql < "$db_dir/migrations/0001_core_schema.up.sql"
+echo 'Applying 0002_book_and_profile.up.sql'
+run_sql < "$db_dir/migrations/0002_book_and_profile.up.sql"
 echo 'Loading pilot fixtures twice'
-run_sql < "$db_dir/seeds/0001_pilot_city_seed.sql"
-run_sql < "$db_dir/seeds/0001_pilot_city_seed.sql"
+for pass in 1 2; do
+  run_sql < "$db_dir/seeds/0001_pilot_city_seed.sql"
+  run_sql < "$db_dir/seeds/0002_pilot_city_book_seed.sql"
+done
 echo 'Testing row-level security'
 run_sql < "$db_dir/tests/rls.sql"
+run_sql < "$db_dir/tests/rls_0002.sql"
+echo 'Rolling back 0002_book_and_profile'
+run_sql < "$db_dir/migrations/0002_book_and_profile.down.sql"
 echo 'Rolling back 0001_core_schema'
 run_sql < "$db_dir/migrations/0001_core_schema.down.sql"
 echo 'Reapplying 0001_core_schema.up.sql'
 run_sql < "$db_dir/migrations/0001_core_schema.up.sql"
+echo 'Reapplying 0002_book_and_profile.up.sql'
+run_sql < "$db_dir/migrations/0002_book_and_profile.up.sql"
 echo 'PASS: migration, seed, RLS, rollback and reapply'

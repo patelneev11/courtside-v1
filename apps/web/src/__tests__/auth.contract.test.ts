@@ -34,6 +34,12 @@ it("fetches a CSRF token, then logs in with the cookie transport", async () => {
   });
 });
 
+it.each([404, 429])("does not log in when the CSRF request returns %i", async (status) => {
+  const mock = mockFetch(Response.json({ error: { code: "RATE_LIMITED" } }, { status }));
+  await expect(signIn("player@example.test", "correct horse battery")).rejects.toMatchObject({ code: "RATE_LIMITED" });
+  expect(mock).toHaveBeenCalledTimes(1);
+});
+
 it("treats only UNAUTHENTICATED as signed out", async () => {
   const error = (code: string, status: number) => Response.json({ error: { code } }, { status });
   mockFetch(error("UNAUTHENTICATED", 401), error("SERVICE_UNAVAILABLE", 503));

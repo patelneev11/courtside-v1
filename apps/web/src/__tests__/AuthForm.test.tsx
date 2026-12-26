@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +27,12 @@ function mockFetch(...responses: Array<Response | Promise<Response> | Error>) {
 
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement;
 const button = () => screen.getByRole("button") as HTMLButtonElement;
-const alert = async () => (await screen.findByRole("alert")).textContent;
+// The form-level region is first; field errors come after it.
+const errorRegion = () => screen.getAllByRole("alert")[0];
+const alert = () => waitFor(() => {
+  expect(errorRegion().textContent).not.toBe("");
+  return errorRegion().textContent;
+});
 
 async function fill(mode: "sign-up" | "sign-in", values: { email?: string; password?: string; role?: string } = {}) {
   const user = userEvent.setup();
@@ -62,7 +67,7 @@ describe.each([
     render(<AuthForm mode={mode} />);
     expect(input(/^email/i).value).toBe("");
     expect(input(/^password/i).value).toBe("");
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(errorRegion().textContent).toBe("");
     expect(screen.getByRole("status").textContent).toBe("");
     expect(screen.getByRole("link", { name: linkLabel }).getAttribute("href")).toBe(href);
   });
@@ -95,6 +100,32 @@ describe.each([
     expect(button().disabled).toBe(false);
   });
 
+  it("writes errors into an alert region that is already mounted", async () => {
+    mockFetch(new TypeError("Failed to fetch"));
+    render(<AuthForm mode={mode} />);
+    const region = errorRegion();
+    await submit(mode);
+    expect(await alert()).toBe("You’re offline. Check your connection and try again.");
+    expect(errorRegion()).toBe(region);
+  });
+
+  it.each(["{Enter}", "click"])("returns focus after going offline (%s)", async (how) => {
+    let reject!: (error: Error) => void;
+    mockFetch(new Promise<Response>((_, fail) => (reject = fail)));
+    render(<AuthForm mode={mode} />);
+    const user = await fill(mode);
+    const control = how === "click" ? button() : input(/^password/i);
+    if (how === "click") await user.click(control);
+    else await user.keyboard(how);
+    // jsdom keeps focus on a disabled control; browsers move it to the body.
+    document.body.tabIndex = -1;
+    document.body.focus();
+    reject(new TypeError("Failed to fetch"));
+    await alert();
+    expect(document.activeElement).toBe(control);
+    document.body.removeAttribute("tabindex");
+  });
+
   it("re-validates an invalid email as it is edited", async () => {
     const fetchMock = mockFetch();
     render(<AuthForm mode={mode} />);
@@ -114,6 +145,31 @@ describe("sign-in", () => {
     expect(screen.getByText("Enter your email.")).toBeTruthy();
     expect(screen.getByText("Enter your password.")).toBeTruthy();
     expect(document.activeElement).toBe(input(/^email/i));
+  });
+
+  it("rejects a password over 128 characters without sending it", async () => {
+    const fetchMock = mockFetch();
+    render(<AuthForm mode="sign-in" />);
+    await userEvent.type(input(/^email/i), "player@example.test");
+    fireEvent.change(input(/^password/i), { target: { value: "a".repeat(129) } });
+    await userEvent.click(button());
+    expect(screen.getByText("Use no more than 128 characters.")).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("drops the rejected-password marks on edit but keeps a later field error", async () => {
+    mockFetch(csrf(), failure("INVALID_CREDENTIALS", 401));
+    render(<AuthForm mode="sign-in" />);
+    const user = await submit("sign-in");
+    await alert();
+    await user.type(input(/^password/i), "x");
+    expect(input(/^password/i).hasAttribute("aria-invalid")).toBe(false);
+    expect(input(/^password/i).hasAttribute("aria-describedby")).toBe(false);
+    await user.clear(input(/^password/i));
+    await user.click(button());
+    expect(input(/^password/i).getAttribute("aria-invalid")).toBe("true");
+    const description = input(/^password/i).getAttribute("aria-describedby")!;
+    expect(document.getElementById(description)?.textContent).toBe("Enter your password.");
   });
 
   it("sets autocomplete hints", () => {
@@ -137,6 +193,9 @@ describe("sign-in", () => {
     expect(input(/^email/i).value).toBe("player@example.test");
     expect(input(/^password/i).value).toBe("");
     expect(document.activeElement).toBe(input(/^password/i));
+    expect(input(/^password/i).getAttribute("aria-invalid")).toBe("true");
+    const description = input(/^password/i).getAttribute("aria-describedby")!;
+    expect(document.getElementById(description)?.textContent).toBe("Email or password is incorrect.");
     expect(screen.queryByText("Enter your password.")).toBeNull();
     expect(router.replace).not.toHaveBeenCalled();
   });

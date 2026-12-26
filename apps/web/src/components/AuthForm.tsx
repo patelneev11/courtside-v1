@@ -4,11 +4,11 @@ import { Alert, Button, Card, Input, Text, useTheme } from "@courtside/ui/web";
 import { minTouchTarget, spacing, typeScale } from "@courtside/ui/tokens";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { AuthError, signIn, signUp, type Role } from "@/lib/auth";
 import { focusHeading } from "@/lib/focus";
 import { DateField } from "./DateField";
-import { Screen, visuallyHidden } from "./Screen";
+import { ErrorAlert, Screen, visuallyHidden } from "./Screen";
 
 const copy = {
   "sign-up": {
@@ -67,10 +67,12 @@ function textSize(variant: keyof typeof typeScale) {
 
 export function AuthForm({ mode }: { mode: keyof typeof copy }) {
   const theme = useTheme();
+  const errorId = useId();
   const router = useRouter();
   const text = copy[mode];
   const isSignUp = mode === "sign-up";
   const form = useRef<HTMLFormElement>(null);
+  const focused = useRef<HTMLElement>(null);
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -90,7 +92,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) errors.email = "Enter an email address, like name@example.com.";
     if (!isSignUp && !password) errors.password = "Enter your password.";
     if (isSignUp && password.length < 12) errors.password = "Use at least 12 characters.";
-    if (isSignUp && password.length > 128) errors.password = "Use no more than 128 characters.";
+    if (password.length > 128) errors.password = "Use no more than 128 characters.";
     if (isSignUp && !dateOfBirth) errors.dateOfBirth = "Enter your date of birth.";
     else if (isSignUp && new Date(dateOfBirth) > new Date()) errors.dateOfBirth = "Enter a date of birth in the past.";
     if (isSignUp && !role) errors.role = "Choose player or coach.";
@@ -99,16 +101,40 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
 
   const errors = submitted ? validate() : {};
 
+  const errorMessage =
+    status.kind === "offline" ? "You’re offline. Check your connection and try again."
+    : status.kind === "error" ? errorMessages[status.code] ?? "Something went wrong. Try again."
+    : undefined;
+
   useEffect(() => {
     for (const [field, value] of Object.entries(autoComplete[mode])) {
       form.current?.querySelector(`[name="${field}"]`)?.setAttribute("autocomplete", value);
     }
   }, [mode]);
 
+  const rejected = status.kind === "error" && status.code === "INVALID_CREDENTIALS" && !password;
+
+  // Input only marks itself invalid when it renders its own error message.
+  useEffect(() => {
+    const field = form.current?.querySelector('[name="password"]');
+    if (!rejected || !field) return;
+    field.setAttribute("aria-invalid", "true");
+    field.setAttribute("aria-describedby", errorId);
+    return () => {
+      // A field error rendered since then owns these attributes.
+      if (field.getAttribute("aria-describedby") !== errorId) return;
+      field.removeAttribute("aria-invalid");
+      field.removeAttribute("aria-describedby");
+    };
+  }, [rejected, errorId]);
+
   useEffect(() => {
     if (status.kind === "created") focusHeading();
     if (status.kind === "error" && status.code === "INVALID_CREDENTIALS") {
       form.current?.querySelector<HTMLInputElement>('[name="password"]')?.focus();
+    } else if ((status.kind === "error" || status.kind === "offline") && document.activeElement === document.body) {
+      // Disabling the controls while loading drops focus.
+      focused.current?.focus();
     }
   }, [status]);
 
@@ -124,6 +150,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
       return;
     }
 
+    focused.current = document.activeElement as HTMLElement;
     setStatus({ kind: "loading" });
     const address = email.trim();
     let created = false;
@@ -150,8 +177,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
     <Screen title={text.title} body={text.body}>
       <Card>
         <div style={{ display: "grid", gap: spacing.lg }}>
-          {status.kind === "error" && <Alert variant="error">{errorMessages[status.code] ?? "Something went wrong. Try again."}</Alert>}
-          {status.kind === "offline" && <Alert variant="error">You’re offline. Check your connection and try again.</Alert>}
+          <ErrorAlert id={errorId} message={errorMessage} />
           <div role="status" style={status.kind === "created" ? undefined : visuallyHidden}>
             {loading && text.busy}
             {status.kind === "created" && <Alert variant="success">Your account was created. Sign in to continue.</Alert>}

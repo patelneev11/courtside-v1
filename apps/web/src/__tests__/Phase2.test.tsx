@@ -475,14 +475,22 @@ it("polls pending bookings and stops polling once they settle", async () => {
   } finally { vi.useRealTimers(); }
 });
 
-it("enforces the class Retry-After cooldown across remounts and re-enables submission when it expires", async () => {
+it("enforces the class Retry-After cooldown across remounts without blocking other booking writes", async () => {
   const join = vi.fn(() => Response.json({ error: { code: "RATE_LIMITED" } }, { status: 429, headers: { "Retry-After": "5" } }));
-  backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": join });
+  const create = vi.fn(() => booking);
+  backend({ "/classes": () => page(), "/bookings": () => page(), "POST /classes/join-by-code": join,
+    "/clubs": () => page(club), "/clubs/club/availability": () => page(slot), "POST /bookings": create });
   const view = render(<Classes />);
   await userEvent.type(screen.getByLabelText("Class code"), "aCe");
   await userEvent.click(screen.getByRole("button", { name: "Find class" }));
   expect((await screen.findByRole<HTMLButtonElement>("button", { name: /Try again in \d+s/ })).disabled).toBe(true);
   view.unmount();
+  const courts = render(<Courts />);
+  await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+  await screen.findByRole("heading", { name: "Confirmed" });
+  expect(create).toHaveBeenCalledTimes(1);
+  courts.unmount();
   vi.useFakeTimers();
   try {
     render(<Classes />);

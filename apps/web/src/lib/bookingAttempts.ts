@@ -117,8 +117,8 @@ function subscribeCooldown(listener: () => void) {
   return () => { unsubscribe(); window.clearInterval(timer); };
 }
 
-export function useBookingCooldown(accountId: string) {
-  const key = `courtside:booking-cooldown:${accountId}`;
+export function useBookingCooldown(accountId: string, bucket: "booking" | "class-code") {
+  const key = `courtside:booking-cooldown:${bucket}:${accountId}`;
   const remaining = useSyncExternalStore(subscribeCooldown,
     () => Math.max(0, Math.ceil(((Number(snapshot(key)) || 0) - Date.now()) / 1000)), () => 0);
   return {

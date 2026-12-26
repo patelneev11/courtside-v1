@@ -155,7 +155,7 @@ export function BookingJourney({ selection, onBack, onSlotLost }: { selection: S
   const target = JSON.stringify(selection.input);
   const attempts = useAttempts(accountId);
   const existing = attempts?.find((item) => item.target === target);
-  const cooldown = useBookingCooldown(accountId);
+  const cooldown = useBookingCooldown(accountId, "booking");
   const [booking, setBooking] = useState<Booking>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

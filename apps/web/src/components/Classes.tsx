@@ -15,7 +15,7 @@ export function Classes() {
   const attempts = useAttempts(accountId);
   const [existingId, setExistingId] = useState<string>();
   const ambiguous = attempts?.some((attempt) => !attempt.bookingId && attempt.target.startsWith("invitation:"));
-  const cooldown = useBookingCooldown(accountId);
+  const cooldown = useBookingCooldown(accountId, "class-code");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

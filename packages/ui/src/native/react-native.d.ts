@@ -30,6 +30,7 @@ declare module "react-native" {
     paddingHorizontal?: number;
     paddingVertical?: number;
     textAlign?: "center";
+    textDecorationLine?: "underline";
     width?: number | "100%";
   };
   type AccessibilityProps = {
@@ -48,10 +49,12 @@ declare module "react-native" {
   export const AccessibilityInfo: {
     announceForAccessibility(announcement: string): void;
     announceForAccessibilityWithOptions?: (announcement: string, options: { queue?: boolean }) => void;
+    setAccessibilityFocus(reactTag: number): void;
   };
+  export function findNodeHandle(component: unknown): number | null;
   export const Platform: { OS: string };
   export const View: ComponentType<ContainerProps>;
-  export const Text: ComponentType<ContainerProps>;
+  export const Text: ComponentType<ContainerProps & RefAttributes<unknown>>;
   export const Pressable: ComponentType<Omit<ContainerProps, "style"> & {
     disabled?: boolean;
     onPress?: () => void;
@@ -76,6 +79,8 @@ declare module "react-native" {
     visible?: boolean;
     transparent?: boolean;
     presentationStyle?: "overFullScreen";
+    onShow?: () => void;
+    onDismiss?: () => void;
     onRequestClose?: () => void;
     children?: ReactNode;
   }>;

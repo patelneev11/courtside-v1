@@ -1,7 +1,8 @@
 import { Children, createContext, forwardRef, isValidElement, useContext, useEffect, useRef } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
-  AccessibilityInfo, ActivityIndicator, Image, Modal as NativeModal, Platform, Pressable, Text as NativeText, TextInput, View,
+  AccessibilityInfo, ActivityIndicator, findNodeHandle, Image, Modal as NativeModal, Platform, Pressable, Text as NativeText,
+  TextInput, View,
 } from "react-native";
 import { getTheme, maxWidth, minTouchTarget, radii, spacing } from "../tokens/index.js";
 import type { Theme } from "../tokens/index.js";
@@ -187,13 +188,16 @@ export function Pill({ children, selected = false, disabled = false, onPress, ac
   const { color, ...colors } = selectionColors(theme, selected);
   const style = {
     ...colors, ...centered, alignSelf: "flex-start" as const, borderWidth: 1, borderRadius: radii.pill,
+    flexDirection: "row" as const, gap: spacing.xs,
     paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: disabled ? 0.65 : 1,
   };
-  const content = (
+  const content = <>
+    {selected && <NativeText accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={{ ...textStyle("label"), color }}>✓</NativeText>}
     <NativeText style={{ ...textStyle("label"), color }}>
       <ForegroundContext.Provider value={color}>{children}</ForegroundContext.Provider>
     </NativeText>
-  );
+  </>;
   return onPress ? (
     <Pressable
       accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ selected, disabled }}
@@ -222,7 +226,10 @@ export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) 
               flexDirection: "row", gap: spacing.sm, paddingHorizontal: spacing.md,
             })}
           >
-            <NativeText style={{ ...textStyle("label"), color }}>{label}</NativeText>
+            <NativeText style={{
+              ...textStyle("label"), color,
+              ...(selected ? { fontWeight: "700", textDecorationLine: "underline" } as const : {}),
+            }}>{label}</NativeText>
             {badge && <NativeText style={{ ...textStyle("caption"), color }}>{badge}</NativeText>}
           </Pressable>
         );
@@ -231,11 +238,35 @@ export function Tabs({ items, value, onChange, accessibilityLabel }: TabsProps) 
   );
 }
 
-function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }: ModalProps & { sheet?: boolean }) {
+export type NativeModalProps = ModalProps & { returnFocusRef?: RefObject<unknown> };
+
+function focusAccessibilityNode(node: unknown) {
+  if (node == null) return;
+  const handle = findNodeHandle(node);
+  if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
+}
+
+function Overlay({
+  open, onClose, title, children, closeLabel = "Close", returnFocusRef, sheet,
+}: NativeModalProps & { sheet?: boolean }) {
   const theme = useTheme();
-  if (!open) return null;
+  const heading = useRef<unknown>(null);
+  const wasOpen = useRef(false);
+
+  useEffect(() => {
+    const justClosed = wasOpen.current && !open;
+    wasOpen.current = open;
+    if (!justClosed || Platform.OS === "ios" || !returnFocusRef) return;
+    const frame = requestAnimationFrame(() => focusAccessibilityNode(returnFocusRef.current));
+    return () => cancelAnimationFrame(frame);
+  }, [open, returnFocusRef]);
+
   return (
-    <NativeModal transparent visible presentationStyle="overFullScreen" onRequestClose={onClose}>
+    <NativeModal
+      transparent visible={open} presentationStyle="overFullScreen" onRequestClose={onClose}
+      onShow={() => { if (open) focusAccessibilityNode(heading.current); }}
+      onDismiss={() => { if (Platform.OS === "ios" && !open) focusAccessibilityNode(returnFocusRef?.current); }}
+    >
       <View style={{
         flex: 1, alignItems: "center", justifyContent: sheet ? "flex-end" : "center",
         backgroundColor: "rgba(0, 0, 0, 0.55)", paddingHorizontal: sheet ? 0 : spacing.xl,
@@ -246,7 +277,8 @@ function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }
           borderWidth: 1, borderColor: theme.border, gap: spacing.md,
         }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md }}>
-            <NativeText accessibilityRole="header" style={{ ...textStyle("subheading"), color: theme.text, flex: 1 }}>{title}</NativeText>
+            <NativeText ref={heading} accessible accessibilityRole="header"
+              style={{ ...textStyle("subheading"), color: theme.text, flex: 1 }}>{title}</NativeText>
             <Pressable
               accessibilityRole="button" accessibilityLabel={closeLabel} onPress={onClose}
               style={({ pressed }) => ({
@@ -262,11 +294,11 @@ function Overlay({ open, onClose, title, children, closeLabel = "Close", sheet }
   );
 }
 
-export function Modal(props: ModalProps) {
+export function Modal(props: NativeModalProps) {
   return <Overlay {...props} />;
 }
 
-export function Sheet(props: ModalProps) {
+export function Sheet(props: NativeModalProps) {
   return <Overlay {...props} sheet />;
 }
 

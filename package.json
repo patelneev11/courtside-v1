@@ -6,9 +6,10 @@
     "npm": ">=10 <11"
   },
   "workspaces": [
-    "apps/*",
     "packages/*",
-    "services/*"
+    "services/*",
+    "apps/*",
+    "tests/*"
   ],
   "scripts": {
     "lint": "node infra/scripts/run-workspaces.mjs lint",

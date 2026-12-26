@@ -6,8 +6,8 @@ on:
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -16,10 +16,10 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -32,31 +32,70 @@ jobs:
 
   migration-dry-run:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: courtside_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d courtside_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Validate SQL migration files before a staging database is available
+      - name: Run migrations on disposable PostgreSQL
         shell: bash
         run: |
-          shopt -s nullglob
-          migrations=(packages/db/migrations/*.sql packages/db/supabase/migrations/*.sql)
+          roots=()
+          for dir in packages/db/migrations packages/db/supabase/migrations; do
+            if [[ -d "$dir" ]]; then roots+=("$dir"); fi
+          done
+          migrations=()
+          if (( ${#roots[@]} )); then
+            manifest=$(mktemp)
+            trap 'rm -f "$manifest"' EXIT
+            find "${roots[@]}" -type f -name '*.sql' -print0 | LC_ALL=C sort -z > "$manifest"
+            mapfile -d '' -t migrations < "$manifest"
+          fi
           if (( ${#migrations[@]} == 0 )); then
-            echo "No SQL migrations found; skipping migration check."
+            echo "No SQL migrations found; skipping migration dry run."
             exit 0
           fi
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+          run_migration() {
+            echo "Running $1"
+            psql 'postgresql://postgres:postgres@127.0.0.1:5432/courtside_test' -X -v ON_ERROR_STOP=1 -f "$1"
+          }
+          rollbacks=()
           for migration in "${migrations[@]}"; do
-            printf 'Checking %s\n' "$migration"
             if ! grep -q '[^[:space:]]' "$migration"; then
               echo "Migration is empty: $migration"
               exit 1
             fi
+            if [[ "$migration" == *.down.sql ]]; then
+              rollbacks+=("$migration")
+            else
+              run_migration "$migration"
+            fi
+          done
+          for ((i=${#rollbacks[@]}-1; i>=0; i--)); do
+            run_migration "${rollbacks[i]}"
           done
 
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -65,14 +104,20 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git -C "$GITHUB_WORKSPACE" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::Cannot resolve the base commit for secret scanning."
+            exit 1
+          fi
+          range="$BASE_SHA..HEAD"
+          if [[ "$(git -C "$GITHUB_WORKSPACE" rev-list --count "$range")" == 0 ]]; then
+            echo "::error::Secret scan commit range is empty."
+            exit 1
+          fi
           version=8.28.0
           asset="gitleaks_${version}_linux_x64.tar.gz"
           cd "$RUNNER_TEMP"
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${asset}" -o "$asset"
           printf '%s  %s\n' a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb "$asset" | sha256sum -c -
           tar -xzf "$asset" gitleaks
-          range=()
-          if [[ -n "$BASE_SHA" && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
-            range=(--log-opts "$BASE_SHA..HEAD")
-          fi
-          ./gitleaks git --redact=100 --no-banner "${range[@]}" "$GITHUB_WORKSPACE"
+          ./gitleaks git --redact=100 --no-banner --log-opts "$range" "$GITHUB_WORKSPACE"

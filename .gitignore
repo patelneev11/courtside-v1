@@ -1,8 +1,10 @@
 node_modules/
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
 infra/env/*.env
+!infra/env/*.env.example
 dist/
 .next/
 coverage/

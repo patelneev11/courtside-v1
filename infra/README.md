@@ -19,7 +19,7 @@ No live provider credentials are needed. The remaining provider variables are in
 
 ## Release and rollback
 
-1. Require green CI and PASS from QA and the Architect (plus Security & Privacy when required) before merging. Workspace `test` scripts own their test suites. Until Database and staging are ready, CI only checks that migration files are nonempty; it does not execute SQL. Replace that check with a Supabase migration dry run when the staging connection and migration workflow are ready.
+1. Require green CI and PASS from QA and the Architect (plus Security & Privacy when required) before merging. Workspace `test` scripts own their test suites. CI applies SQL migrations on disposable PostgreSQL and runs any `.down.sql` files in reverse order after the forward migrations. It does not connect to staging.
 2. Once provisioned, deploy web, API and worker separately after a qualifying merge and run staging smoke tests; build native artifacts separately. This bootstrap adds PR CI and templates, not cloud provisioning or deploy workflows.
 3. Before production, prepare release notes, the migration plan, the rollback plan and a feature-flag list; stop for founder approval. Make production changes only through versioned infrastructure and release workflows.
 4. If production breaks, roll back first and investigate after. Redeploy the last known-good artifacts and follow the approved plan for feature flags and database changes; do not manually edit production or assume a migration can be reversed.

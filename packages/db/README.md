@@ -25,7 +25,8 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0003_pilot_city_compete_social_ai_seed.sql
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0004_pilot_city_demo_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "SET app.allow_demo_seed = 'true'" \
+  -f seeds/0004_pilot_city_demo_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.down.sql
@@ -35,7 +36,9 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.s
 
 Seed `0004` is the demo layer for running the app; it needs migrations 0001–0005 and the other
 three seeds. It sets the password `courtside-demo-password` on these accounts, so never load it
-into a shared or production database:
+into a shared or production database. It refuses to load unless the session sets
+`app.allow_demo_seed` to `true`, as in the command above, and when `app.users` has any email
+outside `@example.test`:
 
 | Email | Role |
 | --- | --- |

@@ -75,6 +75,10 @@ BEGIN
   IF (SELECT count(*) FROM app.users WHERE password_hash LIKE 'scrypt:%') <> 12 THEN
     RAISE EXCEPTION 'Expected twelve demo accounts with a password';
   END IF;
+  IF (SELECT count(DISTINCT password_hash) FROM app.users) <> 12
+      OR (SELECT count(DISTINCT split_part(password_hash, ':', 2)) FROM app.users) <> 12 THEN
+    RAISE EXCEPTION 'Demo accounts must not share a password salt or hash';
+  END IF;
   IF (SELECT count(*) FROM app.gauntlet_runs r JOIN app.partner_preferences p ON p.player_id = r.player_id
       WHERE r.status = 'matching' AND p.is_active AND p.city = 'Arlington Heights') <> 2 THEN
     RAISE EXCEPTION 'Taylor has no Gauntlet opponents waiting';

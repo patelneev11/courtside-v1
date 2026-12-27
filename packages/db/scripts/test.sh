@@ -168,12 +168,29 @@ demo_counts() {
     FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relkind = 'r' ORDER BY 1;"
 }
 load_demo_seed() {
-  run_sql < "$db_dir/seeds/0004_pilot_city_demo_seed.sql"
+  run_sql -c "SET app.allow_demo_seed = 'true'" -f - < "$db_dir/seeds/0004_pilot_city_demo_seed.sql"
+}
+expect_demo_seed_refused() {
+  local reason=$1 before output
+  shift
+  before=$(demo_counts)
+  if output=$(run_sql "$@" -f - < "$db_dir/seeds/0004_pilot_city_demo_seed.sql" 2>&1) ||
+      [[ $output != *"$reason"* ]] || ! diff <(echo "$before") <(demo_counts); then
+    echo "FAIL: demo seed was not refused: $reason" >&2
+    echo "$output" >&2
+    exit 1
+  fi
 }
 echo 'Loading pilot and demo fixtures twice'
 for seed in 0001_pilot_city 0002_pilot_city_book 0003_pilot_city_compete_social_ai; do
   run_sql < "$db_dir/seeds/${seed}_seed.sql"
 done
+echo 'Testing the demo seed guard'
+expect_demo_seed_refused "set app.allow_demo_seed = 'true'"
+expect_demo_seed_refused "set app.allow_demo_seed = 'true'" -c "SET app.allow_demo_seed = 'false'"
+run_sql -c "INSERT INTO app.users (email) VALUES ('person@example.com')"
+expect_demo_seed_refused 'accounts outside @example.test' -c "SET app.allow_demo_seed = 'true'"
+run_sql -c "DELETE FROM app.users WHERE email = 'person@example.com'"
 load_demo_seed
 first_counts=$(demo_counts)
 for seed in 0001_pilot_city 0002_pilot_city_book 0003_pilot_city_compete_social_ai; do

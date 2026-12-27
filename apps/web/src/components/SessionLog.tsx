@@ -59,13 +59,17 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   const endLater = startsAt && endsAt && endsAt > startsAt;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const consentMissing = failure === "consent";
-  const distanceMeters = includeMetrics && !consentMissing ? optionalMetric(distance) : null;
-  const caloriesBurned = includeMetrics && !consentMissing ? optionalMetric(calories) : null;
+  const distanceMeters = includeMetrics ? optionalMetric(distance) : null;
+  const caloriesBurned = includeMetrics ? optionalMetric(calories) : null;
   const distanceValid = validMetric(distanceMeters);
   const caloriesValid = validMetric(caloriesBurned);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    save(false);
+  }
+
+  function save(withoutMetrics: boolean) {
     if (busy) return;
     setValidate(true);
     if (!consentMissing) setFailure(undefined);
@@ -73,13 +77,17 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
     if (!startsAt) return startField.current?.focus();
     if (!endDateValid) return endDateField.current?.focus();
     if (!endsAt || !endLater) return endField.current?.focus();
-    if (!distanceValid) return distanceField.current?.focus();
-    if (!caloriesValid) return caloriesField.current?.focus();
-    const input = { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), distanceMeters, caloriesBurned };
-    const hasMetrics = distanceMeters !== null || caloriesBurned !== null;
+    if (!withoutMetrics && !distanceValid) return distanceField.current?.focus();
+    if (!withoutMetrics && !caloriesValid) return caloriesField.current?.focus();
+    const input = {
+      startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
+      distanceMeters: withoutMetrics ? null : distanceMeters,
+      caloriesBurned: withoutMetrics ? null : caloriesBurned,
+    };
+    const hasMetrics = input.distanceMeters !== null || input.caloriesBurned !== null;
     void run(input, (key) => api.createSession(input, key), onSaved, (error) => {
       setFailure(hasMetrics && error instanceof AuthError && error.code === "CONSENT_REQUIRED" ? "consent" : "save");
-      if (consentMissing) setIncludeMetrics(false);
+      if (withoutMetrics) setIncludeMetrics(false);
     });
   }
 
@@ -121,8 +129,11 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
           : failure === "save" ? "We couldn't save your session." : undefined} />
         <div className="cs-row cs-cta">
           <button className="cs-feed-submit" type="submit" aria-disabled={busy || undefined}>
-            {consentMissing ? "Save without metrics" : failure === "save" ? "Try again" : "Save session"}
+            {failure === "save" ? "Try again" : "Save session"}
           </button>
+          {consentMissing && <Button variant="secondary" type="button" disabled={busy} onPress={() => save(true)}>
+            Save without metrics
+          </Button>}
           <Button variant="secondary" onPress={() => { if (!busy) onClose(); }}>Cancel</Button>
         </div>
       </fieldset>

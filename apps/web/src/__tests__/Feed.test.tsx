@@ -351,6 +351,7 @@ it("rejects a nonexistent spring-forward start time instead of saving a shifted 
 it("explains missing activity health consent and saves without metrics only after the user chooses to", async () => {
   const save = vi.fn<(init?: RequestInit) => unknown>()
     .mockReturnValueOnce(fail("CONSENT_REQUIRED", 403))
+    .mockReturnValueOnce(fail("CONSENT_REQUIRED", 403))
     .mockImplementation((init) => ({ id: "saved", createdAt, ...JSON.parse(String(init?.body)) }));
   const fetch = mount({ "POST /sessions": save });
   await screen.findByText("No posts yet.");
@@ -368,12 +369,21 @@ it("explains missing activity health consent and saves without metrics only afte
   const first = save.mock.calls[0][0];
   expect(JSON.parse(String(first?.body))).toMatchObject({ distanceMeters: 500, caloriesBurned: 0 });
 
+  field("Distance (meters)").focus();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1][0]?.body).toBe(first?.body);
+  expect(writeKey(save.mock.calls[1][0])).toBe(writeKey(first));
+  expect(await screen.findByText(/Saving distance or calories requires activity health consent/, { selector: '[role="alert"]' })).toBeTruthy();
+  await waitFor(() => expect(button("Save without metrics").hasAttribute("disabled")).toBe(false));
+
+  expect(button("Save without metrics").getAttribute("type")).toBe("button");
   submit("Save without metrics");
   expect(await screen.findByText("Session saved.")).toBeTruthy();
-  expect(save).toHaveBeenCalledTimes(2);
-  const second = save.mock.calls[1][0];
-  expect(JSON.parse(String(second?.body))).toEqual({ ...JSON.parse(String(first?.body)), distanceMeters: null, caloriesBurned: null });
-  expect(writeKey(second)).not.toBe(writeKey(first));
+  expect(save).toHaveBeenCalledTimes(3);
+  const fallback = save.mock.calls[2][0];
+  expect(JSON.parse(String(fallback?.body))).toEqual({ ...JSON.parse(String(first?.body)), distanceMeters: null, caloriesBurned: null });
+  expect(writeKey(fallback)).not.toBe(writeKey(first));
   expect(fetch.mock.calls.some(([path]) => path.includes("/consent"))).toBe(false);
 });
 

@@ -43,9 +43,13 @@ into a shared or production database:
 | `morgan@example.test` | Player (Masters), with a finished clip analysis |
 | `jordan@example.test` | Coach (Tour Pro), published profile |
 | `riley@example.test` | Coach (Starter), private profile |
+| `alex@`, `sofia@`, `devon@`, `mei@`, `omar@`, `grace@example.test` | Other players and opponents |
+| `sam@`, `priya@example.test` | Coaches with published profiles |
 
-It adds court slots at Schaumburg, lesson openings with Jordan, classes (join codes `demo-rally`,
-`demo-footwork`, `demo-invite`), bookings, matches, activity, feed posts and an AI Coach analysis.
+It adds court slots at three clubs, lesson openings with Jordan, Sam and Priya, classes (join codes
+`demo-rally`, `demo-footwork`, `demo-invite`, `demo-doubles`, `demo-serve`), bookings, a league open
+for enrollment in Schaumburg, a league in play in Arlington Heights, Gauntlet opponents waiting in
+both cities, activity, feed posts and an AI Coach analysis.
 Upcoming dates fall within 14 days of loading; re-run the seed to top them up. Its
 `ai_coach_health_data` grant blocks rolling back 0004 (see below) until it is deleted.
 

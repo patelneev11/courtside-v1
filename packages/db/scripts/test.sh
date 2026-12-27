@@ -186,7 +186,12 @@ if ! diff <(echo "$first_counts") <(demo_counts); then
 fi
 run_sql < "$db_dir/tests/demo_seed.sql"
 run_sql -c "UPDATE app.coach_classes SET starts_at = starts_at - interval '30 days',
-  ends_at = ends_at - interval '30 days' WHERE class_code LIKE 'demo-%';"
+  ends_at = ends_at - interval '30 days' WHERE class_code LIKE 'demo-%';
+  UPDATE app.seasons SET starts_on = starts_on - 30, ends_on = ends_on - 30 WHERE id::text LIKE '50000000-%';
+  UPDATE app.weekly_pairings SET window_starts_at = window_starts_at - interval '30 days',
+  window_ends_at = window_ends_at - interval '30 days' WHERE id::text LIKE '52000000-%';
+  UPDATE app.gauntlet_posts SET starts_at = starts_at - interval '30 days',
+  ends_at = ends_at - interval '30 days' WHERE id::text LIKE '54000000-%';"
 load_demo_seed
 run_sql < "$db_dir/tests/demo_seed.sql"
 echo 'PASS: migration, seed, RLS, rollback and reapply'

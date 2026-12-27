@@ -2,12 +2,65 @@
 -- and seeds 0001-0003. Re-running adds nothing until the upcoming dates need topping up.
 BEGIN;
 
--- Demo password for the four adult accounts: courtside-demo-password
+-- More pilot-city players and coaches.
+INSERT INTO app.users (id, name, email, email_verified, age_screened_at) VALUES
+  ('00000000-0000-4000-8000-000000000011', 'Alex Kim', 'alex@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000012', 'Sofia Alvarez', 'sofia@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000013', 'Devon Carter', 'devon@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000014', 'Mei Tanaka', 'mei@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000015', 'Omar Haddad', 'omar@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000016', 'Grace Lindqvist', 'grace@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000021', 'Sam Okafor', 'sam@example.test', '2024-06-01', '2024-06-01'),
+  ('00000000-0000-4000-8000-000000000022', 'Priya Nair', 'priya@example.test', '2024-06-01', '2024-06-01')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.user_roles (user_id, role) VALUES
+  ('00000000-0000-4000-8000-000000000011', 'player'),
+  ('00000000-0000-4000-8000-000000000012', 'player'),
+  ('00000000-0000-4000-8000-000000000013', 'player'),
+  ('00000000-0000-4000-8000-000000000014', 'player'),
+  ('00000000-0000-4000-8000-000000000015', 'player'),
+  ('00000000-0000-4000-8000-000000000016', 'player'),
+  ('00000000-0000-4000-8000-000000000021', 'coach'),
+  ('00000000-0000-4000-8000-000000000022', 'coach')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.player_profiles (user_id, display_name, self_reported_utr, self_reported_ntrp, courtside_rating,
+  dominant_hand, backhand_style, preferred_surface, home_city, home_state) VALUES
+  ('00000000-0000-4000-8000-000000000011', 'Alex K.', 4.60, 3.5, 1400, 'right', 'two_handed', 'hard', 'Arlington Heights', 'IL'),
+  ('00000000-0000-4000-8000-000000000012', 'Sofia A.', 6.40, 4.0, 1500, 'right', 'two_handed', 'hard', 'Schaumburg', 'IL'),
+  ('00000000-0000-4000-8000-000000000013', 'Devon C.', 5.90, 4.0, 1500, 'right', 'two_handed', 'hard', 'Arlington Heights', 'IL'),
+  ('00000000-0000-4000-8000-000000000014', 'Mei T.', 5.10, 3.5, 1500, 'right', 'two_handed', 'hard', 'Arlington Heights', 'IL'),
+  ('00000000-0000-4000-8000-000000000015', 'Omar H.', 6.10, 4.0, 1500, 'right', 'two_handed', 'hard', 'Schaumburg', 'IL'),
+  ('00000000-0000-4000-8000-000000000016', 'Grace L.', 7.30, 4.5, 1600, 'right', 'two_handed', 'hard', 'Schaumburg', 'IL')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.partner_preferences (player_id, city, state, courtside_rating, is_active) VALUES
+  ('00000000-0000-4000-8000-000000000011', 'Arlington Heights', 'IL', 1400, true),
+  ('00000000-0000-4000-8000-000000000012', 'Schaumburg', 'IL', 1500, true),
+  ('00000000-0000-4000-8000-000000000013', 'Arlington Heights', 'IL', 1500, true),
+  ('00000000-0000-4000-8000-000000000014', 'Arlington Heights', 'IL', 1500, true),
+  ('00000000-0000-4000-8000-000000000015', 'Schaumburg', 'IL', 1500, true),
+  ('00000000-0000-4000-8000-000000000016', 'Schaumburg', 'IL', 1600, true)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.coach_profiles (user_id, display_name, bio, certifications, playing_background,
+  hourly_rate_cents, home_city, home_state, is_public) VALUES
+  ('00000000-0000-4000-8000-000000000021', 'Sam O.', 'Match strategy and doubles for adult players.', '{USPTA}',
+    'Former high school varsity coach.', 7000, 'Arlington Heights', 'IL', true),
+  ('00000000-0000-4000-8000-000000000022', 'Priya N.', 'Serve and footwork training for competitive adults.', '{PTR}',
+    'Former college doubles player.', 9500, 'Schaumburg', 'IL', true)
+ON CONFLICT DO NOTHING;
+
+-- Demo password for the adult accounts: courtside-demo-password
 UPDATE app.users
 SET password_hash = 'scrypt:636f75727473696465646d6f73656564:4d6d16710e586e188a047de2a19b36f66c110435a2a502760535aaf6d9424720f05f4d0fdfe45bef6d9c862f6c56cc212c42e4e5503b1bed02d3294b1fcbfb00'
 WHERE password_hash IS NULL AND id IN (
   '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
-  '00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004'
+  '00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004',
+  '00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-000000000012', '00000000-0000-4000-8000-000000000013',
+  '00000000-0000-4000-8000-000000000014', '00000000-0000-4000-8000-000000000015', '00000000-0000-4000-8000-000000000016',
+  '00000000-0000-4000-8000-000000000021', '00000000-0000-4000-8000-000000000022'
 );
 
 -- Entitlements read the profile tier, so match it to the seeded subscriptions.
@@ -16,25 +69,46 @@ WHERE user_id = '00000000-0000-4000-8000-000000000002' AND subscription_tier = '
 UPDATE app.coach_profiles SET subscription_tier = 'tour_pro_coach'
 WHERE user_id = '00000000-0000-4000-8000-000000000003' AND subscription_tier = 'starter_coach';
 
+INSERT INTO app.clubs (id, name, external_provider, external_club_id, address, city, state, zip,
+  latitude, longitude, timezone, is_public) VALUES
+  ('44000000-0000-4000-8000-000000000001', 'Arlington Heights Pilot Indoor', 'pilot', 'arlington-indoor',
+    '4 Fixture Way', 'Arlington Heights', 'IL', '60004', 42.110900, -87.979100, 'America/Chicago', true),
+  ('44000000-0000-4000-8000-000000000002', 'Hoffman Estates Pilot Courts', 'pilot', 'hoffman-estates',
+    '5 Fixture Way', 'Hoffman Estates', 'IL', '60169', 42.042900, -88.079800, 'America/Chicago', true)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.courts (id, club_id, name, surface, is_indoor, has_lights, external_court_id) VALUES
+  ('44100000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001', 'Indoor A', 'hard', true, true, 'a'),
+  ('44100000-0000-4000-8000-000000000002', '44000000-0000-4000-8000-000000000001', 'Indoor B', 'hard', true, true, 'b'),
+  ('44100000-0000-4000-8000-000000000003', '44000000-0000-4000-8000-000000000002', 'Court 1', 'hard', false, true, '1'),
+  ('44100000-0000-4000-8000-000000000004', '44000000-0000-4000-8000-000000000002', 'Court 2', 'clay', false, true, '2')
+ON CONFLICT DO NOTHING;
+
 -- Upcoming inventory for the next 13 days, in club time. Ids are derived from the slot.
 INSERT INTO app.court_availability (id, club_id, court_id, starts_at, ends_at, price_cents, external_slot_id)
-SELECT overlay(overlay(md5('demo-court|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
-  '20000000-0000-4000-8000-000000000002', '21000000-0000-4000-8000-000000000002',
+SELECT overlay(overlay(md5('demo-court|' || c.id || '|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
+  c.club_id, c.id,
   (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago',
   (day + make_time(hour + 1, 0, 0)) AT TIME ZONE 'America/Chicago',
   3200, 'demo-' || day || '-' || hour
 FROM (SELECT (now() AT TIME ZONE 'America/Chicago')::date + n AS day FROM generate_series(1, 13) n) days
 CROSS JOIN (VALUES (10), (12), (18)) hours(hour)
+JOIN app.courts c ON c.id = '21000000-0000-4000-8000-000000000002' OR c.id::text LIKE '44100000-%'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.coach_openings (id, coach_id, club_id, starts_at, ends_at, rate_cents)
-SELECT overlay(overlay(md5('demo-opening|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
-  '00000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000002',
+SELECT overlay(overlay(md5('demo-opening|' || coach_id || '|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
+  coach_id, club_id,
   (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago',
   (day + make_time(hour + 1, 0, 0)) AT TIME ZONE 'America/Chicago',
-  8500
+  rate_cents
 FROM (SELECT (now() AT TIME ZONE 'America/Chicago')::date + n AS day FROM generate_series(1, 13) n) days
 CROSS JOIN (VALUES (9), (16)) hours(hour)
+CROSS JOIN (VALUES
+  ('00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid, 8500),
+  ('00000000-0000-4000-8000-000000000021'::uuid, '44000000-0000-4000-8000-000000000001'::uuid, 7000),
+  ('00000000-0000-4000-8000-000000000022'::uuid, '20000000-0000-4000-8000-000000000002'::uuid, 9500)
+) coaches(coach_id, club_id, rate_cents)
 ON CONFLICT DO NOTHING;
 
 -- One upcoming court booking per demo player.
@@ -47,7 +121,7 @@ WITH wanted AS (
 ), slots AS (
   INSERT INTO app.court_availability (id, club_id, court_id, starts_at, ends_at, price_cents, status,
     external_slot_id)
-  SELECT overlay(overlay(md5('demo-court|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
+  SELECT overlay(overlay(md5('demo-court|21000000-0000-4000-8000-000000000002|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
     '20000000-0000-4000-8000-000000000002', '21000000-0000-4000-8000-000000000002',
     (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago',
     (day + make_time(hour + 1, 0, 0)) AT TIME ZONE 'America/Chicago',
@@ -76,20 +150,27 @@ ON CONFLICT DO NOTHING;
 
 -- Classes keep their ids and join codes, and move forward once they have ended.
 CREATE TEMPORARY TABLE demo_classes ON COMMIT DROP AS
-SELECT id, title, code, price_cents, is_public,
+SELECT id, coach_id, club_id, title, code, price_cents, is_public,
   ((now() AT TIME ZONE 'America/Chicago')::date + days + time '13:00') AT TIME ZONE 'America/Chicago' AS starts_at
 FROM (VALUES
-  ('45000000-0000-4000-8000-000000000001'::uuid, 'Open Rally Clinic', 'demo-rally', 3000, true, 3),
-  ('45000000-0000-4000-8000-000000000002'::uuid, 'Members Footwork Class', 'demo-footwork', 0, true, 4),
-  ('45000000-0000-4000-8000-000000000003'::uuid, 'Invite-only Serve Lab', 'demo-invite', 2500, false, 5)
-) classes(id, title, code, price_cents, is_public, days);
+  ('45000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
+    'Open Rally Clinic', 'demo-rally', 3000, true, 3),
+  ('45000000-0000-4000-8000-000000000002'::uuid, '00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
+    'Members Footwork Class', 'demo-footwork', 0, true, 4),
+  ('45000000-0000-4000-8000-000000000003'::uuid, '00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
+    'Invite-only Serve Lab', 'demo-invite', 2500, false, 5),
+  ('45000000-0000-4000-8000-000000000004'::uuid, '00000000-0000-4000-8000-000000000021'::uuid, '44000000-0000-4000-8000-000000000001'::uuid,
+    'Doubles Strategy Night', 'demo-doubles', 2000, true, 3),
+  ('45000000-0000-4000-8000-000000000005'::uuid, '00000000-0000-4000-8000-000000000022'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
+    'Serve Plus One Workshop', 'demo-serve', 4000, true, 6)
+) classes(id, coach_id, club_id, title, code, price_cents, is_public, days);
 
 UPDATE app.coach_classes c SET starts_at = d.starts_at, ends_at = d.starts_at + interval '1 hour'
 FROM demo_classes d WHERE c.id = d.id AND c.ends_at <= now();
 
 INSERT INTO app.coach_classes (id, coach_id, club_id, title, class_code, starts_at, ends_at,
   max_players, age_eligibility, price_cents, status, is_public)
-SELECT id, '00000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000002', title, code,
+SELECT id, coach_id, club_id, title, code,
   starts_at, starts_at + interval '1 hour', 8, 'adult', price_cents, 'published', is_public
 FROM demo_classes d
 WHERE NOT EXISTS (SELECT FROM app.coach_classes c WHERE c.id = d.id);
@@ -142,6 +223,132 @@ INSERT INTO app.leaderboard_settings (player_id, is_visible) VALUES
   ('00000000-0000-4000-8000-000000000001', true)
 ON CONFLICT DO NOTHING;
 
+-- A league open for enrollment, and one in play with this week's matches and standings.
+INSERT INTO app.leagues (id, name, city, state, is_public) VALUES
+  ('49000000-0000-4000-8000-000000000001', 'Schaumburg Open Singles League', 'Schaumburg', 'IL', true),
+  ('49000000-0000-4000-8000-000000000002', 'Arlington Heights Evening Ladder', 'Arlington Heights', 'IL', true)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.seasons (id, league_id, name, starts_on, ends_on, status) VALUES
+  ('50000000-0000-4000-8000-000000000001', '49000000-0000-4000-8000-000000000001', 'Next season',
+    current_date + 14, current_date + 63, 'enrolling'),
+  ('50000000-0000-4000-8000-000000000002', '49000000-0000-4000-8000-000000000002', 'Current season',
+    current_date - 14, current_date + 35, 'active')
+ON CONFLICT DO NOTHING;
+
+UPDATE app.seasons SET starts_on = current_date + 14, ends_on = current_date + 63
+WHERE id = '50000000-0000-4000-8000-000000000001' AND starts_on <= current_date;
+
+INSERT INTO app.divisions (id, season_id, name, format, level_min, level_max, is_junior, capacity) VALUES
+  ('51000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Adult singles 3.0-3.5', 'singles', 3.0, 3.5, false, 16),
+  ('51000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000001', 'Adult singles 3.5-4.0', 'singles', 3.5, 4.0, false, 16),
+  ('51000000-0000-4000-8000-000000000003', '50000000-0000-4000-8000-000000000001', 'Adult singles 4.0-4.5', 'singles', 4.0, 4.5, false, 16),
+  ('51000000-0000-4000-8000-000000000004', '50000000-0000-4000-8000-000000000002', 'Adult singles 3.5-4.5', 'singles', 3.5, 4.5, false, 16)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.enrollments (division_id, player_id, status)
+SELECT division_id::uuid, player_id::uuid, 'confirmed' FROM (VALUES
+  ('51000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000014'), ('51000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000015'), ('51000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000016'),
+  ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000001'), ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000002'),
+  ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000011'), ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000012'),
+  ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000013'), ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000014'),
+  ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000015'), ('51000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000016')
+) entries(division_id, player_id)
+ON CONFLICT DO NOTHING;
+
+-- Week 1 is played. Week 3 is open now and moves forward if it lapses unplayed.
+UPDATE app.seasons SET starts_on = current_date - 14, ends_on = current_date + 35
+WHERE id = '50000000-0000-4000-8000-000000000002' AND starts_on + 21 <= current_date;
+
+INSERT INTO app.weekly_pairings (id, division_id, week_number, player_a_id, player_b_id,
+  window_starts_at, window_ends_at)
+SELECT id::uuid, '51000000-0000-4000-8000-000000000004', week, a::uuid, b::uuid,
+  (current_date - 14 + (week - 1) * 7)::timestamp AT TIME ZONE 'UTC',
+  (current_date - 14 + week * 7)::timestamp AT TIME ZONE 'UTC'
+FROM (VALUES
+  ('52000000-0000-4000-8000-000000000001', 1, '00000000-0000-4000-8000-000000000013', '00000000-0000-4000-8000-000000000014'),
+  ('52000000-0000-4000-8000-000000000002', 1, '00000000-0000-4000-8000-000000000015', '00000000-0000-4000-8000-000000000016'),
+  ('52000000-0000-4000-8000-000000000003', 3, '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000011'),
+  ('52000000-0000-4000-8000-000000000004', 3, '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000012')
+) pairings(id, week, a, b)
+WHERE NOT EXISTS (SELECT FROM app.weekly_pairings p WHERE p.id = pairings.id::uuid);
+
+UPDATE app.weekly_pairings p SET
+  window_starts_at = current_date::timestamp AT TIME ZONE 'UTC',
+  window_ends_at = (current_date + 7)::timestamp AT TIME ZONE 'UTC'
+FROM app.matches m WHERE m.pairing_id = p.id AND m.status = 'unscheduled'
+  AND p.division_id = '51000000-0000-4000-8000-000000000004' AND p.window_ends_at <= now();
+
+INSERT INTO app.matches (id, source, division_id, pairing_id, player_a_id, player_b_id, status,
+  winner_id, confirmed_at)
+SELECT v.id::uuid, 'league', p.division_id, p.id, p.player_a_id, p.player_b_id, v.status,
+  CASE WHEN v.status = 'confirmed' THEN p.player_a_id END,
+  CASE WHEN v.status = 'confirmed' THEN now() - interval '10 days' END
+FROM (VALUES
+  ('47000000-0000-4000-8000-000000000011', '52000000-0000-4000-8000-000000000001', 'confirmed'),
+  ('47000000-0000-4000-8000-000000000012', '52000000-0000-4000-8000-000000000002', 'confirmed'),
+  ('47000000-0000-4000-8000-000000000013', '52000000-0000-4000-8000-000000000003', 'unscheduled'),
+  ('47000000-0000-4000-8000-000000000014', '52000000-0000-4000-8000-000000000004', 'unscheduled')
+) v(id, pairing_id, status)
+JOIN app.weekly_pairings p ON p.id = v.pairing_id::uuid
+WHERE NOT EXISTS (SELECT FROM app.matches m WHERE m.id = v.id::uuid);
+
+INSERT INTO app.match_score_confirmations (id, match_id, reported_by, sets, winner_id, status,
+  responded_by, responded_at)
+SELECT ('53' || substr(id::text, 3))::uuid, id, player_a_id,
+  '[{"playerAGames": 6, "playerBGames": 4}, {"playerAGames": 6, "playerBGames": 3}]',
+  winner_id, 'confirmed', player_b_id, confirmed_at
+FROM app.matches WHERE id IN ('47000000-0000-4000-8000-000000000011', '47000000-0000-4000-8000-000000000012')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.rating_history (player_id, match_id, algorithm_version, rating_before, rating_after,
+  rated_matches, confidence) VALUES
+  ('00000000-0000-4000-8000-000000000013', '47000000-0000-4000-8000-000000000011', 'elo-v1', 1500, 1516, 1, 'provisional'),
+  ('00000000-0000-4000-8000-000000000014', '47000000-0000-4000-8000-000000000011', 'elo-v1', 1500, 1484, 1, 'provisional'),
+  ('00000000-0000-4000-8000-000000000015', '47000000-0000-4000-8000-000000000012', 'elo-v1', 1500, 1516, 1, 'provisional'),
+  ('00000000-0000-4000-8000-000000000016', '47000000-0000-4000-8000-000000000012', 'elo-v1', 1600, 1584, 1, 'provisional')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.standings (division_id, player_id, wins, losses, points, sets_won, sets_lost,
+  games_won, games_lost)
+SELECT e.division_id, e.player_id,
+  count(m.id) FILTER (WHERE m.winner_id = e.player_id),
+  count(m.id) FILTER (WHERE m.winner_id <> e.player_id),
+  coalesce(sum(CASE WHEN m.winner_id = e.player_id THEN 3 ELSE 1 END) FILTER (WHERE m.id IS NOT NULL), 0),
+  2 * count(m.id) FILTER (WHERE m.winner_id = e.player_id),
+  2 * count(m.id) FILTER (WHERE m.winner_id <> e.player_id),
+  coalesce(sum(CASE WHEN m.winner_id = e.player_id THEN 12 ELSE 7 END) FILTER (WHERE m.id IS NOT NULL), 0),
+  coalesce(sum(CASE WHEN m.winner_id = e.player_id THEN 7 ELSE 12 END) FILTER (WHERE m.id IS NOT NULL), 0)
+FROM app.enrollments e LEFT JOIN app.matches m ON m.id IN ('47000000-0000-4000-8000-000000000011', '47000000-0000-4000-8000-000000000012')
+  AND e.player_id IN (m.player_a_id, m.player_b_id)
+WHERE e.division_id = '51000000-0000-4000-8000-000000000004'
+GROUP BY e.division_id, e.player_id
+ON CONFLICT DO NOTHING;
+
+UPDATE app.player_profiles p SET courtside_rating = demo.rating
+FROM (VALUES ('00000000-0000-4000-8000-000000000013'::uuid, 1500, 1516), ('00000000-0000-4000-8000-000000000014'::uuid, 1500, 1484), ('00000000-0000-4000-8000-000000000015'::uuid, 1500, 1516),
+  ('00000000-0000-4000-8000-000000000016'::uuid, 1600, 1584)) demo(user_id, seeded, rating)
+WHERE p.user_id = demo.user_id AND p.courtside_rating = demo.seeded;
+
+-- Opponents waiting for a Gauntlet match, two in each demo player's city.
+INSERT INTO app.gauntlet_runs (player_id)
+SELECT player_id FROM (VALUES ('00000000-0000-4000-8000-000000000011'::uuid), ('00000000-0000-4000-8000-000000000012'::uuid), ('00000000-0000-4000-8000-000000000013'::uuid),
+  ('00000000-0000-4000-8000-000000000015'::uuid)) waiting(player_id)
+WHERE NOT EXISTS (SELECT FROM app.gauntlet_runs r
+  WHERE r.player_id = waiting.player_id AND r.status IN ('matching', 'in_progress'));
+
+INSERT INTO app.gauntlet_posts (id, author_id, kind, city, state, level_min, level_max, starts_at, ends_at)
+SELECT id::uuid, author::uuid, kind, city, 'IL', 3.5, 4.5,
+  now() + interval '3 days', now() + interval '3 days 2 hours'
+FROM (VALUES
+  ('54000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000011', 'rated', 'Arlington Heights'),
+  ('54000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000012', 'hitting', 'Schaumburg')
+) posts(id, author, kind, city)
+ON CONFLICT DO NOTHING;
+
+UPDATE app.gauntlet_posts SET starts_at = now() + interval '3 days', ends_at = now() + interval '3 days 2 hours'
+WHERE id::text LIKE '54000000-%' AND ends_at <= now();
+
 -- Morgan has consented and has a finished analysis. Taylor still sees the AI Coach consent step.
 INSERT INTO app.consent_records (id, user_id, purpose, policy_version) VALUES
   ('41100000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', 'health_data', 'pilot-1'),
@@ -192,7 +399,13 @@ FROM (VALUES
   ('41200000-0000-4000-8000-000000000003'::uuid, '00000000-0000-4000-8000-000000000002'::uuid,
     'match', interval '1 day'),
   ('41200000-0000-4000-8000-000000000004'::uuid, '00000000-0000-4000-8000-000000000002'::uuid,
-    'fitness', interval '4 days')
+    'fitness', interval '4 days'),
+  ('41200000-0000-4000-8000-000000000005'::uuid, '00000000-0000-4000-8000-000000000001'::uuid,
+    'match', interval '8 days'),
+  ('41200000-0000-4000-8000-000000000006'::uuid, '00000000-0000-4000-8000-000000000001'::uuid,
+    'fitness', interval '11 days'),
+  ('41200000-0000-4000-8000-000000000007'::uuid, '00000000-0000-4000-8000-000000000002'::uuid,
+    'practice', interval '9 days')
 ) sessions(id, player_id, kind, age)
 ON CONFLICT DO NOTHING;
 
@@ -206,7 +419,13 @@ INSERT INTO app.feed_posts (id, author_id, body, visibility) VALUES
   ('41300000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
     'Looking for a hitting partner in Schaumburg this week.', 'public'),
   ('41300000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001',
-    'Solid serve practice today.', 'public')
+    'Solid serve practice today.', 'public'),
+  ('41300000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000011',
+    'Waiting on a Gauntlet match in Arlington Heights. Who is in?', 'public'),
+  ('41300000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000022',
+    'Two spots left in the Serve Plus One Workshop this week.', 'public'),
+  ('41300000-0000-4000-8000-000000000005', '00000000-0000-4000-8000-000000000016',
+    'Great week one in the Evening Ladder.', 'public')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.kudos (post_id, user_id) VALUES

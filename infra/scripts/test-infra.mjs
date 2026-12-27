@@ -24,6 +24,20 @@ const cli = (path, args = [], options = {}) => {
   return result;
 };
 
+test('Local MVP Postgres applies every up migration and seed in order before creating runtime logins', () => {
+  const compose = read('../compose.mvp.yml');
+  const inputs = [...compose.matchAll(/^\s+- (\.[^:]+):\/docker-entrypoint-initdb\.d\/(\d+).sql:ro$/gm)];
+  const sql = (directory, suffix) => readdirSync(new URL(`../packages/db/${directory}/`, infra))
+    .filter((name) => name.endsWith(suffix)).sort().map((name) => `./packages/db/${directory}/${name}`);
+  assert.deepEqual(inputs.map(([, source]) => source), [
+    ...sql('migrations', '.up.sql'), ...sql('seeds', '.sql'), './infra/scripts/mvp-db-roles.sql',
+  ]);
+  assert.deepEqual(inputs.map(([,, order]) => Number(order)), inputs.map((_, i) => i + 1));
+  assert.match(compose, /image: postgres:16-alpine@sha256:[a-f0-9]{64}\b/);
+  assert.match(compose, /"127\.0\.0\.1:5433:5432"/);
+  assert.match(compose, /-h 127\.0\.0\.1.*rolname = 'mvp_service'/);
+});
+
 test('Terraform specifies separate encrypted remote backends', () => {
   assert.match(read('aws/versions.tf'), /backend "s3"\s*\{\s*\}/);
   const bucketNames = ['staging', 'production'].map((env) => {

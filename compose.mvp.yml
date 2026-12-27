@@ -1,0 +1,27 @@
+name: courtside-mvp
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    environment:
+      POSTGRES_DB: courtside_mvp
+      POSTGRES_PASSWORD: local-postgres
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./packages/db/migrations/0001_core_schema.up.sql:/docker-entrypoint-initdb.d/01.sql:ro
+      - ./packages/db/migrations/0002_book_and_profile.up.sql:/docker-entrypoint-initdb.d/02.sql:ro
+      - ./packages/db/migrations/0003_compete_social_ai.up.sql:/docker-entrypoint-initdb.d/03.sql:ro
+      - ./packages/db/migrations/0004_phase4_5_store_fixes.up.sql:/docker-entrypoint-initdb.d/04.sql:ro
+      - ./packages/db/migrations/0005_widen_elo_columns.up.sql:/docker-entrypoint-initdb.d/05.sql:ro
+      - ./packages/db/seeds/0001_pilot_city_seed.sql:/docker-entrypoint-initdb.d/06.sql:ro
+      - ./packages/db/seeds/0002_pilot_city_book_seed.sql:/docker-entrypoint-initdb.d/07.sql:ro
+      - ./packages/db/seeds/0003_pilot_city_compete_social_ai_seed.sql:/docker-entrypoint-initdb.d/08.sql:ro
+      - ./infra/scripts/mvp-db-roles.sql:/docker-entrypoint-initdb.d/09.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$POSTGRES_PASSWORD psql -h 127.0.0.1 -U postgres -d $$POSTGRES_DB -Atqc \"SELECT 1 FROM pg_roles WHERE rolname = 'mvp_service'\" | grep -qx 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:

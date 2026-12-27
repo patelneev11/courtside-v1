@@ -19,6 +19,7 @@ export type CoachWorkerStore = Pick<JobStore,
   "pendingOutbox" | "markPublished" | "claim" | "startAttempt" | "settleCall" | "release" | "finish" | "expireOverdue">;
 
 const at = (param: string) => `(to_timestamp(0) + ${param}::bigint * interval '1 millisecond')`;
+const unsettledCallTime = (now: string) => `COALESCE(j.next_retry_at, LEAST(${at(now)}, j.deadline_at))`;
 const open = (status: string) => status === "queued" || status === "running";
 
 /** True while job `j` may still be processed: its clip is ready and both grants it needs are current. */
@@ -50,19 +51,20 @@ export function admitClipJob(
       Date.UTC(year, month, date.getUTCDate()), Date.UTC(year, month, date.getUTCDate() + 1),
       Date.UTC(year, month, 1), Date.UTC(year, month + 1, 1),
     ];
-    // Spend is the ledger plus what jobs still hold: the whole reservation while open, then unsettled calls.
+    // Started calls stay in their start period; only unused attempts follow the open job.
     const { rows: [sums] } = await db.query<Record<"analyses" | "own" | "today" | "month", string>>(
       `WITH spend AS (
         SELECT user_id, recorded_at, cost_microusd FROM app.ai_coach_spend_ledger
           WHERE recorded_at >= ${at("$4")} AND recorded_at < ${at("$5")}
         UNION ALL
-        SELECT j.user_id, CASE WHEN o.open THEN ${at("$6")} ELSE j.admitted_at END,
+        SELECT j.user_id, ${unsettledCallTime("$6")},
           j.reserved_cost_microusd / ${MAX_ATTEMPTS} * GREATEST(0,
-            (CASE WHEN o.open THEN ${MAX_ATTEMPTS} ELSE j.attempts END)
-              - (SELECT count(*) FROM app.ai_coach_spend_ledger l WHERE l.job_id = j.id))
-          FROM app.ai_coach_jobs j CROSS JOIN LATERAL (SELECT j.status IN ('queued', 'running')
-            AND j.deleted_at IS NULL AND j.deadline_at > ${at("$6")} AS open) o
-          WHERE j.kind = 'clip_analysis' AND (o.open OR (j.admitted_at >= ${at("$4")} AND j.admitted_at < ${at("$5")}))
+            j.attempts - (SELECT count(*) FROM app.ai_coach_spend_ledger l WHERE l.job_id = j.id))
+          FROM app.ai_coach_jobs j WHERE j.kind = 'clip_analysis' AND j.attempts > 0
+        UNION ALL
+        SELECT j.user_id, ${at("$6")}, j.reserved_cost_microusd / ${MAX_ATTEMPTS} * (${MAX_ATTEMPTS} - j.attempts)
+          FROM app.ai_coach_jobs j WHERE j.kind = 'clip_analysis' AND j.attempts < ${MAX_ATTEMPTS}
+            AND j.status IN ('queued', 'running') AND j.deleted_at IS NULL AND j.deadline_at > ${at("$6")}
       )
       SELECT (SELECT count(*) FROM app.ai_coach_jobs WHERE user_id = $1 AND kind = 'clip_analysis'
           AND admitted_at >= ${at("$4")} AND admitted_at < ${at("$5")}) AS analyses,
@@ -98,7 +100,7 @@ async function chargeUnsettled(db: PoolClient, jobId: string, now: number) {
   await db.query(
     `INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd, recorded_at)
       SELECT j.id, j.user_id, attempt, j.reserved_cost_microusd / ${MAX_ATTEMPTS},
-        COALESCE(j.next_retry_at, LEAST(${at("$2")}, j.deadline_at))
+        ${unsettledCallTime("$2")}
       FROM app.ai_coach_jobs j CROSS JOIN generate_series(1, j.attempts) AS attempt
       WHERE j.id = $1 ON CONFLICT (job_id, attempt) DO NOTHING`, [jobId, now],
   );

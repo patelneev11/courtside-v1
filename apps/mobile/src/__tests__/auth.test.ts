@@ -59,6 +59,25 @@ describe("Foundation auth API", () => {
     expect(fetchMock).toHaveBeenCalledWith(`${base}/api/v1/auth/login`, expect.anything());
   });
 
+  it.each(["http://127.0.0.1:8081", "https://app.example.com"])("allows the default web origin %s", async (origin) => {
+    vi.mocked(Platform).OS = "web";
+    vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
+    vi.stubGlobal("window", { location: { origin } });
+    fetchMock.mockResolvedValue(Response.json(login));
+    await expect(signIn(credentials)).resolves.toEqual(login);
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/v1/auth/login`, expect.anything());
+  });
+
+  it("rejects a default non-loopback HTTP web origin before sending credentials", async () => {
+    vi.mocked(Platform).OS = "web";
+    vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
+    vi.stubGlobal("window", { location: { origin: "http://app.example.com" } });
+    const error = { code: "INVALID_API_URL" };
+    await expect(signIn(credentials)).rejects.toMatchObject(error);
+    await expect(getSession(login.accessToken)).rejects.toMatchObject(error);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("looks up the session with Bearer auth without expecting a credential in the response", async () => {
     fetchMock.mockResolvedValue(Response.json(session));
     await expect(getSession(login.accessToken)).resolves.toEqual(session);

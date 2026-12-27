@@ -40,8 +40,8 @@ export async function apiRequest<T = unknown>(
   } = {},
 ): Promise<{ status: number; data: T; location: string | null }> {
   const configuredUrl = process.env.EXPO_PUBLIC_API_URL;
-  const baseUrl = configuredUrl ? apiBaseUrl(configuredUrl) : Platform.OS === "web" ? window.location.origin
-    : `http://${Platform.OS === "android" ? "10.0.2.2" : "localhost"}:3001`;
+  const baseUrl = apiBaseUrl(configuredUrl || (Platform.OS === "web" ? window.location.origin
+    : `http://${Platform.OS === "android" ? "10.0.2.2" : "localhost"}:3001`));
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {

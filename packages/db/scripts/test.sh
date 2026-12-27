@@ -161,4 +161,32 @@ if ! diff <(echo "$after_0005") <(elo_schema_snapshot) ||
   echo 'FAIL: 0005 reapply did not restore the widened Elo schema' >&2
   exit 1
 fi
+demo_counts() {
+  run_sql -At -c "
+    SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),
+      false, true, '')))[1]::text
+    FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relkind = 'r' ORDER BY 1;"
+}
+load_demo_seed() {
+  run_sql < "$db_dir/seeds/0004_pilot_city_demo_seed.sql"
+}
+echo 'Loading pilot and demo fixtures twice'
+for seed in 0001_pilot_city 0002_pilot_city_book 0003_pilot_city_compete_social_ai; do
+  run_sql < "$db_dir/seeds/${seed}_seed.sql"
+done
+load_demo_seed
+first_counts=$(demo_counts)
+for seed in 0001_pilot_city 0002_pilot_city_book 0003_pilot_city_compete_social_ai; do
+  run_sql < "$db_dir/seeds/${seed}_seed.sql"
+done
+load_demo_seed
+if ! diff <(echo "$first_counts") <(demo_counts); then
+  echo 'FAIL: reloading the fixtures changed row counts' >&2
+  exit 1
+fi
+run_sql < "$db_dir/tests/demo_seed.sql"
+run_sql -c "UPDATE app.coach_classes SET starts_at = starts_at - interval '30 days',
+  ends_at = ends_at - interval '30 days' WHERE class_code LIKE 'demo-%';"
+load_demo_seed
+run_sql < "$db_dir/tests/demo_seed.sql"
 echo 'PASS: migration, seed, RLS, rollback and reapply'

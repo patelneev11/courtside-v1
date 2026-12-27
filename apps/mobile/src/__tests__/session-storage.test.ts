@@ -9,6 +9,7 @@ vi.mock("expo-secure-store", () => ({
 }));
 
 afterEach(() => {
+  vi.restoreAllMocks();
   sessionStorage.clear();
   vi.clearAllMocks();
 });
@@ -23,6 +24,17 @@ it("restores and clears a browser tab's session across module reloads", async ()
   await reloaded.clearAccessToken();
   expect(await reloaded.readAccessToken()).toBeNull();
   expect(localStorage.getItem("courtside.session")).toBeNull();
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+});
+
+it("treats blocked browser storage as an unavailable session cache", async () => {
+  vi.mocked(Platform).OS = "web";
+  vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+    throw new DOMException("Storage is blocked", "SecurityError");
+  });
+  await expect(readAccessToken()).resolves.toBeNull();
+  await expect(storeAccessToken("web-session")).resolves.toBeUndefined();
+  await expect(clearAccessToken()).resolves.toBeUndefined();
   expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 });
 

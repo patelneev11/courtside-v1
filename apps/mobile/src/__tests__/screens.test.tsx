@@ -248,22 +248,21 @@ describe("mobile authentication", () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
       body: JSON.stringify({ name: account.name, email: account.email, password, role: "coach", dateOfBirth }),
     }));
-    response.resolve(apiError("EMAIL_IN_USE", 409));
-    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't create an account with that email. Try signing in or use another email.");
+    await act(async () => { response.resolve(apiError("EMAIL_IN_USE", 409)); });
+    expect(screen.getByRole("alert").textContent).toBe("We couldn't create an account with that email. Try signing in or use another email.");
     expect(button("Create account").getAttribute("aria-disabled")).not.toBe("true");
 
     fetchMock.mockResolvedValueOnce(apiError("VALIDATION_ERROR", 400, { fieldErrors: { email: ["Bad internal data"] } }));
-    fireEvent.click(button("Create account"));
-    expect(await screen.findByText("Enter an email address, like name@example.com.")).toBeTruthy();
+    await act(async () => { fireEvent.click(button("Create account")); });
+    expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
     expect(document.activeElement).toBe(field("Email"));
     expect(screen.queryByText("Bad internal data")).toBeNull();
     fill("Email", "new@example.com");
     expect(screen.queryByText("Enter an email address, like name@example.com.")).toBeNull();
 
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, email: "new@example.com" }, { status: 201 }));
-    fireEvent.click(button("Create account"));
-    const setup = await screen.findByRole("heading", { name: "Coach Setup" });
-    await waitFor(() => expect(document.activeElement).toBe(setup));
+    await act(async () => { fireEvent.click(button("Create account")); });
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
     expect(screen.getByText("Account created. Sign in to continue setting up your profile.")).toBeTruthy();
     expect(screen.getByText("new@example.com")).toBeTruthy();
     expect(storeAccessToken).not.toHaveBeenCalled();

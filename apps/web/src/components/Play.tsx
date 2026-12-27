@@ -1,10 +1,11 @@
 "use client";
 
 import { Badge, Button, Text } from "@courtside/ui/web";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, type SinglesMatch } from "@/lib/api";
 import { useAccount } from "./AppShell";
-import { collect, Panel, useResource } from "./Phase2";
+import { collect, optionalProfile, Panel, useResource } from "./Phase2";
 import { PlayGauntlet } from "./PlayGauntlet";
 import { PlayLeaderboards } from "./PlayLeaderboards";
 import { PlayLeagues } from "./PlayLeagues";
@@ -27,7 +28,10 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
     const items = await collect((cursor) => api.matches({ cursor }));
     return { items, checkedAt: Date.now() };
   }, account && !account.isMinor ? viewerId : null);
-  const restricted = !!account?.isMinor || competitionRefused(errorCode(matches.error));
+  const matchesCode = errorCode(matches.error);
+  const profile = useResource(() => optionalProfile(api.player),
+    matchesCode === "AGE_INELIGIBLE" && account?.roles.includes("player") && !account.isMinor ? viewerId : null);
+  const restricted = !!account?.isMinor || competitionRefused(matchesCode);
   useEffect(() => {
     if (!matchId && opener.current) {
       if (opener.current.isConnected) opener.current.focus();
@@ -72,19 +76,26 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
     {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={back} onHidden={hideFixture}
       onUpdated={() => { refreshOnReturn.current = true; }} />}
     <div className={matchId ? undefined : "cs-stack cs-play-hub"} hidden={!!matchId}>
-      {restricted ? <Text>Competition isn’t available for this account. You can still browse leagues and rankings.</Text> :
+      {restricted ? <aside aria-label="Your next action"><Panel>
+        {profile.loading ? <Text>Checking your Player Card…</Text> :
+          profile.data === null ? <>
+            <Text>Set up your Player Card to play matches. You can still browse leagues and rankings.</Text>
+            <div><Link className="cs-link cs-action" href="/profile">Set up Player Card</Link></div>
+          </> : <Text>Competition isn’t available for this account. You can still browse leagues and rankings.</Text>}
+      </Panel></aside> :
       <aside aria-label="Your next action">
         <Panel>
           <Text variant="heading">Your next match</Text>
           <PlayNotice resource={matches} loading="Loading your matches…" error="We couldn’t load your matches." />
           {matches.loading && <div className="cs-play-skeleton" aria-hidden="true" />}
-          {matches.data && !next && <>
+          {items?.length === 0 && <>
             <Text>No matches yet.</Text>
             <div className="cs-cta"><Button onPress={() => {
               setTab("leagues");
               document.getElementById("play-tab-leagues")?.focus();
             }}>Find a league</Button></div>
           </>}
+          {otherMatches.length > 0 && !next && <Text>No upcoming matches.</Text>}
           {next && <>
             <Text>{matchEvent(next)} · {opponentName(next, viewerId)}</Text>
             <div><Badge>{matchStatus(next)}</Badge></div>

@@ -609,9 +609,27 @@ it("reads the owner enrollment after a replayed join before showing checkout", a
   expect(create).toHaveBeenCalledOnce();
 });
 
+it("shows a confirmed match without the empty matches state", async () => {
+  backend({ "/matches": () => page(confirmed) });
+  openPlay();
+  const assigned = await screen.findByRole("region", { name: "Other assigned matches" });
+  expect(within(assigned).getByText("Confirmed")).toBeTruthy();
+  expect(screen.queryByText("No matches yet.")).toBeNull();
+});
+
+it("links to Player Card setup when the adult eligibility refusal accompanies a missing profile", async () => {
+  backend({
+    "/matches": () => fail("AGE_INELIGIBLE", 403),
+    "/profiles/player/me": () => fail("PROFILE_NOT_FOUND", 404),
+  });
+  openPlay();
+  expect((await screen.findByRole("link", { name: "Set up Player Card" })).getAttribute("href")).toBe("/profile");
+  expect(screen.queryByText(/Competition isn’t available for this account/)).toBeNull();
+});
+
 it.each(["AGE_INELIGIBLE", "MINOR_COMPETITION_RESTRICTED"])(
   "treats %s as a private restriction, without match card, join or opt-in", async (code) => {
-    backend({ "/matches": () => fail(code, 403) });
+    backend({ "/matches": () => fail(code, 403), "/profiles/player/me": () => profile });
     openPlay();
     await screen.findByText(/Competition isn’t available for this account/);
     expect(screen.queryByText("Your next match")).toBeNull();

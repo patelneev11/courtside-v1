@@ -154,6 +154,7 @@ it("uses the accessible Grand Slam lock when the server denies access, with no p
     "POST /bookings": () => fail("ENTITLEMENT_REQUIRED", 403),
   });
   render(<Courts city="Austin" />);
+  expect(await screen.findByText("1 club found")).toBeTruthy();
   await userEvent.click(await screen.findByRole("button", { name: /Court 3, Metro Tennis/ }));
   await userEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
   expect(await screen.findByRole("group", { name: /locked, Grand Slam priority/ })).toBeTruthy();
@@ -193,6 +194,8 @@ it("shows published coach rates without filtering by price", async () => {
   backend({ "/coaches": () => page(coach) });
   render(<CoachDirectory standalone />);
   const card = await screen.findByRole("link", { name: /Ace Coach.*From \$60\.00\s*\/hr/ });
+  expect(screen.getByText("1 coach found")).toBeTruthy();
+  expect(within(card).getByRole("heading", { name: "Ace Coach", level: 2 })).toBeTruthy();
   expect(within(card).getByText("PTR")).toBeTruthy();
   expect(screen.queryByLabelText("Price range")).toBeNull();
 });
@@ -327,6 +330,23 @@ it("does not show or load the Coach Dashboard for a player even if a coach profi
   await screen.findByRole("heading", { name: "Coach access" });
   expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/profiles/coach/me"))).toBe(false);
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/classes"))).toBe(false);
+});
+
+it("shows only the coach's own classes across the public schedule pages and can retry an error", async () => {
+  const upcoming = { id: "class", coachUserId: account.id, name: "My clinic", startsAt: slot.startsAt,
+    endsAt: slot.endsAt, priceCents: 0, currency: "USD", timezone: "UTC" };
+  const list = vi.fn().mockReturnValueOnce(fail("SERVICE_UNAVAILABLE", 503))
+    .mockReturnValueOnce({ items: [{ ...upcoming, id: "other", coachUserId: "other", name: "Other clinic" }], nextCursor: "more" })
+    .mockReturnValueOnce(page(upcoming));
+  const fetch = backend({ "/me": () => account, "/profiles/coach/me": () => fail("PROFILE_NOT_FOUND", 404), "/classes": list });
+  render(<AppShell><CoachDashboard /></AppShell>);
+  expect(await screen.findByText("We couldn’t load your classes. Try again.")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("heading", { name: "My clinic" })).toBeTruthy();
+  expect(screen.queryByText("Other clinic")).toBeNull();
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(fetch.mock.calls.some(([url]) => url === "/api/v1/classes?cursor=more")).toBe(true);
 });
 
 it("blocks new bookings during an ambiguous write and reads live status on replay across remounts", async () => {
@@ -926,11 +946,12 @@ it.each(["add", "edit", "remove"])("preserves another tab's changes on racket %s
 
 it("shows the dashboard's published availability and does not invent payout status", async () => {
   backend({
-    "/me": () => account, "/profiles/coach/me": () => coach,
+    "/me": () => account, "/profiles/coach/me": () => coach, "/classes": () => page(),
     "/coaches/account/availability": () => ({ ...page({ ...slot, durationMinutes: 60, bookable: true }), timezone: "UTC" }),
   });
   render(<AppShell><CoachDashboard /></AppShell>);
   expect(await screen.findByText("60 min · $24.00")).toBeTruthy();
+  expect(await screen.findByText("No upcoming published classes.")).toBeTruthy();
   expect(screen.getByText("Not started")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Start sandbox onboarding" }) as HTMLButtonElement).disabled).toBe(true);
 });

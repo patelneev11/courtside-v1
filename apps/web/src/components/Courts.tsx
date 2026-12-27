@@ -85,7 +85,8 @@ export function Courts({ city = "", state }: { city?: string; state?: string }) 
           <div className="cs-cta"><Button type="submit">Search courts</Button></div>
         </form>
       </Panel>
-      <ResourceNotice resource={results} loading="Loading courts…" error="We couldn’t load courts. Try again." status={results.data && `${results.data.length} clubs found`} />
+      <ResourceNotice resource={results} loading="Loading courts…" error="We couldn’t load courts. Try again."
+        status={results.data && `${results.data.length} ${results.data.length === 1 ? "club" : "clubs"} found`} />
       {!selection && <StoredBookingRecovery attempt={blocking} />}
       {results.data?.length === 0 && <Panel>
         <Text>No courts match. Try another city or date.</Text>

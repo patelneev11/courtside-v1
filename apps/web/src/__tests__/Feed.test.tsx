@@ -65,6 +65,7 @@ it("displays Feed in the navigation and announces the loading then empty activit
   expect(fetch).not.toHaveBeenCalledWith("/api/v1/sessions", expect.anything());
   await act(async () => resolveFeed(page()));
   const activity = screen.getByRole("tabpanel", { name: "Activity feed" });
+  expect(within(activity).getByRole("heading", { name: "Activity posts", level: 2 })).toBeTruthy();
   expect(within(activity).getByText("No posts yet.")).toBeTruthy();
   expect(button("New post")).toBeTruthy();
   tab("Activity feed").focus();
@@ -73,6 +74,7 @@ it("displays Feed in the navigation and announces the loading then empty activit
   expect(await screen.findByText("Loading sessions…")).toBeTruthy();
   await act(async () => resolveSessions(page()));
   const sessions = screen.getByRole("tabpanel", { name: "My sessions" });
+  expect(within(sessions).getByRole("heading", { name: "Session history", level: 2 })).toBeTruthy();
   expect(within(sessions).getByText("No sessions yet.")).toBeTruthy();
   expect(within(sessions).getByRole("button", { name: "Log a session" })).toBeTruthy();
 });

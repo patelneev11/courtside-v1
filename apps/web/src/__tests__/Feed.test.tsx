@@ -56,13 +56,18 @@ it("shows a player-only notice to coach-only accounts without fetching posts or 
 it("displays Feed in the navigation and announces the loading then empty activity and sessions states", async () => {
   let resolveFeed!: (value: unknown) => void;
   let resolveSessions!: (value: unknown) => void;
+  const feed = new Promise((resolve) => { resolveFeed = resolve; });
+  const sessionPage = new Promise((resolve) => { resolveSessions = resolve; });
+  const loadFeed = vi.fn(() => feed);
+  const loadSessions = vi.fn(() => sessionPage);
   const fetch = mount({
-    "/feed": () => new Promise((resolve) => { resolveFeed = resolve; }),
-    "/sessions": () => new Promise((resolve) => { resolveSessions = resolve; }),
+    "GET /feed": loadFeed,
+    "GET /sessions": loadSessions,
   });
   expect(await screen.findByText("Loading posts…")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Feed", current: "page" }).getAttribute("href")).toBe("/feed");
   expect(fetch).not.toHaveBeenCalledWith("/api/v1/sessions", expect.anything());
+  await waitFor(() => expect(loadFeed).toHaveBeenCalledTimes(1));
   await act(async () => resolveFeed(page()));
   const activity = screen.getByRole("tabpanel", { name: "Activity feed" });
   expect(within(activity).getByText("No posts yet.")).toBeTruthy();
@@ -71,6 +76,7 @@ it("displays Feed in the navigation and announces the loading then empty activit
   await userEvent.keyboard("{ArrowRight}");
   expect(document.activeElement).toBe(tab("My sessions"));
   expect(await screen.findByText("Loading sessions…")).toBeTruthy();
+  await waitFor(() => expect(loadSessions).toHaveBeenCalledTimes(1));
   await act(async () => resolveSessions(page()));
   const sessions = screen.getByRole("tabpanel", { name: "My sessions" });
   expect(within(sessions).getByText("No sessions yet.")).toBeTruthy();

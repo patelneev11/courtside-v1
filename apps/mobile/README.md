@@ -31,6 +31,14 @@ export, configure the host to forward `/api/v1/` to the API on the same
 origin; the Metro proxy is development-only. Never put secrets in an
 `EXPO_PUBLIC_*` value.
 
+With the built standalone API and pilot fixtures running, run
+`LIVE_API_URL=http://127.0.0.1:8081 npm run smoke:live` through Metro, or use
+the standalone API's loopback origin when it matches `AUTH_URL`. The smoke
+creates synthetic accounts, bookings and competition records, so use a
+disposable database. It requires no payment keys and reports unavailable
+standalone AI Coach, coach class management and Stripe Connect routes as
+blocked, not completed.
+
 The auth adapter follows [the Foundation OpenAPI contract](https://github.com/patelneev11/courtside-v1/pull/11):
 `POST /api/v1/auth/signup` sends the required birth date for server-side age
 screening and creates the account without a session. The role setup screen

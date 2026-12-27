@@ -22,6 +22,7 @@ export function AppShell({ header, book, play, feed, profile, justSetUp, initial
   const [hasOpenedFeed, setHasOpenedFeed] = useState(tab === "Feed");
   const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
   const [openedExtra, setOpenedExtra] = useState<string[]>([]);
+  const [skipFocused, setSkipFocused] = useState(false);
   const arrowed = useRef(false);
   const scroll = useRef<ScrollView>(null);
   const position = useRef(0);
@@ -67,12 +68,15 @@ export function AppShell({ header, book, play, feed, profile, justSetUp, initial
               : tab === "Play" && Platform.OS === "web" && width >= 768 ? 960 : 480, alignSelf: "center" }}>
               {Platform.OS === "web" && (
                 <Pressable accessibilityRole="link" accessibilityLabel="Skip to content" onPress={() => content.current?.focus()}
+                  onFocus={() => setSkipFocused(true)} onBlur={() => setSkipFocused(false)}
                   {...{ onKeyDown: (event: KeyboardEvent) => {
-                    if (event.key !== " ") return;
+                    if (event.key !== "Enter" && event.key !== " ") return;
                     event.preventDefault();
                     content.current?.focus();
                   } }}
-                  style={{ alignSelf: "flex-start", minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center" }}>
+                  style={{ position: "absolute", top: 0, left: 0, zIndex: 1, opacity: skipFocused ? 1 : 0,
+                    pointerEvents: skipFocused ? "auto" : "none", backgroundColor: theme.surface, paddingHorizontal: spacing.sm,
+                    minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center" }}>
                   <Text variant="label">Skip to content</Text>
                 </Pressable>
               )}

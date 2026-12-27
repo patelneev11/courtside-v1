@@ -105,6 +105,9 @@ describe("mobile authentication", () => {
     expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
     expect(screen.getByText("Book courts, lessons and classes near you.")).toBeTruthy();
     expect(button("Sign in")).toBeTruthy();
+    const heading = within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Courtside" });
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([heading]);
+    expect(document.activeElement).not.toBe(heading);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -216,6 +219,7 @@ describe("mobile authentication", () => {
     expect(player.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(button("Back to Welcome"));
     expect(button("Create account")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Courtside" }));
   });
 
   it.each([" ", "Spacebar"])("selects the focused role with the %j key", async (key) => {
@@ -272,8 +276,14 @@ describe("mobile authentication", () => {
   it("switches between the two forms", async () => {
     await openForm("Create account");
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Create your account" }));
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([
+      within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Create your account" }),
+    ]);
     fireEvent.click(button("Already have an account? Sign in"));
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign in" }));
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([
+      within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Sign in" }),
+    ]);
     fireEvent.click(button("New to Courtside? Create account"));
     expect(screen.getByRole("heading", { name: "Choose role" })).toBeTruthy();
     chooseRole("player");
@@ -484,6 +494,14 @@ describe("authenticated mobile shell and profile", () => {
       : Response.json({ items: [], nextCursor: null }));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    expect(getComputedStyle(skip).position).toBe("absolute");
+    expect(getComputedStyle(skip).opacity).toBe("0");
+    act(() => skip.focus());
+    expect(getComputedStyle(skip).opacity).toBe("1");
+    fireEvent.keyDown(skip, { key: "Enter" });
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+    expect(getComputedStyle(skip).opacity).toBe("0");
     tab("Book").focus();
     fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
     await screen.findByRole("heading", { name: "Play" });

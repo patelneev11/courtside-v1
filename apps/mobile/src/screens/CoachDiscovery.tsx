@@ -103,7 +103,9 @@ export function CoachDiscovery({ homeCity, homeState, onCoach, coachId, ...props
     city: query.city || undefined, state: query.state || undefined, cursor,
   }), [props.token, query]);
   const list = useBookingPage(load);
-  useStatusAnnouncement(!coachId && list.page ? `${list.page.items.length} coaches found` : undefined);
+  const count = list.page?.items.length;
+  const resultCount = count === undefined ? undefined : `${count} ${count === 1 ? "coach" : "coaches"} found`;
+  useStatusAnnouncement(coachId ? undefined : resultCount);
   return (
     <View style={{ gap: spacing.md }}>
       <View style={{ gap: spacing.md, display: coachId ? "none" : "flex" }}>
@@ -120,7 +122,7 @@ export function CoachDiscovery({ homeCity, homeState, onCoach, coachId, ...props
         </> : !list.page ? <Text>Loading coaches…</Text> : list.page.items.length === 0 ? (
           <Text>No coaches found. Try another city or state.</Text>
         ) : <>
-          <View accessibilityLiveRegion="polite"><Text>{list.page.items.length} coaches found</Text></View>
+          <View accessibilityLiveRegion="polite"><Text>{resultCount}</Text></View>
           {list.page.items.map((coach) => {
             const label = [name(coach), location(coach), rate(coach), ...coach.certifications].filter(Boolean).join(" ");
             return <Pressable key={coach.userId} accessible accessibilityRole="link" onPress={() => onCoach(coach.userId)}

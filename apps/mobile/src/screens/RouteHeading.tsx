@@ -7,8 +7,9 @@ export const RouteFocusContext = createContext(true);
 /** True while the current tab was reached with arrow keys, so focus should stay in the tablist. */
 export const ArrowNavigationContext = createContext({ current: false });
 
-export function RouteHeading({ children, active = true, focusRef, variant = "display" }: {
+export function RouteHeading({ children, active = true, focusRef, variant = "display", focusOnWeb = true }: {
   children: ReactNode; active?: boolean; focusRef?: RefObject<Text | null>; variant?: "display" | "subheading";
+  focusOnWeb?: boolean;
 }) {
   const localRef = useRef<Text>(null);
   const heading = focusRef ?? localRef;
@@ -19,13 +20,13 @@ export function RouteHeading({ children, active = true, focusRef, variant = "dis
   useEffect(() => {
     if (!active || !tabActive) return;
     if (Platform.OS === "web") {
-      if (arrowed.current && document.activeElement?.closest('[role="tablist"]')) return;
+      if (!focusOnWeb || (arrowed.current && document.activeElement?.closest('[role="tablist"]'))) return;
       heading.current?.focus();
     } else {
       const handle = findNodeHandle(heading.current);
       if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle);
     }
-  }, [active, tabActive, arrowed, heading]);
+  }, [active, tabActive, arrowed, heading, focusOnWeb]);
 
   return (
     <Text

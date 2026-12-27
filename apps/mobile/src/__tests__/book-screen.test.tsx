@@ -127,6 +127,13 @@ describe("Book", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the singular result count for one club", async () => {
+    fetchMock.mockResolvedValueOnce(page([club])).mockResolvedValueOnce(page([]));
+    render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
+    search();
+    expect(await screen.findByText("1 club found")).toBeTruthy();
+  });
+
   it("retries club discovery and returns an empty state", async () => {
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503)).mockResolvedValueOnce(page([]));
     render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
@@ -282,6 +289,7 @@ describe("Book", () => {
     render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     fireEvent.click(screen.getByRole("tab", { name: "Coaches" }));
     const card = await screen.findByRole("link", { name: /^Court Coach.*Cambridge, MA.*From \$35\.00\/hr.*PTR$/ });
+    expect(screen.getByText("1 coach found")).toBeTruthy();
     expect(within(card).getByText("Court Coach")).toBeTruthy();
     expect(within(card).getByText("PTR")).toBeTruthy();
     fireEvent.click(card);

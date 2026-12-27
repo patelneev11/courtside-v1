@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useColorScheme, ScrollView, StyleSheet, View } from "react-native";
+import { Platform, useColorScheme, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold } from "@expo-google-fonts/inter";
 import { StatusBar } from "expo-status-bar";
-import { Button, ScreenContainer, Text, ThemeProvider } from "@courtside/ui/native";
-import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
+import { Button, ScreenContainer, ThemeProvider } from "@courtside/ui/native";
+import { getTheme, spacing, typeScale, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { getPlayerProfile, type PlayerProfile } from "./src/api/profiles";
@@ -28,8 +28,12 @@ export default function App() {
   const systemMode = useColorScheme();
   const [override, setOverride] = useState<ThemeMode>();
   const [screen, setScreen] = useState<"welcome" | "choose-role" | "sign-up" | "sign-in" | "setup">("welcome");
+  const [hasLeftWelcome, setHasLeftWelcome] = useState(false);
   const [signupRole, setSignupRole] = useState<SignUpRole>();
   const [session, setSession] = useState<BearerLogin>();
+  useEffect(() => {
+    if (screen !== "welcome" || session) setHasLeftWelcome(true);
+  }, [screen, session]);
   const currentSession = useRef<BearerLogin | undefined>(undefined);
   const updateSession = useCallback((next?: BearerLogin) => {
     currentSession.current = next;
@@ -155,7 +159,7 @@ export default function App() {
 
   const header = (
     <View style={styles.header}>
-      <Text variant="subheading">Courtside</Text>
+      <Text style={{ ...typeScale.subheading, fontFamily: "Inter", color: getTheme(mode).text }}>Courtside</Text>
       <Button variant="secondary" onPress={() => setOverride(nextMode)}>
         {nextMode === "dark" ? "Night Session" : "Day Session"}
       </Button>
@@ -204,7 +208,7 @@ export default function App() {
             />
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>
-              <View style={styles.content}>
+              <View style={styles.content} {...(Platform.OS === "web" ? { role: "main" } : {})}>
                 {header}
                 {setupAccount ? (
                   <SetupScreen
@@ -255,6 +259,7 @@ export default function App() {
                   />
                 ) : (
                   <WelcomeScreen
+                    focusOnWeb={hasLeftWelcome}
                     loading={checkingSession}
                     sessionCheckFailed={sessionCheckFailed}
                     onRetry={() => {

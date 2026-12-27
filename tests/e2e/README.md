@@ -1,5 +1,34 @@
 # Courtside E2E tests
 
+## Phase 1–5 full stack (local only)
+
+From the repository root with Node 24, install dependencies, cache Chromium
+(`npx --no-install playwright install chromium`), and run `npm run build`.
+Start the standalone API in loopback PostgreSQL mode (leave `BOOKING_SANDBOX`
+and `STRIPE_SECRET_KEY` unset), and start Next with its API rewrite pointed to
+that server. Apply migrations 0001–0005 and all three seed files to a **disposable**
+PostgreSQL 16 database. Run:
+
+```sh
+export E2E_WEB_BASE_URL=http://127.0.0.1:3000
+export E2E_API_BASE_URL=http://127.0.0.1:3001
+export E2E_DATABASE_URL='<local fixture-owner connection URL>'
+export E2E_STRIPE_WEBHOOK_SECRET='<same test-only value as API STRIPE_WEBHOOK_SECRET>'
+export E2E_MOBILE_DIST_DIR="$PWD/apps/mobile/dist"
+npm run test:fullstack -w courtside-foundation-e2e
+```
+
+Use the web origin as the API's `AUTH_URL`. The database connection must be
+able to insert fixtures and assume the three migrated Courtside roles for the
+AI Coach harness. The suite leaves uniquely named synthetic fixtures in that
+disposable database. Use a fresh local API or let its 60-second auth rate limit
+reset between runs. Keep port 4000 free for the in-test Expo web proxy; use
+an export built with the default mobile API origin (`http://localhost:4000`).
+The test makes no external provider calls: it signs a synthetic booking webhook,
+and verifies the standalone AI Coach entitlement refusal separately from the
+real Postgres routes/worker running with a test-only upload completion and
+deterministic analyzer. This opt-in suite does not change root self-tests.
+
 ## Foundation sign-up smoke tests
 
 The Foundation exit gate is: a new user can sign up on web and mobile **in staging**. This suite checks the web and mobile browser (for example, Expo web) sign-up journeys. A local or mock pass validates the harness, not staging. A mobile browser pass does not verify native iOS or Android.

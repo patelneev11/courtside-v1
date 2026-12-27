@@ -1,6 +1,8 @@
 "use client";
 
 import { Alert, Text } from "@courtside/ui/web";
+import { useEffect } from "react";
+import { focusHeading } from "@/lib/focus";
 import { AppShell, useAccount } from "./AppShell";
 import { Panel } from "./Phase2";
 
@@ -10,6 +12,10 @@ export function SignedInHome() {
 
 function HomeDashboard() {
   const account = useAccount();
+  useEffect(() => {
+    if (document.activeElement === document.body) focusHeading();
+  }, []);
+
   return <>
     <Text variant="display">Home</Text>
     <Panel>

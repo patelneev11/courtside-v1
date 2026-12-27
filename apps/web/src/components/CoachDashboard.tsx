@@ -39,9 +39,9 @@ export function CoachDashboard() {
       </Panel>}
       <div className="cs-grid">
         <Panel>
-          <Text variant="heading">Published classes</Text>
-          <ResourceNotice resource={classes} loading="Loading your classes…" error="We couldn’t load your classes. Try again." />
-          {classes.data?.length === 0 && <Text>No upcoming published classes.</Text>}
+          <Text variant="heading">Public classes</Text>
+          <ResourceNotice resource={classes} loading="Loading your public classes…" error="We couldn’t load your public classes. Try again." />
+          {classes.data?.length === 0 && <Text>No upcoming public classes.</Text>}
           {classes.data && classes.data.length > 0 && <ul className="cs-list cs-stack">{classes.data.map((session) => <li key={session.id}>
             <Text variant="subheading">{session.name}</Text>
             <Text>{day(session.startsAt, session.timezone)} · {time(session.startsAt, session.timezone)}</Text>

@@ -308,6 +308,18 @@ describe("signed-in screen", () => {
       .toEqual(["/book", "/play", "/feed", "/ai-coach", "/profile", "/coach"]);
   });
 
+  it("restores heading focus after the loading heading disappears on sign-in navigation", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    let resolveAccount!: (response: Response) => void;
+    mockFetch(new Promise((resolve) => { resolveAccount = resolve; }));
+    const { rerender } = render(<Providers><h1>Sign in</h1></Providers>);
+    route.pathname = "/home";
+    rerender(<Providers><SignedInHome /></Providers>);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Courtside" }));
+    resolveAccount(json({ roles: ["player"] }));
+    expect(await screen.findByRole("heading", { name: "Home" })).toBe(document.activeElement);
+  });
+
   it("sends visitors without a session to sign in", async () => {
     mockFetch(failure("UNAUTHENTICATED", 401));
     render(<SignedInHome />);

@@ -341,9 +341,10 @@ it("shows only the coach's own classes across the public schedule pages and can 
     .mockReturnValueOnce(page(upcoming));
   const fetch = backend({ "/me": () => account, "/profiles/coach/me": () => fail("PROFILE_NOT_FOUND", 404), "/classes": list });
   render(<AppShell><CoachDashboard /></AppShell>);
-  expect(await screen.findByText("We couldn’t load your classes. Try again.")).toBeTruthy();
+  expect(await screen.findByText("We couldn’t load your public classes. Try again.")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("heading", { name: "My clinic" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Public classes" })).toBeTruthy();
   expect(screen.queryByText("Other clinic")).toBeNull();
   expect(list).toHaveBeenCalledTimes(3);
   expect(fetch.mock.calls.some(([url]) => url === "/api/v1/classes?cursor=more")).toBe(true);
@@ -951,7 +952,7 @@ it("shows the dashboard's published availability and does not invent payout stat
   });
   render(<AppShell><CoachDashboard /></AppShell>);
   expect(await screen.findByText("60 min · $24.00")).toBeTruthy();
-  expect(await screen.findByText("No upcoming published classes.")).toBeTruthy();
+  expect(await screen.findByText("No upcoming public classes.")).toBeTruthy();
   expect(screen.getByText("Not started")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Start sandbox onboarding" }) as HTMLButtonElement).disabled).toBe(true);
 });

@@ -161,4 +161,71 @@ if ! diff <(echo "$after_0005") <(elo_schema_snapshot) ||
   echo 'FAIL: 0005 reapply did not restore the widened Elo schema' >&2
   exit 1
 fi
+demo_counts() {
+  run_sql -At -c "
+    SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),
+      false, true, '')))[1]::text
+    FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relkind = 'r' ORDER BY 1;"
+}
+load_demo_seed() {
+  run_sql -c "SET app.allow_demo_seed = 'true'" -f - < "$db_dir/seeds/0004_pilot_city_demo_seed.sql"
+}
+expect_demo_seed_refused() {
+  local reason=$1 before output
+  shift
+  before=$(demo_counts)
+  if output=$(run_sql "$@" -f - < "$db_dir/seeds/0004_pilot_city_demo_seed.sql" 2>&1) ||
+      [[ $output != *"$reason"* ]] || ! diff <(echo "$before") <(demo_counts); then
+    echo "FAIL: demo seed was not refused: $reason" >&2
+    echo "$output" >&2
+    exit 1
+  fi
+}
+echo 'Loading pilot and demo fixtures twice'
+for seed in 0001_pilot_city 0002_pilot_city_book 0003_pilot_city_compete_social_ai; do
+  run_sql < "$db_dir/seeds/${seed}_seed.sql"
+done
+echo 'Testing the demo seed guard'
+expect_demo_seed_refused "set app.allow_demo_seed = 'true'"
+expect_demo_seed_refused "set app.allow_demo_seed = 'true'" -c "SET app.allow_demo_seed = 'false'"
+run_sql -c "INSERT INTO app.users (email) VALUES ('person@example.com')"
+expect_demo_seed_refused 'accounts outside @example.test' -c "SET app.allow_demo_seed = 'true'"
+run_sql -c "DELETE FROM app.users WHERE email = 'person@example.com'"
+load_demo_seed
+first_counts=$(demo_counts)
+for seed in 0001_pilot_city 0002_pilot_city_book 0003_pilot_city_compete_social_ai; do
+  run_sql < "$db_dir/seeds/${seed}_seed.sql"
+done
+load_demo_seed
+if ! diff <(echo "$first_counts") <(demo_counts); then
+  echo 'FAIL: reloading the fixtures changed row counts' >&2
+  exit 1
+fi
+run_sql < "$db_dir/tests/demo_seed.sql"
+run_sql -c "UPDATE app.coach_classes SET starts_at = starts_at - interval '30 days',
+  ends_at = ends_at - interval '30 days' WHERE class_code LIKE 'demo-%';
+  UPDATE app.seasons SET starts_on = starts_on - 30, ends_on = ends_on - 30 WHERE id::text LIKE '50000000-%';
+  UPDATE app.weekly_pairings SET window_starts_at = window_starts_at - interval '30 days',
+  window_ends_at = window_ends_at - interval '30 days' WHERE id::text LIKE '52000000-%';
+  UPDATE app.gauntlet_posts SET starts_at = starts_at - interval '30 days',
+  ends_at = ends_at - interval '30 days' WHERE id::text LIKE '54000000-%';"
+load_demo_seed
+run_sql < "$db_dir/tests/demo_seed.sql"
+run_sql <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM app.class_rosters r JOIN app.coach_classes c ON c.id = r.class_id
+      WHERE c.id = '45000000-0000-4000-8000-000000000002' AND c.ends_at <= now()) THEN
+    RAISE EXCEPTION 'Reseeding moved a past class booking';
+  END IF;
+END;
+$$;
+SQL
+# Only one class has ended, and the next one sits on the date its replacement will use.
+run_sql -c "
+  UPDATE app.coach_classes SET starts_at = starts_at - interval '31 days',
+  ends_at = ends_at - interval '31 days' WHERE class_code = 'demo-rally';
+  UPDATE app.coach_classes SET starts_at = starts_at - interval '1 day',
+  ends_at = ends_at - interval '1 day' WHERE class_code = 'demo-footwork';"
+load_demo_seed
 echo 'PASS: migration, seed, RLS, rollback and reapply'

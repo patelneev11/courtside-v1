@@ -25,6 +25,8 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0003_pilot_city_compete_social_ai_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "SET app.allow_demo_seed = 'true'" \
+  -f seeds/0004_pilot_city_demo_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.down.sql
@@ -32,13 +34,37 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.d
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0001_core_schema.down.sql
 ```
 
+Seed `0004` is the demo layer for running the app; it needs migrations 0001–0005 and the other
+three seeds. It sets the password `courtside-demo-password` on these accounts, so never load it
+into a shared or production database. It refuses to load unless the session sets
+`app.allow_demo_seed` to `true`, as in the command above, and when `app.users` has any email
+outside `@example.test`:
+
+| Email | Role |
+| --- | --- |
+| `taylor@example.test` | Player (Qualis), not yet consented to AI Coach |
+| `morgan@example.test` | Player (Masters), with a finished clip analysis |
+| `jordan@example.test` | Coach (Tour Pro), published profile |
+| `riley@example.test` | Coach (Starter), private profile |
+| `alex@`, `sofia@`, `devon@`, `mei@`, `omar@`, `grace@example.test` | Other players and opponents |
+| `sam@`, `priya@example.test` | Coaches with published profiles |
+
+It adds court slots at three clubs, lesson openings with Jordan, Sam and Priya, classes (join codes
+`demo-rally`, `demo-footwork`, `demo-invite`, `demo-doubles`, `demo-serve`), bookings, a league open
+for enrollment in Schaumburg, a league in play in Arlington Heights, Gauntlet opponents waiting in
+both cities, activity, feed posts and an AI Coach analysis.
+Court times and lesson openings run from today through the next 13 days (only times still ahead);
+re-run the seed to top them up. The API lists these court times only when run locally, with a
+loopback `AUTH_URL` and `BOOKING_SANDBOX` unset. Its
+`ai_coach_health_data` grant blocks rolling back 0004 (see below) until it is deleted.
+
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.
 Set `DATABASE_URL` to test a **fresh, disposable local database** using `psql` instead.
 The test applies 0001–0003, loads the northwest Chicago suburbs fixtures twice, asserts
 RLS before and after applying 0004 and checks Elo precision and permissions after applying 0005.
 It checks that rolling back 0005, 0004 and 0003 restores their preceding schemas, rolls back the
-rest in reverse order and reapplies all five. The external database is
-left with unseeded `app` tables.
+rest in reverse order and reapplies all five. It then loads all four seeds twice and checks the
+demo data. The external database is left with seeded `app` tables.
 Rolling back every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
 
 Migration 0005 requires Elo ratings to be between -10000 and 10000 inclusive, rejecting NaN

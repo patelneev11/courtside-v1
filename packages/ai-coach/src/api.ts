@@ -13,7 +13,7 @@ export interface ClipJobView {
   admittedAt: string;
   deadlineAt: string;
   finishedAt: string | null;
-  failureCode: 'DEADLINE_EXCEEDED' | 'ANALYSIS_FAILED' | null;
+  failureCode: 'DEADLINE_EXCEEDED' | 'ANALYSIS_FAILED' | 'CONSENT_REVOKED' | null;
 }
 
 function publicJob(job: ClipAnalysisJob): ClipJobView {
@@ -22,7 +22,8 @@ function publicJob(job: ClipAnalysisJob): ClipJobView {
     admittedAt: new Date(job.admittedAt).toISOString(),
     deadlineAt: new Date(job.deadlineAt).toISOString(),
     finishedAt: job.finishedAt === undefined ? null : new Date(job.finishedAt).toISOString(),
-    failureCode: job.status === 'expired' ? 'DEADLINE_EXCEEDED' : job.status === 'failed' ? 'ANALYSIS_FAILED' : null,
+    failureCode: job.failureReason === 'consent_withdrawn' ? 'CONSENT_REVOKED'
+      : job.status === 'expired' ? 'DEADLINE_EXCEEDED' : job.status === 'failed' ? 'ANALYSIS_FAILED' : null,
   };
 }
 
@@ -145,6 +146,8 @@ export function createClipApi(deps: {
       if (!session) return fail('UNAUTHENTICATED');
       const job = await deps.store.getForUser(jobId, session.userId);
       if (!job) return fail('AI_COACH_JOB_NOT_FOUND');
+      const consent = checkConsent(await deps.subjects.subject(session.userId));
+      if (!consent.ok || consent.consentVersion !== job.consentVersion) return fail('CONSENT_REQUIRED');
       if (job.status !== 'succeeded' || !job.result) return fail('AI_COACH_FEEDBACK_UNAVAILABLE');
       return success({ jobId, clip: job.clip, result: job.result });
     },

@@ -10,8 +10,8 @@ import {
   type Delivery,
   type JobOutcome,
   type JobQueue,
-  type JobStore,
   type ProviderInput,
+  type WorkerJobStore,
 } from './ports.js';
 import { delimitUntrusted, PROVIDER_INSTRUCTIONS } from './boundary.js';
 import { describeError, describeMessage } from './redact.js';
@@ -30,7 +30,7 @@ const LEASE_GRACE_MS = 5_000;
 
 export interface WorkerDeps {
   workerId: string;
-  store: JobStore;
+  store: WorkerJobStore;
   queue: JobQueue;
   provider: ClipProvider;
   retryBackoffMs: number;
@@ -47,7 +47,7 @@ function parseJobId(body: string): string | null {
 
 function fitsClip(result: { strokes: Stroke[] }, { durationMs }: Clip): boolean {
   return result.strokes.every(({ phases, swingPath }) =>
-    [...phases, ...swingPath].every((point) => point.atMs <= durationMs),
+    [...phases, ...swingPath].every((point) => point.atMs < durationMs),
   );
 }
 

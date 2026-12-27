@@ -138,6 +138,12 @@ export class InMemoryJobStore implements JobStore {
   async finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {
     const job = this.require(jobId);
     if (!holdsLease(job, owner, now)) return false;
+    if (outcome.status === 'succeeded') {
+      const consent = checkConsent(this.records.subject(job.userId));
+      if (!consent.ok || consent.consentVersion !== job.consentVersion) {
+        outcome = { status: 'failed', reason: 'consent_withdrawn' };
+      }
+    }
     job.status = outcome.status;
     if (outcome.status === 'succeeded') job.result = outcome.result;
     else job.failureReason = outcome.reason;

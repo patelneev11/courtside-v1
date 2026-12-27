@@ -106,7 +106,16 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     : undefined;
   const termsFor = config.coachTermsFor ?? (localSandbox ? () => SANDBOX_COACH_TERMS : undefined);
   const stripe = localSandbox && !config.stripeWebhookSecret
-    ? createInstantBookingFixture()
+    ? createInstantBookingFixture(async (id) => {
+      const record = await bookStore.getByPayment(id);
+      if (record?.booking.paymentState !== "succeeded") return undefined;
+      return {
+        bookingId: record.booking.id,
+        customerId: `cus_${record.ownerId.replaceAll("-", "")}`,
+        currency: record.booking.pricing.currency,
+        amountMinor: record.booking.pricing.totalCents,
+      };
+    })
     : createDelayedBookingFixture();
   function paymentUnavailable(): never { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); }
 

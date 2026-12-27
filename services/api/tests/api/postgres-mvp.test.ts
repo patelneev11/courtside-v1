@@ -102,6 +102,10 @@ describe("CORS, no-fallback guards, and sandbox provider enforcement", () => {
       });
       expect(badPreflight.status).toBe(403);
       expect(badPreflight.headers.get("access-control-allow-origin")).toBeNull();
+      expect(badPreflight.headers.get("vary")).toBe("Origin");
+      const untrustedHealth = await fetch(`${base}/health`, { headers: { origin: "https://evil.example" } });
+      expect(untrustedHealth.headers.get("access-control-allow-origin")).toBeNull();
+      expect(untrustedHealth.headers.get("vary")).toBe("Origin");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -180,14 +184,28 @@ describe("CORS, no-fallback guards, and sandbox provider enforcement", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+  it("refunds a persisted sandbox payment using a fresh instant booking fixture", async () => {
+    const input = { bookingId: randomUUID(), customerId: "cus_fixture", currency: "USD", amountMinor: 1_000 };
+    const initial = createInstantBookingFixture();
+    const intent = await initial.createBookingPaymentIntent(input, "initial-payment");
+    expect((await initial.capturePaymentIntent(intent.id, "capture-payment")).status).toBe("succeeded");
+
+    const restarted = createInstantBookingFixture(async (id) => id === intent.id ? input : undefined);
+    const refund = await restarted.refundPayment(intent.id, "refund-payment");
+    expect(refund).toMatchObject({
+      paymentIntentId: intent.id, status: "succeeded", amountMinor: 1_000, refundedAmountMinor: 1_000,
+    });
+    expect(await restarted.refundPayment(intent.id, "refund-payment")).toEqual(refund);
+    await expect(restarted.refundPayment("pi_unknown", "unknown-payment")).rejects.toThrow("The payment was not found.");
+  });
 });
 
 describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migrations 0001-0005)", () => {
   const authSecret = randomBytes(32).toString("base64url");
 
-  async function startStandalone() {
+  async function startStandalone(authUrl = "http://127.0.0.1:3001") {
     const instance = createPostgresApiServer({
-      authUrl: "http://127.0.0.1:3001",
+      authUrl,
       authSecret,
       authDatabaseUrl: TEST_AUTH_DATABASE_URL!,
       appDatabaseUrl: TEST_APP_DATABASE_URL!,
@@ -199,6 +217,73 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
     const { port } = instance.server.address() as { port: number };
     return { ...instance, base: `http://127.0.0.1:${port}/api/v1` };
   }
+
+  it("fails closed for coach payouts outside the local sandbox", async () => {
+    const app = await startStandalone("https://api.courtside.example");
+    try {
+      const { token } = await signUpAndBearerLogin(
+        app.base, `mvp-coach-payout-${randomUUID()}@example.test`, "court side serve return", "coach",
+      );
+      const response = await expectStatus(await fetch(`${app.base}/coaches/me/payouts`, {
+        headers: { authorization: `Bearer ${token}` },
+      }), 503);
+      expect(await response.json()).toMatchObject({ error: { code: "BOOKING_PROVIDER_UNAVAILABLE" } });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("checks sandbox upload grants before reading the body and requires the expected content type", async () => {
+    const app = await startStandalone();
+    try {
+      const { token } = await signUpAndBearerLogin(
+        app.base, `mvp-upload-${randomUUID()}@example.test`, "court side serve return", "player",
+      );
+      const headers = () => ({
+        authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": randomUUID(),
+      });
+      await expectStatus(await fetch(`${app.base}/ai-coach/consent`, {
+        method: "PUT", headers: headers(), body: JSON.stringify({ policyVersion: "v1", video: true, health: true }),
+      }), 204);
+      const upload = await (await expectStatus(await fetch(`${app.base}/ai-coach/clips/uploads`, {
+        method: "POST", headers: headers(), body: JSON.stringify({ contentType: "video/mp4", sizeBytes: 4 }),
+      }), 201)).json() as { id: string; uploadUrl: string };
+      const grant = new URL(upload.uploadUrl).searchParams.get("grant")!;
+      const path = `${app.base}/ai-coach/clips/uploads/${upload.id}`;
+      const url = `${path}?grant=${encodeURIComponent(grant)}`;
+      const malformed = { method: "PUT", headers: { "content-type": "application/json" }, body: "{" };
+      await expectStatus(await fetch(path, malformed), 400);
+      await expectStatus(await fetch(`${path}?grant=${randomUUID()}`, malformed), 404);
+      await expectStatus(await fetch(url, { method: "PUT", body: new Uint8Array(4) }), 400);
+      for (const contentType of [undefined, "", "text/plain", "video/webm"]) {
+        const response = await expectStatus(await fetch(url, {
+          method: "PUT", headers: malformed.headers, body: JSON.stringify({ contentType, sizeBytes: 4, durationMs: 3_000 }),
+        }), 404);
+        expect(await response.json()).toMatchObject({ error: { code: "CLIP_UPLOAD_NOT_FOUND" } });
+      }
+      await expectStatus(await fetch(url, malformed), 400);
+      await app.pools[2].query("UPDATE app.clips SET expires_at = now() - interval '1 second' WHERE id = $1", [upload.id]);
+      const expired = await expectStatus(await fetch(url, malformed), 404);
+      expect(await expired.json()).toMatchObject({ error: { code: "CLIP_UPLOAD_NOT_FOUND" } });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rate-limits sandbox upload attempts before grant validation", async () => {
+    const app = await startStandalone();
+    try {
+      const url = `${app.base}/ai-coach/clips/uploads/${randomUUID()}?grant=${randomUUID()}`;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await expectStatus(await fetch(url, { method: "PUT" }), 404);
+      }
+      const limited = await expectStatus(await fetch(url, { method: "PUT" }), 429);
+      expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(await limited.json()).toMatchObject({ error: { code: "RATE_LIMITED" } });
+    } finally {
+      await app.close();
+    }
+  });
 
   async function signUpAndCookieLogin(base: string, email: string, password: string, role: "player" | "coach") {
     await expectStatus(await fetch(`${base}/auth/signup`, {
@@ -330,6 +415,23 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
         await fetch(`${app.base}/coaches/me/classes`, { headers: mobileHeaders(coachUser.token) }), 200,
       )).json();
       expect(coachClasses).toEqual({ items: [], nextCursor: null });
+      const classId = randomUUID();
+      await app.pools[2].query(
+        `INSERT INTO app.coach_classes (id, coach_id, club_id, title, starts_at, ends_at, max_players, status)
+         VALUES ($1, $2, $3, 'Venue fixture', now() + interval '2 days', now() + interval '49 hours', 4, 'published')`,
+        [classId, coachUser.userId, "20000000-0000-4000-8000-000000000001"],
+      );
+      const coachClassesWithVenue = await (await expectStatus(
+        await fetch(`${app.base}/coaches/me/classes`, { headers: mobileHeaders(coachUser.token) }), 200,
+      )).json();
+      expect(coachClassesWithVenue).toMatchObject({
+        items: [{
+          session: { id: classId, venue: {
+            name: "Arlington Pilot Tennis", address: "1 Fixture Way", city: "Arlington Heights", state: "IL",
+          } }, visibility: "invite_only",
+        }],
+        nextCursor: null,
+      });
       await expectStatus(await fetch(`${app.base}/coaches/me/connect`, { headers: webHeaders() }), 403);
       const connectBefore = await (await expectStatus(
         await fetch(`${app.base}/coaches/me/connect`, { headers: mobileHeaders(coachUser.token) }), 200,
@@ -486,14 +588,22 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       })).toBe(true);
 
       // Admit job -> publisher + mock worker automatically process it to succeeded
-      const admitRes = await expectStatus(await fetch(`${app1.base}/ai-coach/jobs`, {
+      const admissionRequest = {
         method: "POST",
         headers: headers({ "content-type": "application/json", "idempotency-key": randomUUID() }),
         body: JSON.stringify({ uploadId: clipId }),
-      }), 202);
+      };
+      const [firstAdmission, secondAdmission] = await Promise.all([
+        fetch(`${app1.base}/ai-coach/jobs`, admissionRequest),
+        fetch(`${app1.base}/ai-coach/jobs`, admissionRequest),
+      ]);
+      const admitRes = await expectStatus(firstAdmission, 202);
       const admitted = await admitRes.json() as { jobId: string };
       jobId = admitted.jobId;
       expect(admitRes.headers.get("location")).toBe(`/api/v1/ai-coach/jobs/${jobId}`);
+      const replay = await expectStatus(secondAdmission, 202);
+      expect(await replay.json()).toEqual(admitted);
+      expect(replay.headers.get("location")).toBe(admitRes.headers.get("location"));
 
       let statusBody: { status: string; finishedAt: string | null; failureCode: string | null } | undefined;
       const deadline = Date.now() + 5_000;

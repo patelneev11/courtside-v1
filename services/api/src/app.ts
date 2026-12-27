@@ -90,6 +90,7 @@ export function createApiServer({
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
+  const limitClipUpload = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
   const limitCompete = createAuthRateLimiter({ perIp: 60, perEmail: 60, windowMs: 60_000, ...rateLimit });
@@ -157,6 +158,7 @@ export function createApiServer({
     const method = request.method;
     let path: string | undefined;
     response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Vary", "Origin");
     try {
       const requestOrigin = request.headers.origin;
       const corsAllowed = isTrustedOrigin(requestOrigin);
@@ -164,7 +166,6 @@ export function createApiServer({
         response.setHeader("Access-Control-Allow-Origin", requestOrigin);
         response.setHeader("Access-Control-Allow-Credentials", "true");
         response.setHeader("Access-Control-Expose-Headers", "Location, Retry-After");
-        response.setHeader("Vary", "Origin");
       }
       if (method === "OPTIONS") {
         if (!corsAllowed) throw new ApiError("FORBIDDEN");
@@ -182,9 +183,14 @@ export function createApiServer({
         const uploadMatch = /^\/api\/v1\/ai-coach\/clips\/uploads\/([^/]+)$/.exec(path);
         if (uploadMatch) {
           rejectForeignOrigin(request);
+          enforceRateLimit(response, limitClipUpload(clientIp(request)));
           const grant = url.searchParams.get("grant");
           if (!grant) throw new ApiError("VALIDATION_ERROR");
+          const grantUrl = `${origin}/api/v1/ai-coach/clips/uploads/${uploadMatch[1]}?grant=${encodeURIComponent(grant)}`;
+          const uploadStore = postgresCoach ?? memoryCoachStore;
+          if (!await uploadStore?.hasPendingUpload(grantUrl)) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
           const contentTypeHeader = request.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (!contentTypeHeader) throw new ApiError("VALIDATION_ERROR");
           let measured: { sizeBytes: number; durationMs: number; contentType?: string };
           if (contentTypeHeader === "application/json") {
             const payload = await readJson(request) as Record<string, unknown>;
@@ -207,17 +213,16 @@ export function createApiServer({
             measured = {
               sizeBytes: body.length,
               durationMs,
-              ...(contentTypeHeader ? { contentType: contentTypeHeader } : {}),
+              contentType: contentTypeHeader,
             };
           }
-          const grantUrl = `${origin}/api/v1/ai-coach/clips/uploads/${uploadMatch[1]}?grant=${encodeURIComponent(grant)}`;
           const completed = postgresCoach
             ? await postgresCoach.completeUpload(grantUrl, measured)
-            : Boolean(memoryCoachStore?.completeUpload(grantUrl, {
+            : Boolean(measured.contentType && memoryCoachStore?.completeUpload(grantUrl, {
               method: "PUT",
               sizeBytes: measured.sizeBytes,
               durationMs: measured.durationMs,
-              contentType: measured.contentType ?? "video/mp4",
+              contentType: measured.contentType,
             }));
           if (!completed) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
           return void response.writeHead(204).end();

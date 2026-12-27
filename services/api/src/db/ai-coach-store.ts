@@ -84,7 +84,7 @@ class FencedJobs extends InMemoryJobStore {
 export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly grants = new Map<string, Grant>();
   private readonly consumedGrantKeys = new Set<string>();
-  private readonly clips = new Map<string, ClipRecord>();
+  private readonly clips = new Map<string, ClipRecord & { grantUrl: string }>();
   private readonly jobs = new Map<string, JobRecord>();
   private readonly uploadJobs = new Map<string, JobRecord>();
   private readonly clipDurations = new Map<string, number>();
@@ -166,7 +166,7 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   }
   async presign(ownerId: string, grant: Grant, input: Parameters<InMemoryClipUploads["presign"]>[1], now: number) {
     const issued = await this.uploads.presign(ownerId, input, now);
-    this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt });
+    this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt, grantUrl: issued.url });
     if (!this.uploadBaseUrl) return issued;
     const token = URL.parse(issued.url)?.searchParams.get("grant");
     return token ? { ...issued, url: `${this.uploadBaseUrl}/${issued.uploadId}?grant=${token}` } : issued;
@@ -174,15 +174,26 @@ export class SandboxCoachStore implements CoachLifecycleStore {
 
   upload(id: string) { return this.uploads.upload(id); }
 
-  completeUpload(grantUrl: string, measured: Measurement, now = Date.now()) {
+  private canonicalGrantUrl(grantUrl: string) {
     const parsed = URL.parse(grantUrl);
     const id = parsed?.pathname.split("/").at(-1);
     const token = parsed?.searchParams.get("grant");
-    const canonicalUrl = this.uploadBaseUrl && id && token && grantUrl.startsWith(`${this.uploadBaseUrl}/`)
+    const url = this.uploadBaseUrl && id && token && grantUrl.startsWith(`${this.uploadBaseUrl}/`)
       ? `${SANDBOX_UPLOAD_ORIGIN}/clips/${id}?grant=${encodeURIComponent(token)}`
       : grantUrl;
-    const clip = id && this.clips.get(id);
-    if (!clip || !this.active(clip) || !this.uploads.complete(canonicalUrl, measured, now)) return false;
+    return { url, clip: id ? this.clips.get(id) : undefined };
+  }
+
+  async hasPendingUpload(grantUrl: string, now = Date.now()) {
+    const { url, clip } = this.canonicalGrantUrl(grantUrl);
+    if (!clip || url !== clip.grantUrl || now >= clip.expiresAt || !this.active(clip)) return false;
+    const upload = await this.uploads.upload(clip.id);
+    return !!upload && "pending" in upload;
+  }
+
+  completeUpload(grantUrl: string, measured: Measurement, now = Date.now()) {
+    const { url, clip } = this.canonicalGrantUrl(grantUrl);
+    if (!clip || !this.active(clip) || !this.uploads.complete(url, measured, now)) return false;
     this.clipDurations.set(clip.id, measured.durationMs);
     return true;
   }

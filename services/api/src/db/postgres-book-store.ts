@@ -16,6 +16,7 @@ type ClassRow = {
   id: string; coach_id: string; title: string; starts_at: Date; ends_at: Date; timezone: string;
   currency: string; price_cents: number; max_players: number; age_eligibility: string; is_public: boolean; class_code?: string;
 };
+type ClassVenue = { name: string; address: string; city: string; state: string };
 type BookingRow = {
   id: string; player_id: string; item: Booking["item"]; status: string; starts_at: Date; ends_at: Date; timezone: string;
   subtotal: number; fee: number; total: number; currency: string; created_at: Date; updated_at: Date;
@@ -217,8 +218,12 @@ export class PostgresBookStore implements BookStore {
   }
 
   async listCoachClasses(coachId: string) {
-    return this.asUser(coachId, async (client) => (await client.query<ClassRow & { is_public: boolean }>(
-      `SELECT ${classColumns}, c.is_public FROM app.coach_classes c LEFT JOIN app.clubs l ON l.id = c.club_id
+    return this.asUser(coachId, async (client) => (await client.query<ClassRow & { venue: ClassVenue | null }>(
+      `SELECT ${classColumns},
+         CASE WHEN l.id IS NOT NULL THEN jsonb_build_object(
+           'name', l.name, 'address', l.address, 'city', l.city, 'state', l.state
+         ) END AS venue
+       FROM app.coach_classes c LEFT JOIN app.clubs l ON l.id = c.club_id
        WHERE c.coach_id = $1 AND c.status = 'published'
        ORDER BY c.starts_at ASC, c.id ASC`, [coachId],
     )).rows.map((row) => {
@@ -227,6 +232,7 @@ export class PostgresBookStore implements BookStore {
         session: {
           id: full.id, coachUserId: full.coachUserId, name: full.name, startsAt: full.startsAt, endsAt: full.endsAt,
           timezone: full.timezone, currency: full.currency, priceCents: full.priceCents,
+          ...(row.venue ? { venue: row.venue } : {}),
         },
         visibility: (row.is_public ? "discoverable" : "invite_only") as "discoverable" | "invite_only",
       };

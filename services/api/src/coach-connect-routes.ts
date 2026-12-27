@@ -146,9 +146,9 @@ export function coachConnectRoutes(service: CoachConnectService | undefined, mut
     }, { limited: true, authorize: () => requireAdultCoach(ctx.actor) })),
     route("GET", "/coaches/me/payouts", async (ctx) => {
       requireAdultCoach(ctx.actor);
+      if (!service) throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE");
       const limit = parseLimit(ctx.url.searchParams.get("limit"));
       const cursor = ctx.url.searchParams.get("cursor") ?? undefined;
-      if (!service) return ok({ items: [], nextCursor: null });
       return ok(await service.listPayouts(ctx.actor.id, { cursor, limit }));
     }),
   ];

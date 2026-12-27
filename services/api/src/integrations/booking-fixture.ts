@@ -1,4 +1,6 @@
-import { createFakeClubAdapter, createStripeTestStub, type ClubAdapter, type StripeAdapter } from "@courtside/integrations";
+import {
+  createFakeClubAdapter, createStripeTestStub, type ClubAdapter, type StripeAdapter, type StripeBookingPaymentInput,
+} from "@courtside/integrations";
 
 export function createBookingClubFixture(options: Parameters<typeof createFakeClubAdapter>[0]): ClubAdapter {
   const adapter = createFakeClubAdapter(options);
@@ -45,7 +47,9 @@ export function createDelayedBookingFixture(): StripeAdapter {
 }
 
 /** Local sandbox fixture that settles paid bookings immediately without an external Stripe webhook. */
-export function createInstantBookingFixture(): StripeAdapter {
+export function createInstantBookingFixture(
+  loadSettledPayment?: (id: string) => Promise<StripeBookingPaymentInput | undefined>,
+): StripeAdapter {
   const stripe = createStripeTestStub("sk_test_courtside_fixture");
   const intents = new Map<string, string>();
   const internalId = (id: string) => intents.get(id) ?? id;
@@ -59,8 +63,16 @@ export function createInstantBookingFixture(): StripeAdapter {
     },
     capturePaymentIntent: (id, key) => stripe.capturePaymentIntent(internalId(id), key),
     cancelPaymentIntent: (id, key) => stripe.cancelPaymentIntent(internalId(id), key),
-    async refundPayment(id, key) {
-      const refund = await stripe.refundPayment(internalId(id), key);
+    async refundPayment(id, key, options) {
+      if (!intents.has(id)) {
+        const input = await loadSettledPayment?.(id);
+        if (input) {
+          const intent = await stripe.createBookingPaymentIntent({ ...input, paymentMethodId: "pm_fixture" }, `fixture-restore:${id}`);
+          await stripe.capturePaymentIntent(intent.id, `fixture-restore-capture:${id}`);
+          intents.set(id, intent.id);
+        }
+      }
+      const refund = await stripe.refundPayment(internalId(id), key, options);
       return { ...refund, id: `re_${id}`, paymentIntentId: id };
     },
   };

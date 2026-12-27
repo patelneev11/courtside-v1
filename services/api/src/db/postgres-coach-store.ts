@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
-  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type AdmissionTerms, type ClipUploadRequest,
+  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, clipUploadRequestSchema, type AdmissionTerms, type ClipUploadRequest,
 } from "@courtside/ai-coach";
 import { ApiError } from "../schemas/auth.js";
+import { entityId } from "../schemas/book.js";
 import { admitClipJob, expireClipJobs } from "./postgres-coach-jobs.js";
 import { phaseAsUser } from "./postgres-phase-transaction.js";
 import { serviceConnection } from "./service-transaction.js";
@@ -16,6 +17,12 @@ type Clip = {
   id: string; status: string; size_bytes: string; duration_ms: number | null;
   expires_at: Date | null; revoked_at: Date | null; policy_version: string | null;
 };
+
+const pendingGrant = `c.id = $1 AND c.storage_key = $2 AND c.status = 'uploading'
+  AND c.expires_at > clock_timestamp()
+  AND v.id = c.consent_id AND v.revoked_at IS NULL AND v.policy_version = $3
+  AND EXISTS (SELECT 1 FROM app.consent_records h WHERE h.user_id = c.user_id
+    AND h.purpose = 'ai_coach_health_data' AND h.policy_version = $3 AND h.revoked_at IS NULL)`;
 
 export class PostgresCoachStore {
   constructor(
@@ -96,25 +103,35 @@ export class PostgresCoachStore {
     };
   }
 
-  /** Marks a pending sandbox upload ready with measured metadata; not a public API route. */
+  private grantParams(grantUrl: string) {
+    const url = URL.parse(grantUrl);
+    const clipId = entityId.safeParse(url?.pathname.split("/").at(-1));
+    const token = url?.searchParams.get("grant");
+    return clipId.success && token ? [clipId.data, token, this.scopedPolicy] : undefined;
+  }
+
+  async hasPendingUpload(grantUrl: string) {
+    const params = this.grantParams(grantUrl);
+    if (!params) return false;
+    const { rowCount } = await this.service.query(
+      `SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id WHERE ${pendingGrant}`, params,
+    );
+    return Boolean(rowCount);
+  }
+
+  /** Marks a pending sandbox upload ready with supplied fixture metadata. */
   async completeUpload(
     grantUrl: string, measured: { sizeBytes: number; durationMs: number; contentType?: string },
   ) {
-    const url = URL.parse(grantUrl);
-    const clipId = url?.pathname.split("/").at(-1);
-    const token = url?.searchParams.get("grant");
-    if (!clipId || !token || !Number.isSafeInteger(measured.sizeBytes) || measured.sizeBytes <= 0 ||
-      !Number.isSafeInteger(measured.durationMs) || measured.durationMs <= 0) return false;
+    const params = this.grantParams(grantUrl);
+    const contentType = clipUploadRequestSchema.shape.contentType.safeParse(measured.contentType);
+    if (!params || !Number.isSafeInteger(measured.sizeBytes) || measured.sizeBytes <= 0 ||
+      !Number.isSafeInteger(measured.durationMs) || measured.durationMs <= 0 || !contentType.success) return false;
     const { rowCount } = await this.service.query(
-      `UPDATE app.clips c SET status = 'ready', duration_ms = $3, size_bytes = $4, expires_at = NULL
+      `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5, expires_at = NULL
         FROM app.consent_records v
-        WHERE c.id = $1::uuid AND c.storage_key = $2 AND c.status = 'uploading'
-          AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
-          AND ($5::text IS NULL OR c.content_type = $5)
-          AND v.id = c.consent_id AND v.revoked_at IS NULL AND v.policy_version = $6
-          AND EXISTS (SELECT 1 FROM app.consent_records h WHERE h.user_id = c.user_id
-            AND h.purpose = 'ai_coach_health_data' AND h.policy_version = $6 AND h.revoked_at IS NULL)`,
-      [clipId, token, measured.durationMs, measured.sizeBytes, measured.contentType ?? null, this.scopedPolicy],
+        WHERE ${pendingGrant} AND c.content_type = $6`,
+      [...params, measured.durationMs, measured.sizeBytes, contentType.data],
     ).catch(() => ({ rowCount: 0 }));
     return (rowCount ?? 0) > 0;
   }

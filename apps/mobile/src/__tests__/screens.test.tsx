@@ -259,7 +259,7 @@ describe("mobile authentication", () => {
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, email: "new@example.com" }, { status: 201 }));
     fireEvent.click(button("Create account"));
     const setup = await screen.findByRole("heading", { name: "Coach Setup" });
-    expect(document.activeElement).toBe(setup);
+    await waitFor(() => expect(document.activeElement).toBe(setup));
     expect(screen.getByText("Account created. Sign in to continue setting up your profile.")).toBeTruthy();
     expect(screen.getByText("new@example.com")).toBeTruthy();
     expect(storeAccessToken).not.toHaveBeenCalled();

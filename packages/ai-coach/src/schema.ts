@@ -34,6 +34,7 @@ export const callUsageSchema = z.object({
 export const queueMessageSchema = z.strictObject({ jobId: id });
 
 const angle = z.number().min(-360).max(360);
+const coordinate = z.number().min(0).max(1);
 
 export const strokeSchema = z.strictObject({
   type: z.enum(['forehand', 'backhand', 'serve', 'volley', 'overhead']),
@@ -48,7 +49,10 @@ export const strokeSchema = z.strictObject({
   angles: z.strictObject({ shoulderRotationDeg: angle, hipTurnDeg: angle, kneeBendDeg: angle }),
   contactPointHeightCm: z.number().nonnegative(),
   racketHeadSpeedKph: z.number().nonnegative(),
-  swingPath: z.array(z.strictObject({ atMs: epochMs, x: z.number(), y: z.number() })).min(2).max(MAX_SWING_POINTS_PER_STROKE),
+  swingPath: z
+    .array(z.strictObject({ atMs: epochMs, x: coordinate, y: coordinate }))
+    .min(2).max(MAX_SWING_POINTS_PER_STROKE)
+    .refine((points) => points.every((point, i) => i === 0 || point.atMs > points[i - 1]!.atMs)),
 });
 
 export const FEEDBACK_TEMPLATES = Object.freeze({

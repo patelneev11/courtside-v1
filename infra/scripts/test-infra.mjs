@@ -77,11 +77,12 @@ test('Local MVP Metro middleware only accepts loopback requests and keeps strict
   }, { filename: 'mvp-metro.cjs' });
 
   const middleware = module.exports.server.enhanceMiddleware((req, res, next) => next(req, res));
-  function check(url, remoteAddress, host, expected, origin) {
-    const req = { url, socket: { remoteAddress }, headers: { host, origin } };
+  function check(url, remoteAddress, host, expected, origin, { method = 'GET', location } = {}) {
+    const req = { url, method, socket: { remoteAddress }, headers: { host, origin } };
     let result;
     const res = {
-      writeHead(status) {
+      writeHead(status, headers) {
+        assert.equal(headers?.Location, location);
         return { end: () => { result = status; } };
       },
     };
@@ -98,7 +99,16 @@ test('Local MVP Metro middleware only accepts loopback requests and keeps strict
     check(path, '127.0.0.1', undefined, 403);
   }
   check('/', '127.0.0.1', '127.0.0.1:8081', 'next');
-  check('/', '::1', 'localhost:8081', 'next');
+  check('/', '::1', 'localhost:8081', 302, undefined, { location: 'http://127.0.0.1:8081/' });
+  check('/login?next=/home', '127.0.0.1', 'localhost:8081', 302, undefined, {
+    location: 'http://127.0.0.1:8081/login?next=/home',
+  });
+  check('/', '::1', 'localhost:8081', 302, undefined, { method: 'HEAD', location: 'http://127.0.0.1:8081/' });
+  check('/', '::1', 'localhost:8081', 'next', undefined, { method: 'POST' });
+  check('/', '192.0.2.1', 'localhost:8081', 403);
+  check('//evil.com', '::1', 'localhost:8081', 403);
+  check('http://evil.com/', '::1', 'localhost:8081', 403);
+  check(undefined, '::1', 'localhost:8081', 403);
   check('/', '::ffff:127.0.0.1', '127.0.0.1:8081', 'next');
   check('/api/v1/health', '127.0.0.1', 'localhost:8081', 403);
   check('/api/v1/health', '127.0.0.1', '127.0.0.1:8081', 403, 'http://example.test');

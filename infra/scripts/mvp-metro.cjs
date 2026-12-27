@@ -9,7 +9,17 @@ config.server.enhanceMiddleware = (middleware) => (req, res, next) => {
     res.writeHead(403).end();
     return;
   }
-  if (!req.url?.startsWith('/api/v1/')) return middleware(req, res, next);
+  if (!req.url?.startsWith('/api/v1/')) {
+    if (req.headers.host === 'localhost:8081' && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!req.url?.startsWith('/') || req.url.startsWith('//')) {
+        res.writeHead(403).end();
+        return;
+      }
+      res.writeHead(302, { Location: `${origin}${req.url}` }).end();
+      return;
+    }
+    return middleware(req, res, next);
+  }
   if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) {
     res.writeHead(403).end();
     return;

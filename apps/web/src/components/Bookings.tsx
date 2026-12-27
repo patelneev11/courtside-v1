@@ -179,7 +179,7 @@ export function Bookings({ initialId }: { initialId?: string }) {
       {bookings?.length === 0 && <Text>{past ? "No past bookings." : "No upcoming bookings."}</Text>}
       <div className="cs-grid">{bookings?.map((booking) => <Panel key={booking.id}>
         <div><Badge>{bookingNames[booking.item.kind]}</Badge></div>
-        <Text variant="subheading">{day(booking.startsAt, booking.timezone)}</Text>
+        <Text variant="heading">{day(booking.startsAt, booking.timezone)}</Text>
         <Text>{time(booking.startsAt, booking.timezone)} · {bookingStatuses[booking.status]}{booking.paymentState === "refunded" ? " · Refunded" : ""}</Text>
         <div className="cs-cta"><Button variant="secondary" onPress={() => setSelected(booking.id)}>View booking</Button></div>
       </Panel>)}</div>

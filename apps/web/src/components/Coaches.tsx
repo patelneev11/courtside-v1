@@ -37,7 +37,8 @@ export function CoachDirectory({ city = "", state = "", standalone = false }: { 
         <div className="cs-cta"><Button type="submit">Search coaches</Button></div>
       </form>
     </Panel>
-    <ResourceNotice resource={result} loading="Loading coaches…" error="We couldn’t load coaches. Try again." status={coaches && `${coaches.length} coaches found`} />
+    <ResourceNotice resource={result} loading="Loading coaches…" error="We couldn’t load coaches. Try again."
+      status={coaches && `${coaches.length} ${coaches.length === 1 ? "coach" : "coaches"} found`} />
     {coaches?.length === 0 && <Text>No coaches nearby yet. Try another city.</Text>}
     <ul className="cs-grid cs-list">
       {coaches?.map((coach) => {
@@ -46,7 +47,7 @@ export function CoachDirectory({ city = "", state = "", standalone = false }: { 
         const rate = coach.hourlyRateCents === null ? undefined : money(coach.hourlyRateCents);
         return <li key={coach.userId}><Link className="cs-card-link" href={`/coaches/${encodeURIComponent(coach.userId)}?${new URLSearchParams(filter)}`}>
           <Panel>
-            <div className="cs-row"><span className="cs-avatar" aria-hidden="true">{name.split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase()}</span><Text variant="subheading">{name}</Text></div>
+            <div className="cs-row"><span className="cs-avatar" aria-hidden="true">{name.split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase()}</span><Text variant={standalone ? "heading" : "subheading"}>{name}</Text></div>
             {city && <Text>{city}</Text>}
             {rate && <Text>From {rate}/hr</Text>}
             <Certifications certifications={coach.certifications} />

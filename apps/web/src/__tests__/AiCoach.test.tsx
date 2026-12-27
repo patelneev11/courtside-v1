@@ -611,6 +611,12 @@ it.each([
   expect(button("Delete analysis")).toBeTruthy();
 });
 
+it("does not autofocus the analysis heading on initial load", () => {
+  render(<AiCoach policy={policy} />);
+  expect(screen.getByRole("heading", { name: "Analyze a clip", level: 2 })).toBeTruthy();
+  expect(document.activeElement).toBe(document.body);
+});
+
 it("moves focus to the panel heading after deleting a standalone clip", async () => {
   sessionStorage.setItem("courtside:ai-coach:adult", JSON.stringify({ uploadId: "upload" }));
   vi.spyOn(api, "deleteAiCoachClip").mockResolvedValue(undefined);

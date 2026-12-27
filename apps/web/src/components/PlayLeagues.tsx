@@ -13,7 +13,7 @@ const unavailableLeague = "This league is unavailable.";
 const notFound = (code: string) =>
   code === "LEAGUE_NOT_FOUND" || code === "DIVISION_NOT_FOUND" || code === "LEAGUE_ENROLLMENT_NOT_FOUND";
 const emptyLocation = { city: "", state: "" };
-const season = (league: League) => `${day(league.startsAt)} – ${day(league.endsAt)}`;
+const season = (league: League) => `${day(league.startsAt, "UTC")} – ${day(league.endsAt, "UTC")}`;
 const retryablePayment = (entry?: LeagueEnrollment) =>
   entry?.status === "pending" && entry.paymentState === "requires_action" && entry.retryable;
 

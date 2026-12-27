@@ -299,9 +299,25 @@ describe("sign-up", () => {
 
 describe("signed-in screen", () => {
   it("confirms the session", async () => {
-    mockFetch(json({ account: {} }));
+    const fetch = mockFetch(json({ name: "Sam", roles: ["player", "coach"] }));
     render(<SignedInHome />);
     expect(await screen.findByText("You’re signed in.")).toBeTruthy();
+    expect(fetch.mock.calls[0][0]).toBe("/api/v1/me");
+    expect(screen.getByRole("heading", { name: "Welcome, Sam" })).toBeTruthy();
+    expect(screen.getAllByRole("link").filter((link) => link.closest("nav")).map((link) => link.getAttribute("href")))
+      .toEqual(["/book", "/play", "/feed", "/ai-coach", "/profile", "/coach"]);
+  });
+
+  it("restores heading focus after the loading heading disappears on sign-in navigation", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    let resolveAccount!: (response: Response) => void;
+    mockFetch(new Promise((resolve) => { resolveAccount = resolve; }));
+    const { rerender } = render(<Providers><h1>Sign in</h1></Providers>);
+    route.pathname = "/home";
+    rerender(<Providers><SignedInHome /></Providers>);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Courtside" }));
+    resolveAccount(json({ roles: ["player"] }));
+    expect(await screen.findByRole("heading", { name: "Home" })).toBe(document.activeElement);
   });
 
   it("sends visitors without a session to sign in", async () => {
@@ -311,7 +327,7 @@ describe("signed-in screen", () => {
   });
 
   it("offers a retry when the session check fails", async () => {
-    mockFetch(new TypeError("Failed to fetch"), json({ account: {} }));
+    mockFetch(new TypeError("Failed to fetch"), json({ roles: ["player"] }));
     render(<SignedInHome />);
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("You’re signed in.")).toBeTruthy();

@@ -243,8 +243,13 @@ describe("mobile authentication", () => {
     fill("Email", account.email);
     fill("Password", password);
     fillBirthDate(dateOfBirth);
-    fireEvent.click(button("Create account"));
+    const create = button("Create account");
+    act(() => {
+      fireEvent.click(create);
+      fireEvent.click(create);
+    });
     expect(button("Creating account").getAttribute("aria-disabled")).toBe("true");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
       body: JSON.stringify({ name: account.name, email: account.email, password, role: "coach", dateOfBirth }),
     }));
@@ -262,7 +267,10 @@ describe("mobile authentication", () => {
 
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, email: "new@example.com" }, { status: 201 }));
     await act(async () => { fireEvent.click(button("Create account")); });
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
+    const setup = within(screen.getByRole("main")).getByRole("heading", { name: "Coach Setup", level: 1 });
+    expect(document.activeElement).toBe(setup);
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([setup]);
+    expect(screen.getByRole("heading", { name: account.name!, level: 2 })).toBeTruthy();
     expect(screen.getByText("Account created. Sign in to continue setting up your profile.")).toBeTruthy();
     expect(screen.getByText("new@example.com")).toBeTruthy();
     expect(storeAccessToken).not.toHaveBeenCalled();

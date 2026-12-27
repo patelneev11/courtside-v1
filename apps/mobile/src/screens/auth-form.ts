@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/auth";
 
 type Field = "name" | "email" | "password" | "dateOfBirth";
@@ -72,6 +72,7 @@ function validationFields(error: unknown, activeFields: Field[]): FieldErrors {
 }
 
 export function useAuthForm(focus: (field: Field) => void) {
+  const submitting = useRef(false);
   const [loading, setLoading] = useState(false);
   const [formError, setFormError] = useState<{ message: string; code?: string }>();
   const [fields, setFields] = useState<FieldErrors>({});
@@ -90,7 +91,7 @@ export function useAuthForm(focus: (field: Field) => void) {
   }
 
   async function submit(validation: FieldErrors, action: () => Promise<void>, onInvalidCredentials?: () => void) {
-    if (loading) return;
+    if (submitting.current) return;
     setValidated(true);
     setFormError(undefined);
     setFields(validation);
@@ -100,6 +101,7 @@ export function useAuthForm(focus: (field: Field) => void) {
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
     try {
       await action();
@@ -117,6 +119,7 @@ export function useAuthForm(focus: (field: Field) => void) {
         setFormError({ message: authErrorMessage(cause), code: cause instanceof ApiError ? cause.code : undefined });
       }
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   }

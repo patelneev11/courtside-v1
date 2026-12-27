@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AccessibilityInfo, Linking, Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Booking, Club, CourtSlot } from "../api/bookings";
@@ -127,6 +127,13 @@ describe("Book", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the singular result count for one club", async () => {
+    fetchMock.mockResolvedValueOnce(page([club])).mockResolvedValueOnce(page([]));
+    render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
+    search();
+    expect(await screen.findByText("1 club found")).toBeTruthy();
+  });
+
   it("retries club discovery and returns an empty state", async () => {
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503)).mockResolvedValueOnce(page([]));
     render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
@@ -238,10 +245,11 @@ describe("Book", () => {
     click("Keep booking");
     expect(screen.queryByText("Cancel this booking?")).toBeNull();
     click("Cancel booking");
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
-    expect(await screen.findByText("This booking cannot be cancelled.")).toBeTruthy();
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
-    expect(await screen.findByText("Booking cancelled. Payment refunded.")).toBeTruthy();
+    const dialog = within(await screen.findByRole("dialog"));
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Cancel booking" })); });
+    expect(screen.getByText("This booking cannot be cancelled.")).toBeTruthy();
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Cancel booking" })); });
+    expect(screen.getByText("Booking cancelled. Payment refunded.")).toBeTruthy();
     click("Back to my bookings");
     expect(screen.getByText("No upcoming bookings.")).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "Past" }));
@@ -282,6 +290,7 @@ describe("Book", () => {
     render(<BookScreen token="test-session" canBookCourts onSeePlans={vi.fn()} />);
     fireEvent.click(screen.getByRole("tab", { name: "Coaches" }));
     const card = await screen.findByRole("link", { name: /^Court Coach.*Cambridge, MA.*From \$35\.00\/hr.*PTR$/ });
+    expect(screen.getByText("1 coach found")).toBeTruthy();
     expect(within(card).getByText("Court Coach")).toBeTruthy();
     expect(within(card).getByText("PTR")).toBeTruthy();
     fireEvent.click(card);

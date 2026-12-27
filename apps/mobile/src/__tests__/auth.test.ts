@@ -26,7 +26,7 @@ describe("Foundation auth API", () => {
     fetchMock.mockResolvedValue(Response.json(account, { status: 201 }));
     await expect(signUp(details)).resolves.toEqual(account);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/v1/auth/signup", {
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:3001/api/v1/auth/signup", {
       signal: expect.any(AbortSignal),
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
@@ -48,21 +48,40 @@ describe("Foundation auth API", () => {
   });
 
   it.each([
-    ["android", "10.0.2.2"],
-    ["ios", "localhost"],
-    ["web", "localhost"],
-  ] as const)("defaults to %s's local API host", async (platform, host) => {
+    ["android", "http://10.0.2.2:3001"],
+    ["ios", "http://localhost:3001"],
+    ["web", window.location.origin],
+  ] as const)("defaults to %s's local API base", async (platform, base) => {
     vi.mocked(Platform).OS = platform;
     vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
     fetchMock.mockResolvedValue(Response.json(login));
     await expect(signIn(credentials)).resolves.toEqual(login);
-    expect(fetchMock).toHaveBeenCalledWith(`http://${host}:4000/api/v1/auth/login`, expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith(`${base}/api/v1/auth/login`, expect.anything());
+  });
+
+  it.each(["http://127.0.0.1:8081", "https://app.example.com"])("allows the default web origin %s", async (origin) => {
+    vi.mocked(Platform).OS = "web";
+    vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
+    vi.stubGlobal("window", { location: { origin } });
+    fetchMock.mockResolvedValue(Response.json(login));
+    await expect(signIn(credentials)).resolves.toEqual(login);
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/v1/auth/login`, expect.anything());
+  });
+
+  it("rejects a default non-loopback HTTP web origin before sending credentials", async () => {
+    vi.mocked(Platform).OS = "web";
+    vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
+    vi.stubGlobal("window", { location: { origin: "http://app.example.com" } });
+    const error = { code: "INVALID_API_URL" };
+    await expect(signIn(credentials)).rejects.toMatchObject(error);
+    await expect(getSession(login.accessToken)).rejects.toMatchObject(error);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("looks up the session with Bearer auth without expecting a credential in the response", async () => {
     fetchMock.mockResolvedValue(Response.json(session));
     await expect(getSession(login.accessToken)).resolves.toEqual(session);
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/v1/auth/session", {
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:3001/api/v1/auth/session", {
       signal: expect.any(AbortSignal),
       method: "GET", headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     });
@@ -96,7 +115,7 @@ describe("Foundation auth API", () => {
   it("signs out using Bearer auth and accepts an empty response", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     await expect(signOut(login.accessToken)).resolves.toBeUndefined();
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/v1/auth/logout", {
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:3001/api/v1/auth/logout", {
       signal: expect.any(AbortSignal),
       method: "POST", headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     });

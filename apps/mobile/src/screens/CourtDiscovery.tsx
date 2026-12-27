@@ -156,7 +156,8 @@ export function CourtDiscovery({ token, profile, onSelect, refresh }: {
   }
 
   const clubs = result?.items;
-  useStatusAnnouncement(clubs && `${clubs.length} clubs found`);
+  const count = clubs && `${clubs.length} ${clubs.length === 1 ? "club" : "clubs"} found`;
+  useStatusAnnouncement(count);
   return (
     <View style={{ gap: spacing.md }}>
       <Card>
@@ -177,7 +178,7 @@ export function CourtDiscovery({ token, profile, onSelect, refresh }: {
         {[0, 1, 2].map((item) => <Card key={item}><View aria-hidden style={{ minHeight: spacing.xxl, backgroundColor: theme.background, borderRadius: radii.control }} /></Card>)}
       </>}
       {clubs && <>
-        <View accessibilityLiveRegion="polite"><Text>{clubs.length} clubs found</Text></View>
+        <View accessibilityLiveRegion="polite"><Text>{count}</Text></View>
         {clubs.length === 0 && <>
           <Text>No courts match. Try another date or a wider radius.</Text>
           <Button variant="ghost" onPress={() => {

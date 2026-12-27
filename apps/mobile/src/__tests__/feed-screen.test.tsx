@@ -262,6 +262,32 @@ describe("private sessions and safety", () => {
     expect(fetchMock.mock.calls.filter(([, request]) => request?.method === "POST")).toHaveLength(1);
   });
 
+  it("explains a consent rejection and lets the player save without optional health metrics", async () => {
+    const basic = { ...session, distanceMeters: null, caloriesBurned: null };
+    const posts: RequestInit[] = [];
+    fetchMock.mockImplementation(async (url, init) => {
+      if (init?.method === "POST") {
+        posts.push(init);
+        return posts.length === 1 ? apiError("CONSENT_REQUIRED", 403) : Response.json(basic, { status: 201 });
+      }
+      return String(url).endsWith(`/sessions/${basic.id}`) ? Response.json(basic) : page([]);
+    });
+    render(<FeedScreen token="test" isMinor={false} initialRoute={{ name: "sessions" }} onSessionExpired={vi.fn()} />);
+    await screen.findByText("No sessions yet.");
+    click("Log a session");
+    change("Start date and time, required", "2027-01-02 17:00");
+    change("End date and time, required", "2027-01-02 18:00");
+    change("Distance (m)", "300");
+    click("Save session");
+    expect(await screen.findByText(/Clear those fields to save without them/)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Distance (m)" }).value).toBe("300");
+    change("Distance (m)", "");
+    click("Save session");
+    await screen.findByRole("heading", { name: "Session details" });
+    expect(JSON.parse(String(posts[1]?.body))).not.toHaveProperty("distanceMeters");
+    expect(posts[1]?.headers).not.toEqual(posts[0]?.headers);
+  });
+
   it("blocks without stale content and reports the same context without reopening it", async () => {
     fetchMock.mockResolvedValueOnce(page([otherPost])).mockResolvedValueOnce(Response.json(otherPost))
       .mockResolvedValueOnce(page([])).mockResolvedValueOnce(Response.json({ id: "block" })).mockResolvedValueOnce(page([]));

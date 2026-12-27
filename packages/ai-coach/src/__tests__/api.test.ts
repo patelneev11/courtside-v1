@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClipApi, MAX_UPLOAD_GRANT_CACHE_ENTRIES } from '../api.js';
-import type { ClipProvider } from '../ports.js';
+import { ProviderError, type ClipProvider, type CoachEvent } from '../ports.js';
 import { publishOutbox } from '../publisher.js';
 import { InMemoryQueue } from '../sandbox/queue.js';
 import { InMemoryJobStore } from '../sandbox/store.js';
 import { InMemoryClipUploads } from '../sandbox/uploads.js';
 import type { ClipUploadGrant } from '../upload.js';
 import { processDelivery } from '../worker.js';
-import { adult, mock, NOW, provider, terms } from './helpers.js';
+import { adult, mock, NOW, provider, terms, usage } from './helpers.js';
 
 const owner = { userId: 'user-1' };
 const other = { userId: 'user-2' };
@@ -36,11 +36,14 @@ async function queuedClip(durationMs: number = measured.durationMs) {
   await publishOutbox(store, queue);
   const delivery = await queue.receive();
   if (!delivery) throw new Error('no delivery');
+  const events: CoachEvent[] = [];
   return {
     ...context,
+    events,
+    queue,
     jobId: admitted.value.jobId,
     run: (clipProvider: ClipProvider = mock) => processDelivery({
-      store, queue, provider: clipProvider, workerId: 'worker', retryBackoffMs: 1_000, onEvent: () => {},
+      store, queue, provider: clipProvider, workerId: 'worker', retryBackoffMs: 1_000, onEvent: (event) => events.push(event),
     }, delivery),
   };
 }
@@ -117,21 +120,32 @@ describe('sandbox clip API', () => {
     expect(await api.feedback(owner, jobId)).toEqual({ ok: false, code: 'AI_COACH_FEEDBACK_UNAVAILABLE' });
   });
 
-  it('does not publish when video consent is withdrawn during the provider call', async () => {
-    const { api, store, subject, jobId, run } = await queuedClip();
-    const analyze = vi.fn(async (...args: Parameters<typeof mock.analyze>) => {
+  it.each([
+    { outcome: 'provider success', analyzeClip: mock.analyze.bind(mock), cost: 40 },
+    { outcome: 'malformed provider output', analyzeClip: async () => ({ result: '[', usage }), cost: 40 },
+    { outcome: 'non-retryable provider error', analyzeClip: async () => { throw new ProviderError('fixture_error', false); }, cost: 100 },
+    { outcome: 'retryable provider error', analyzeClip: async () => { throw new ProviderError('fixture_error', true); }, cost: 100 },
+  ])('does not publish when video consent is withdrawn during the provider call: $outcome', async ({ analyzeClip, cost }) => {
+    const { api, store, subject, jobId, run, events, queue } = await queuedClip();
+    const analyze = vi.fn(async (input: Parameters<typeof mock.analyze>[0]) => {
+      expect(await store.getForUser(jobId, owner.userId)).toMatchObject({ status: 'running', attempts: 1 });
       subject.consent.video = false;
-      return mock.analyze(...args);
+      return analyzeClip(input);
     });
     await run(provider(analyze));
     expect(analyze).toHaveBeenCalledOnce();
     const job = await store.getForUser(jobId, owner.userId);
-    expect(job).toMatchObject({ status: 'failed', failureReason: 'consent_withdrawn', attempts: 1, committedMicroUsd: 40 });
+    expect(job).toMatchObject({ status: 'failed', failureReason: 'consent_withdrawn', attempts: 1, committedMicroUsd: cost });
     expect(job?.result).toBeUndefined();
     expect(await api.poll(owner, jobId)).toMatchObject({
       ok: true, value: { status: 'failed', failureCode: 'CONSENT_REVOKED' },
     });
     expect(await api.feedback(owner, jobId)).toEqual({ ok: false, code: 'CONSENT_REQUIRED' });
+    expect(events.filter(({ type }) => type === 'job_finished')).toEqual([
+      { type: 'job_finished', jobId, status: 'failed', reason: 'consent_withdrawn', latencyMs: 0 },
+    ]);
+    expect(await store.pendingOutbox()).toEqual([]);
+    expect(queue.size).toBe(0);
   });
 
   it('requires consent covering a completed job before serving its feedback', async () => {

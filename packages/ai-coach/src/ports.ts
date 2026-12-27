@@ -16,6 +16,8 @@ export interface OutboxStore {
   markPublished(jobId: string): Promise<void>;
 }
 
+export type WorkerLeaseResult = boolean | 'consent_withdrawn';
+
 export interface WorkerJobStore {
   /** Leases a non-terminal job whose lease is free or expired and whose retry backoff has passed. */
   claim(
@@ -44,10 +46,14 @@ export interface WorkerJobStore {
   /**
    * Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks.
    * False, changing nothing, if `owner` no longer holds an unexpired lease.
+   * 'consent_withdrawn' if the job was failed instead of requeued because consent no longer matches.
    */
-  release(jobId: string, owner: string, retryAt: number, now: number): Promise<boolean>;
-  /** Persists the single terminal result. False if the job is already terminal or the lease was lost or expired. */
-  finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
+  release(jobId: string, owner: string, retryAt: number, now: number): Promise<WorkerLeaseResult>;
+  /**
+   * Persists the single terminal result. False if the job is already terminal or the lease was lost or expired.
+   * 'consent_withdrawn' if the job was failed because consent no longer matches.
+   */
+  finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<WorkerLeaseResult>;
   expireOverdue(now: number): Promise<ClipAnalysisJob[]>;
 }
 

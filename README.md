@@ -11,8 +11,10 @@ npm run dev:mvp
 ```
 
 This starts Postgres 16 on `127.0.0.1:5433`. A fresh volume runs migrations
-0001–0005 and loads all three pilot-city seeds before the API starts. The API
-uses separate local auth, app, and service database logins. No provider
+0001–0005 and loads the pilot-city seeds in order before the API starts.
+If the optional demo seed (0004) is present, the local loader opts in for
+that seed's session only. The API uses separate local auth, app, and service
+database logins. No provider
 credentials are needed; use a new `example.test` account to sign up.
 
 - Web: <http://localhost:3000>

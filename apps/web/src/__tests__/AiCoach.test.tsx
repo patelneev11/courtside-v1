@@ -621,7 +621,7 @@ it("moves focus to the panel heading after deleting a standalone clip", async ()
   confirm.focus();
   fireEvent.click(confirm);
   await screen.findByText("Clip deleted.");
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Analyze a clip" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Analyze a clip" })));
 });
 
 it("shows the server admission time and deadline while a job is active", async () => {

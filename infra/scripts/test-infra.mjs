@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { buildCeoBugTicket, createWebhookServer, normalizeSentryEvent, renderMarkdown as renderTicket, verifySignature } from '../sentry/relay-ceo-ticket.mjs';
 import { buildRollbackPlan, executeRollback, TRUSTED_ENV_IDENTITIES } from '../rollback/rollback.mjs';
 import { parseEnvFile, REQUIRED_KEYS, validateEnv } from '../spend/validate-env.mjs';
@@ -36,6 +37,46 @@ test('Local MVP Postgres applies every up migration and seed in order before cre
   assert.match(compose, /image: postgres:16-alpine@sha256:[a-f0-9]{64}\b/);
   assert.match(compose, /"127\.0\.0\.1:5433:5432"/);
   assert.match(compose, /-h 127\.0\.0\.1.*rolname = 'mvp_service'/);
+});
+
+test('Local MVP Metro middleware only accepts loopback requests and keeps stricter API checks', () => {
+  const config = { server: {} };
+  const module = { exports: {} };
+  runInNewContext(read('scripts/mvp-metro.cjs'), {
+    module,
+    require(name) {
+      if (name === '../../apps/mobile/metro.config.cjs') return config;
+      assert.equal(name, 'node:http');
+      return { request: () => assert.fail('Rejected requests must not reach the API') };
+    },
+  }, { filename: 'mvp-metro.cjs' });
+
+  const middleware = module.exports.server.enhanceMiddleware((req, res, next) => next(req, res));
+  function check(url, remoteAddress, host, expected, origin) {
+    const req = { url, socket: { remoteAddress }, headers: { host, origin } };
+    let result;
+    const res = {
+      writeHead(status) {
+        return { end: () => { result = status; } };
+      },
+    };
+    middleware(req, res, (...args) => {
+      assert.deepEqual(args, [req, res]);
+      result = 'next';
+    });
+    assert.equal(result, expected);
+  }
+
+  for (const path of ['/', '/api/v1/health']) {
+    check(path, '192.0.2.1', '127.0.0.1:8081', 403);
+    check(path, '127.0.0.1', 'example.test:8081', 403);
+    check(path, '127.0.0.1', undefined, 403);
+  }
+  check('/', '127.0.0.1', '127.0.0.1:8081', 'next');
+  check('/', '::1', 'localhost:8081', 'next');
+  check('/', '::ffff:127.0.0.1', '127.0.0.1:8081', 'next');
+  check('/api/v1/health', '127.0.0.1', 'localhost:8081', 403);
+  check('/api/v1/health', '127.0.0.1', '127.0.0.1:8081', 403, 'http://example.test');
 });
 
 test('Terraform specifies separate encrypted remote backends', () => {

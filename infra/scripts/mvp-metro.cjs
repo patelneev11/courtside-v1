@@ -4,9 +4,13 @@ const host = '127.0.0.1:8081';
 const origin = `http://${host}`;
 
 config.server.enhanceMiddleware = (middleware) => (req, res, next) => {
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+      || ![host, 'localhost:8081'].includes(req.headers.host)) {
+    res.writeHead(403).end();
+    return;
+  }
   if (!req.url?.startsWith('/api/v1/')) return middleware(req, res, next);
-  if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
-      || req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) {
+  if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) {
     res.writeHead(403).end();
     return;
   }

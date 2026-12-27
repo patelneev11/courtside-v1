@@ -3,6 +3,7 @@
 import { Button, Input, Text } from "@courtside/ui/web";
 import { useId, useRef, useState, type FormEvent, type Ref } from "react";
 import { api, type ActivitySession } from "@/lib/api";
+import { AuthError } from "@/lib/auth";
 import { useFeedWrite } from "./feedState";
 import { Feedback, localDate, Panel, StepTitle } from "./Phase2";
 
@@ -40,11 +41,11 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   const [start, setStart] = useState("09:00");
   const [end, setEnd] = useState("");
   const [endDate, setEndDate] = useState("");
-  const [consent, setConsent] = useState(false);
+  const [includeMetrics, setIncludeMetrics] = useState(false);
   const [distance, setDistance] = useState("");
   const [calories, setCalories] = useState("");
   const [validate, setValidate] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<"save" | "consent">();
   const { busy, run } = useFeedWrite();
   const dateField = useRef<HTMLInputElement>(null);
   const startField = useRef<HTMLInputElement>(null);
@@ -57,8 +58,9 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   const endDateValid = !endDate || endDate >= date;
   const endLater = startsAt && endsAt && endsAt > startsAt;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const distanceMeters = consent ? optionalMetric(distance) : null;
-  const caloriesBurned = consent ? optionalMetric(calories) : null;
+  const consentMissing = failure === "consent";
+  const distanceMeters = includeMetrics && !consentMissing ? optionalMetric(distance) : null;
+  const caloriesBurned = includeMetrics && !consentMissing ? optionalMetric(calories) : null;
   const distanceValid = validMetric(distanceMeters);
   const caloriesValid = validMetric(caloriesBurned);
 
@@ -66,7 +68,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
     event.preventDefault();
     if (busy) return;
     setValidate(true);
-    setFailed(false);
+    if (!consentMissing) setFailure(undefined);
     if (!date) return dateField.current?.focus();
     if (!startsAt) return startField.current?.focus();
     if (!endDateValid) return endDateField.current?.focus();
@@ -74,7 +76,11 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
     if (!distanceValid) return distanceField.current?.focus();
     if (!caloriesValid) return caloriesField.current?.focus();
     const input = { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), distanceMeters, caloriesBurned };
-    void run(input, (key) => api.createSession(input, key), onSaved, () => setFailed(true));
+    const hasMetrics = distanceMeters !== null || caloriesBurned !== null;
+    void run(input, (key) => api.createSession(input, key), onSaved, (error) => {
+      setFailure(hasMetrics && error instanceof AuthError && error.code === "CONSENT_REQUIRED" ? "consent" : "save");
+      if (consentMissing) setIncludeMetrics(false);
+    });
   }
 
   return <Panel>
@@ -94,21 +100,29 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
               ? !endsAt ? "Enter a valid end time." : startsAt && !endLater ? "End time must be after start time." : undefined
               : undefined} />
         </div>
-        <label className="cs-row cs-check"><input type="checkbox" checked={consent} onChange={(event) => {
+        <label className="cs-row cs-check"><input type="checkbox" checked={includeMetrics} onChange={(event) => {
           if (busy) return;
-          setConsent(event.target.checked);
-          if (!event.target.checked) { setDistance(""); setCalories(""); }
+          setIncludeMetrics(event.target.checked);
+          if (!event.target.checked) {
+            setDistance("");
+            setCalories("");
+            if (consentMissing) setFailure(undefined);
+          }
         }} />Include optional health metrics (distance and calories) — stored privately on your account only</label>
-        {consent && <div className="cs-grid">
+        {includeMetrics && <div className="cs-grid">
           <Input ref={distanceField} label="Distance (meters)" type="number" value={distance} onChangeText={(value) => { if (!busy) setDistance(value); }}
             error={validate && !distanceValid ? "Enter a whole number of meters, zero or more." : undefined} />
           <Input ref={caloriesField} label="Calories burned" type="number" value={calories} onChangeText={(value) => { if (!busy) setCalories(value); }}
             error={validate && !caloriesValid ? "Enter a whole number of calories, zero or more." : undefined} />
         </div>}
         <Text>Only you can see this session. Logging a session does not publish to the community feed or affect Courtside Elo.</Text>
-        <Feedback loading={busy ? "Saving session" : undefined} error={failed ? "We couldn't save your session." : undefined} />
+        <Feedback loading={busy ? "Saving session" : undefined} error={consentMissing
+          ? "Saving distance or calories requires activity health consent. You can still save this session without metrics."
+          : failure === "save" ? "We couldn't save your session." : undefined} />
         <div className="cs-row cs-cta">
-          <button className="cs-feed-submit" type="submit" aria-disabled={busy || undefined}>{failed ? "Try again" : "Save session"}</button>
+          <button className="cs-feed-submit" type="submit" aria-disabled={busy || undefined}>
+            {consentMissing ? "Save without metrics" : failure === "save" ? "Try again" : "Save session"}
+          </button>
           <Button variant="secondary" onPress={() => { if (!busy) onClose(); }}>Cancel</Button>
         </div>
       </fieldset>

@@ -145,6 +145,22 @@ it("opens other assigned fixtures even when the next match is awaiting confirmat
   expect(read).toHaveBeenCalledOnce();
 });
 
+it("renders UTC-midnight season dates in the league list and detail under a negative UTC offset", async () => {
+  vi.stubEnv("TZ", "America/Chicago");
+  try {
+    const startsAt = "2030-06-03T00:00:00.000Z";
+    expect(new Date(startsAt).getDate()).toBe(2);
+    backend({ "/leagues": () => page({ ...league, startsAt, endsAt: "2030-07-22T00:00:00.000Z" }) });
+    openPlay();
+    const season = "Monday, June 3, 2030 – Monday, July 22, 2030";
+    expect(await screen.findByText(season)).toBeTruthy();
+    await selectLeague();
+    expect(screen.getByText(`Season: ${season}`)).toBeTruthy();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("browses with city/state filters, joins a free league, and shows server standings for its assigned division", async () => {
   const browse = vi.fn((url: URL) => url.searchParams.has("city") ? page() : page(league));
   backend({ "/leagues": browse, "POST /leagues/league/enrollments": () => confirmedEntry,

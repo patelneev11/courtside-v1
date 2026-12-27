@@ -348,6 +348,35 @@ it("rejects a nonexistent spring-forward start time instead of saving a shifted 
   }
 });
 
+it("explains missing activity health consent and saves without metrics only after the user chooses to", async () => {
+  const save = vi.fn<(init?: RequestInit) => unknown>()
+    .mockReturnValueOnce(fail("CONSENT_REQUIRED", 403))
+    .mockImplementation((init) => ({ id: "saved", createdAt, ...JSON.parse(String(init?.body)) }));
+  const fetch = mount({ "POST /sessions": save });
+  await screen.findByText("No posts yet.");
+  submit("Log a session");
+  change("Date", "2026-12-27");
+  change("End time", "10:00");
+  fireEvent.click(screen.getByRole("checkbox", { name: /Include optional health metrics/ }));
+  change("Distance (meters)", "500");
+  change("Calories burned", "0");
+  submit("Save session");
+
+  expect(await screen.findByText(/Saving distance or calories requires activity health consent/, { selector: '[role="alert"]' })).toBeTruthy();
+  expect(field("Distance (meters)").value).toBe("500");
+  expect(save).toHaveBeenCalledOnce();
+  const first = save.mock.calls[0][0];
+  expect(JSON.parse(String(first?.body))).toMatchObject({ distanceMeters: 500, caloriesBurned: 0 });
+
+  submit("Save without metrics");
+  expect(await screen.findByText("Session saved.")).toBeTruthy();
+  expect(save).toHaveBeenCalledTimes(2);
+  const second = save.mock.calls[1][0];
+  expect(JSON.parse(String(second?.body))).toEqual({ ...JSON.parse(String(first?.body)), distanceMeters: null, caloriesBurned: null });
+  expect(writeKey(second)).not.toBe(writeKey(first));
+  expect(fetch.mock.calls.some(([path]) => path.includes("/consent"))).toBe(false);
+});
+
 it("validates session times and consent-gated metrics, retains fields on failure, and prepends a successful retry", async () => {
   let resolveSave!: (value: unknown) => void;
   const save = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))

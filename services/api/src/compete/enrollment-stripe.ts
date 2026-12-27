@@ -1,4 +1,4 @@
-import { assertTestModeKey } from "@courtside/integrations";
+import { assertTestModeKey, createStripeTestStub } from "@courtside/integrations";
 import type { EnrollmentPayment, SandboxEnrollmentPayments } from "./domain.js";
 
 type StripeIntent = {
@@ -52,5 +52,53 @@ export function createStripeEnrollmentPayments(testKey: string, request = fetch)
       return { ...paymentState(value), paymentIntentId: value.id };
     },
     async state(paymentIntentId) { return paymentState(await intent(paymentIntentId)); },
+  };
+}
+
+function sandboxPaymentState(status: string, clientSecret?: string): EnrollmentPayment {
+  const empty = { paymentAction: null, failureReason: null, retryable: false };
+  switch (status) {
+    case "succeeded": return { ...empty, paymentState: "succeeded" };
+    case "canceled": return { ...empty, paymentState: "canceled" };
+    case "requires_payment_method":
+    case "requires_confirmation":
+    case "requires_action":
+      if (clientSecret) {
+        return { paymentState: "requires_action", paymentAction: { clientSecret }, failureReason: null, retryable: false };
+      }
+  }
+  throw new Error("Unexpected sandbox Stripe enrollment payment state.");
+}
+
+/** In-process test-mode Stripe stub for local sandbox paid league enrollments (zero live keys). */
+export function createSandboxEnrollmentPayments(
+  testKey = "sk_test_courtside_enrollment_sandbox",
+): SandboxEnrollmentPayments {
+  const stripe = createStripeTestStub(testKey);
+  const intents = new Map<string, EnrollmentPayment>();
+  return {
+    async start(enrollmentId, currency, amount) {
+      const intent = await stripe.createBookingPaymentIntent(
+        {
+          amountMinor: amount,
+          currency,
+          bookingId: enrollmentId,
+          customerId: `cus_sandbox_${enrollmentId.replaceAll("-", "")}`,
+          paymentMethodId: "pm_fixture",
+        },
+        `courtside-enrollment:${enrollmentId}`,
+      );
+      const settled = intent.status === "requires_capture"
+        ? await stripe.capturePaymentIntent(intent.id, `courtside-enrollment-capture:${enrollmentId}`)
+        : intent;
+      const state = sandboxPaymentState(settled.status, settled.client_secret ?? undefined);
+      intents.set(settled.id, state);
+      return { ...state, paymentIntentId: settled.id };
+    },
+    async state(paymentIntentId) {
+      const current = intents.get(paymentIntentId);
+      if (!current) throw new Error("Unknown sandbox Stripe enrollment payment ID.");
+      return current;
+    },
   };
 }

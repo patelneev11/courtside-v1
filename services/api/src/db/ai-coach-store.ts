@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, type JobOutcome } from "@courtside/ai-coach";
+import {
+  InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type JobOutcome,
+} from "@courtside/ai-coach";
 
 type Grant = { id: string; policyVersion: string; grantedAt: number; revokedAt?: number };
 type Owned = { ownerId: string; grant: Grant; deletedAt?: number };
@@ -82,7 +84,7 @@ class FencedJobs extends InMemoryJobStore {
 export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly grants = new Map<string, Grant>();
   private readonly consumedGrantKeys = new Set<string>();
-  private readonly clips = new Map<string, ClipRecord>();
+  private readonly clips = new Map<string, ClipRecord & { grantUrl: string }>();
   private readonly jobs = new Map<string, JobRecord>();
   private readonly uploadJobs = new Map<string, JobRecord>();
   private readonly clipDurations = new Map<string, number>();
@@ -92,7 +94,7 @@ export class SandboxCoachStore implements CoachLifecycleStore {
 
   private eligible: (ownerId: string) => Promise<boolean> = async () => false;
 
-  constructor(readonly policyVersion: string) {
+  constructor(readonly policyVersion: string, private readonly uploadBaseUrl?: string) {
     this.pipeline = new FencedJobs({
       subject: (ownerId) => {
         const grant = this.current(ownerId);
@@ -164,16 +166,34 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   }
   async presign(ownerId: string, grant: Grant, input: Parameters<InMemoryClipUploads["presign"]>[1], now: number) {
     const issued = await this.uploads.presign(ownerId, input, now);
-    this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt });
-    return issued;
+    this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt, grantUrl: issued.url });
+    if (!this.uploadBaseUrl) return issued;
+    const token = URL.parse(issued.url)?.searchParams.get("grant");
+    return token ? { ...issued, url: `${this.uploadBaseUrl}/${issued.uploadId}?grant=${token}` } : issued;
   }
 
   upload(id: string) { return this.uploads.upload(id); }
 
+  private canonicalGrantUrl(grantUrl: string) {
+    const parsed = URL.parse(grantUrl);
+    const id = parsed?.pathname.split("/").at(-1);
+    const token = parsed?.searchParams.get("grant");
+    const url = this.uploadBaseUrl && id && token && grantUrl.startsWith(`${this.uploadBaseUrl}/`)
+      ? `${SANDBOX_UPLOAD_ORIGIN}/clips/${id}?grant=${encodeURIComponent(token)}`
+      : grantUrl;
+    return { url, clip: id ? this.clips.get(id) : undefined };
+  }
+
+  async hasPendingUpload(grantUrl: string, now = Date.now()) {
+    const { url, clip } = this.canonicalGrantUrl(grantUrl);
+    if (!clip || url !== clip.grantUrl || now >= clip.expiresAt || !this.active(clip)) return false;
+    const upload = await this.uploads.upload(clip.id);
+    return !!upload && "pending" in upload;
+  }
+
   completeUpload(grantUrl: string, measured: Measurement, now = Date.now()) {
-    const id = URL.parse(grantUrl)?.pathname.split("/").at(-1);
-    const clip = id && this.clips.get(id);
-    if (!clip || !this.active(clip) || !this.uploads.complete(grantUrl, measured, now)) return false;
+    const { url, clip } = this.canonicalGrantUrl(grantUrl);
+    if (!clip || !this.active(clip) || !this.uploads.complete(url, measured, now)) return false;
     this.clipDurations.set(clip.id, measured.durationMs);
     return true;
   }

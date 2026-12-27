@@ -16,6 +16,7 @@ type ClassRow = {
   id: string; coach_id: string; title: string; starts_at: Date; ends_at: Date; timezone: string;
   currency: string; price_cents: number; max_players: number; age_eligibility: string; is_public: boolean; class_code?: string;
 };
+type ClassVenue = { name: string; address: string; city: string; state: string };
 type BookingRow = {
   id: string; player_id: string; item: Booking["item"]; status: string; starts_at: Date; ends_at: Date; timezone: string;
   subtotal: number; fee: number; total: number; currency: string; created_at: Date; updated_at: Date;
@@ -146,7 +147,7 @@ export class PostgresBookStore implements BookStore {
     const slots = externalBookingUrl || !this.sandbox ? [] : (await this.service.query<SlotRow>(
       `SELECT a.id, a.starts_at, a.ends_at, a.price_cents, a.currency, c.name AS court_name, c.id AS court_id
        FROM app.court_availability a JOIN app.courts c ON c.id = a.court_id
-       WHERE a.club_id = $1 AND c.is_active AND a.status IN ('open', 'held') AND a.starts_at > now() ORDER BY a.id`,
+       WHERE a.club_id = $1 AND c.is_active AND a.status = 'open' AND a.starts_at > now() ORDER BY a.id`,
       [row.id],
     )).rows;
     const courtNames = Object.fromEntries(slots.map((entry) => [entry.id, entry.court_name]));
@@ -216,6 +217,28 @@ export class PostgresBookStore implements BookStore {
     )).rows.map(classSession));
   }
 
+  async listCoachClasses(coachId: string) {
+    return this.asUser(coachId, async (client) => (await client.query<ClassRow & { venue: ClassVenue | null }>(
+      `SELECT ${classColumns},
+         CASE WHEN l.id IS NOT NULL THEN jsonb_build_object(
+           'name', l.name, 'address', l.address, 'city', l.city, 'state', l.state
+         ) END AS venue
+       FROM app.coach_classes c LEFT JOIN app.clubs l ON l.id = c.club_id
+       WHERE c.coach_id = $1 AND c.status = 'published'
+       ORDER BY c.starts_at ASC, c.id ASC`, [coachId],
+    )).rows.map((row) => {
+      const full = classSession(row);
+      return {
+        session: {
+          id: full.id, coachUserId: full.coachUserId, name: full.name, startsAt: full.startsAt, endsAt: full.endsAt,
+          timezone: full.timezone, currency: full.currency, priceCents: full.priceCents,
+          ...(row.venue ? { venue: row.venue } : {}),
+        },
+        visibility: (row.is_public ? "discoverable" : "invite_only") as "discoverable" | "invite_only",
+      };
+    }));
+  }
+
   async getClass(id: string, userId: string) {
     const { rows: [row] } = await this.asUser(userId, (client) => client.query<ClassRow>(
       `SELECT ${classColumns} FROM app.coach_classes c LEFT JOIN app.clubs l ON l.id = c.club_id
@@ -238,7 +261,7 @@ export class PostgresBookStore implements BookStore {
     const { rows: [row] } = await this.service.query<SlotRow & { timezone: string }>(
       `SELECT a.id, a.starts_at, a.ends_at, a.price_cents, a.currency, l.timezone
        FROM app.court_availability a JOIN app.courts c ON c.id = a.court_id JOIN app.clubs l ON l.id = a.club_id
-       WHERE a.id::text = $2 AND a.club_id = $1 AND c.is_active AND a.status IN ('open', 'held') AND a.starts_at > now()`,
+       WHERE a.id::text = $2 AND a.club_id = $1 AND c.is_active AND a.status = 'open' AND a.starts_at > now()`,
       [clubId, slotRef],
     );
     return row && slot(row, row.timezone);

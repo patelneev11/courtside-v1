@@ -11,9 +11,12 @@ import {
   sessionCookieName, sessionCsrfToken, sessionMaxAge,
 } from "./auth/session.js";
 import { BookingService } from "./booking.js";
+import { coachConnectRoutes, type CoachConnectService } from "./coach-connect-routes.js";
 import { identifyCompete, parseAction, type CompeteStore } from "./compete/routes.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import { MemoryActivityStore, type ActivityStore, type PhaseReceipts } from "./db/activity-store.js";
+import { SandboxCoachStore } from "./db/ai-coach-store.js";
+import type { PostgresCoachRunner } from "./db/postgres-coach-runner.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import { postgresCoachRoutes } from "./postgres-coach-routes.js";
 import type { BookStore } from "./db/book-store.js";
@@ -31,11 +34,15 @@ type ApiOptions = {
   store: AuthStore;
   compete?: CompeteStore;
   origin: string;
+  allowedOrigins?: string[];
   authSecret: string;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
   activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
   postgresCoach?: PostgresCoachStore;
+  postgresCoachRunner?: PostgresCoachRunner;
+  coachConnect?: CoachConnectService;
+  sandboxClipUpload?: boolean;
   booking?: {
     store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
     joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
@@ -71,12 +78,19 @@ async function readJson(request: IncomingMessage) {
 }
 
 export function createApiServer({
-  store, compete, origin, authSecret, rateLimit, trustProxy = false, booking, activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach,
+  store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
+  activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
+  sandboxClipUpload = false,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
 }: ApiOptions) {
+  if ((postgresCoach || !(activity instanceof MemoryActivityStore)) && !phaseReceipts) {
+    throw new Error("phaseReceipts is required when PostgreSQL activity or coach stores are configured.");
+  }
+  const trustedOrigins = new Set([origin, ...(allowedOrigins ?? [])].map((value) => new URL(value).origin));
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
+  const limitClipUpload = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
   const limitCompete = createAuthRateLimiter({ perIp: 60, perEmail: 60, windowMs: 60_000, ...rateLimit });
@@ -85,23 +99,39 @@ export function createApiServer({
   };
   const limitActivity = createAuthRateLimiter(activityBudget);
   const limitWithdrawal = createAuthRateLimiter(activityBudget);
-  const mutate = mutations(phaseReceipts ?? (activity instanceof MemoryActivityStore ? activity : new MemoryActivityStore()), limitActivity);
-  const coaching = postgresCoach ? { routes: postgresCoachRoutes(postgresCoach, mutate, limitWithdrawal, coach?.termsFor) }
-    : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, coach);
+  const mutate = mutations(phaseReceipts ?? (activity as MemoryActivityStore), limitActivity);
+  const memoryCoachStore = postgresCoach
+    ? undefined
+    : (coach?.store ?? new SandboxCoachStore(
+      coach?.policyVersion ?? "v1",
+      sandboxClipUpload ? `${origin}/api/v1/ai-coach/clips/uploads` : undefined,
+    ));
+  postgresCoachRunner?.start();
+  const coaching = postgresCoach
+    ? {
+      routes: postgresCoachRoutes(postgresCoach, mutate, limitWithdrawal, coach?.termsFor, postgresCoachRunner),
+      ...(postgresCoachRunner ? { stop: () => { void postgresCoachRunner.stop(); } } : {}),
+    }
+    : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, { ...coach, store: memoryCoachStore });
+  const connectRoutes = coachConnectRoutes(coachConnect, mutate, booking?.store);
   const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
   const bootstrapCookie = (value: string, maxAge: number) =>
     `${loginCsrfCookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${maxAge}`;
 
+  function isTrustedOrigin(value: string | undefined): value is string {
+    return typeof value === "string" && trustedOrigins.has(value);
+  }
+
   function requireCsrf(request: IncomingMessage, token: string | undefined) {
-    if (request.headers.origin !== origin || !matchesCsrfToken(request.headers["x-csrf-token"], token)) {
+    if (!isTrustedOrigin(request.headers.origin) || !matchesCsrfToken(request.headers["x-csrf-token"], token)) {
       throw new ApiError("CSRF_INVALID");
     }
   }
 
   function rejectForeignOrigin(request: IncomingMessage) {
-    if (request.headers.origin !== undefined && request.headers.origin !== origin) throw new ApiError("FORBIDDEN");
+    if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("FORBIDDEN");
   }
 
   function clientIp(request: IncomingMessage) {
@@ -128,10 +158,76 @@ export function createApiServer({
     const method = request.method;
     let path: string | undefined;
     response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Vary", "Origin");
     try {
+      const requestOrigin = request.headers.origin;
+      const corsAllowed = isTrustedOrigin(requestOrigin);
+      if (corsAllowed) {
+        response.setHeader("Access-Control-Allow-Origin", requestOrigin);
+        response.setHeader("Access-Control-Allow-Credentials", "true");
+        response.setHeader("Access-Control-Expose-Headers", "Location, Retry-After");
+      }
+      if (method === "OPTIONS") {
+        if (!corsAllowed) throw new ApiError("FORBIDDEN");
+        response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+        response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, Idempotency-Key");
+        response.setHeader("Access-Control-Max-Age", "600");
+        response.writeHead(204).end();
+        return;
+      }
       const url = new URL(request.url ?? "/", origin);
       if (url.origin !== origin) throw new ApiError("NOT_FOUND");
       path = url.pathname;
+
+      if (sandboxClipUpload && method === "PUT") {
+        const uploadMatch = /^\/api\/v1\/ai-coach\/clips\/uploads\/([^/]+)$/.exec(path);
+        if (uploadMatch) {
+          rejectForeignOrigin(request);
+          enforceRateLimit(response, limitClipUpload(clientIp(request)));
+          const grant = url.searchParams.get("grant");
+          if (!grant) throw new ApiError("VALIDATION_ERROR");
+          const grantUrl = `${origin}/api/v1/ai-coach/clips/uploads/${uploadMatch[1]}?grant=${encodeURIComponent(grant)}`;
+          const uploadStore = postgresCoach ?? memoryCoachStore;
+          if (!await uploadStore?.hasPendingUpload(grantUrl)) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+          const contentTypeHeader = request.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (!contentTypeHeader) throw new ApiError("VALIDATION_ERROR");
+          let measured: { sizeBytes: number; durationMs: number; contentType?: string };
+          if (contentTypeHeader === "application/json") {
+            const payload = await readJson(request) as Record<string, unknown>;
+            if (typeof payload !== "object" || payload === null ||
+              typeof payload.sizeBytes !== "number" || typeof payload.durationMs !== "number") {
+              throw new ApiError("VALIDATION_ERROR");
+            }
+            measured = {
+              sizeBytes: payload.sizeBytes,
+              durationMs: payload.durationMs,
+              ...(typeof payload.contentType === "string" ? { contentType: payload.contentType } : {}),
+            };
+          } else {
+            const body = await readBody(request, 50 * 1024 * 1024);
+            const rawDuration = url.searchParams.get("durationMs");
+            const durationMs = rawDuration === null ? 3_000 : Number(rawDuration);
+            if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || body.length <= 0) {
+              throw new ApiError("VALIDATION_ERROR");
+            }
+            measured = {
+              sizeBytes: body.length,
+              durationMs,
+              contentType: contentTypeHeader,
+            };
+          }
+          const completed = postgresCoach
+            ? await postgresCoach.completeUpload(grantUrl, measured)
+            : Boolean(measured.contentType && memoryCoachStore?.completeUpload(grantUrl, {
+              method: "PUT",
+              sizeBytes: measured.sizeBytes,
+              durationMs: measured.durationMs,
+              contentType: measured.contentType,
+            }));
+          if (!completed) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+          return void response.writeHead(204).end();
+        }
+      }
 
       if (method === "GET" && path === "/api/v1/health") {
         try {
@@ -143,7 +239,7 @@ export function createApiServer({
       }
 
       if (method === "POST" && path === "/api/v1/auth/signup") {
-        if (sessionCookieToken(request) !== undefined && request.headers.origin !== origin) {
+        if (sessionCookieToken(request) !== undefined && !isTrustedOrigin(request.headers.origin)) {
           throw new ApiError("CSRF_INVALID");
         }
         rejectForeignOrigin(request);
@@ -159,7 +255,7 @@ export function createApiServer({
       }
 
       if (method === "GET" && path === "/api/v1/auth/csrf") {
-        if (request.headers.origin !== undefined && request.headers.origin !== origin) throw new ApiError("CSRF_INVALID");
+        if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("CSRF_INVALID");
         enforceRateLimit(response, limitCsrf(clientIp(request)));
         const csrfToken = randomBytes(32).toString("base64url");
         response.setHeader("Set-Cookie", bootstrapCookie(sealLoginCsrfToken(csrfToken, authSecret), loginCsrfMaxAge));
@@ -368,6 +464,21 @@ export function createApiServer({
         return json(response, result.status, result.body);
       }
 
+      for (const route of connectRoutes) {
+        const match = method === route.method && route.path.exec(path);
+        if (!match) continue;
+        const { user, session } = await requireSession(request, adapter);
+        const actor = await getAccount(user.id);
+        if (method !== "GET") {
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          else rejectForeignOrigin(request);
+        }
+        const result = await route.run({ request, response, url, actor, readJson: () => readJson(request) }, match[1] ?? "");
+        if (result.location) response.setHeader("Location", result.location);
+        if (result.status === 204) return void response.writeHead(204).end();
+        return json(response, result.status, result.body);
+      }
+
       for (const route of routes) {
         const match = method === route.method && route.path.exec(path);
         if (!match) continue;
@@ -393,6 +504,6 @@ export function createApiServer({
       json(response, failure.status, { error: { code: failure.code, message: failure.message, details: {}, requestId } });
     }
   });
-  if ("stop" in coaching) server.on("close", coaching.stop);
+  if ("stop" in coaching && coaching.stop) server.on("close", coaching.stop);
   return server;
 }

@@ -38,6 +38,8 @@ const errors = {
   CSRF_INVALID: [403, "Invalid CSRF token or browser origin"],
   AGE_INELIGIBLE: [403, "Account does not satisfy the age requirement"],
   MINOR_COACH_PUBLICATION_FORBIDDEN: [403, "Minor coaches cannot publish a profile"],
+  MINOR_COACH_CLASS_RESTRICTED: [403, "Coach classes require an adult coach"],
+  MINOR_COACH_PAYOUT_RESTRICTED: [403, "Coach payouts require an adult coach"],
   MINOR_COMPETITION_RESTRICTED: [403, "Adult competition is not available to minors"],
   LEAGUE_NOT_FOUND: [404, "League not found"],
   DIVISION_NOT_FOUND: [404, "Division not found"],

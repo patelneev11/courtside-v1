@@ -194,4 +194,21 @@ run_sql -c "UPDATE app.coach_classes SET starts_at = starts_at - interval '30 da
   ends_at = ends_at - interval '30 days' WHERE id::text LIKE '54000000-%';"
 load_demo_seed
 run_sql < "$db_dir/tests/demo_seed.sql"
+run_sql <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM app.class_rosters r JOIN app.coach_classes c ON c.id = r.class_id
+      WHERE c.id = '45000000-0000-4000-8000-000000000002' AND c.ends_at <= now()) THEN
+    RAISE EXCEPTION 'Reseeding moved a past class booking';
+  END IF;
+END;
+$$;
+SQL
+# Only one class has ended, and the next one sits on the date its replacement will use.
+run_sql -c "
+  UPDATE app.coach_classes SET starts_at = starts_at - interval '31 days',
+  ends_at = ends_at - interval '31 days' WHERE class_code = 'demo-rally';
+  UPDATE app.coach_classes SET starts_at = starts_at - interval '1 day',
+  ends_at = ends_at - interval '1 day' WHERE class_code = 'demo-footwork';"
+load_demo_seed
 echo 'PASS: migration, seed, RLS, rollback and reapply'

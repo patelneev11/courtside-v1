@@ -50,7 +50,9 @@ It adds court slots at three clubs, lesson openings with Jordan, Sam and Priya, 
 `demo-rally`, `demo-footwork`, `demo-invite`, `demo-doubles`, `demo-serve`), bookings, a league open
 for enrollment in Schaumburg, a league in play in Arlington Heights, Gauntlet opponents waiting in
 both cities, activity, feed posts and an AI Coach analysis.
-Upcoming dates fall within 14 days of loading; re-run the seed to top them up. Its
+Court times and lesson openings run from today through the next 13 days (only times still ahead);
+re-run the seed to top them up. The API lists these court times only when run locally, with a
+loopback `AUTH_URL` and `BOOKING_SANDBOX` unset. Its
 `ai_coach_health_data` grant blocks rolling back 0004 (see below) until it is deleted.
 
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.

@@ -84,16 +84,17 @@ INSERT INTO app.courts (id, club_id, name, surface, is_indoor, has_lights, exter
   ('44100000-0000-4000-8000-000000000004', '44000000-0000-4000-8000-000000000002', 'Court 2', 'clay', false, true, '2')
 ON CONFLICT DO NOTHING;
 
--- Upcoming inventory for the next 13 days, in club time. Ids are derived from the slot.
+-- Inventory from today through the next 13 days, in club time. Ids are derived from the slot.
 INSERT INTO app.court_availability (id, club_id, court_id, starts_at, ends_at, price_cents, external_slot_id)
 SELECT overlay(overlay(md5('demo-court|' || c.id || '|' || day || '|' || hour) placing '4' from 13) placing '8' from 17)::uuid,
   c.club_id, c.id,
   (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago',
   (day + make_time(hour + 1, 0, 0)) AT TIME ZONE 'America/Chicago',
   3200, 'demo-' || day || '-' || hour
-FROM (SELECT (now() AT TIME ZONE 'America/Chicago')::date + n AS day FROM generate_series(1, 13) n) days
-CROSS JOIN (VALUES (10), (12), (18)) hours(hour)
+FROM (SELECT (now() AT TIME ZONE 'America/Chicago')::date + n AS day FROM generate_series(0, 13) n) days
+CROSS JOIN (VALUES (7), (10), (12), (14), (16), (18), (19)) hours(hour)
 JOIN app.courts c ON c.id = '21000000-0000-4000-8000-000000000002' OR c.id::text LIKE '44100000-%'
+WHERE (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago' > now()
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.coach_openings (id, coach_id, club_id, starts_at, ends_at, rate_cents)
@@ -102,13 +103,14 @@ SELECT overlay(overlay(md5('demo-opening|' || coach_id || '|' || day || '|' || h
   (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago',
   (day + make_time(hour + 1, 0, 0)) AT TIME ZONE 'America/Chicago',
   rate_cents
-FROM (SELECT (now() AT TIME ZONE 'America/Chicago')::date + n AS day FROM generate_series(1, 13) n) days
+FROM (SELECT (now() AT TIME ZONE 'America/Chicago')::date + n AS day FROM generate_series(0, 13) n) days
 CROSS JOIN (VALUES (9), (16)) hours(hour)
 CROSS JOIN (VALUES
   ('00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid, 8500),
   ('00000000-0000-4000-8000-000000000021'::uuid, '44000000-0000-4000-8000-000000000001'::uuid, 7000),
   ('00000000-0000-4000-8000-000000000022'::uuid, '20000000-0000-4000-8000-000000000002'::uuid, 9500)
 ) coaches(coach_id, club_id, rate_cents)
+WHERE (day + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago' > now()
 ON CONFLICT DO NOTHING;
 
 -- One upcoming court booking per demo player.
@@ -148,36 +150,39 @@ WHERE NOT EXISTS (SELECT FROM app.coach_lessons
   WHERE notes = 'Demo lesson: serve placement' AND ends_at > now())
 ON CONFLICT DO NOTHING;
 
--- Classes keep their ids and join codes, and move forward once they have ended.
+-- Join codes stay the same. An ended class is kept as history and a new one takes over its code.
 CREATE TEMPORARY TABLE demo_classes ON COMMIT DROP AS
 SELECT id, coach_id, club_id, title, code, price_cents, is_public,
-  ((now() AT TIME ZONE 'America/Chicago')::date + days + time '13:00') AT TIME ZONE 'America/Chicago' AS starts_at
+  ((now() AT TIME ZONE 'America/Chicago')::date + days + make_time(hour, 0, 0)) AT TIME ZONE 'America/Chicago' AS starts_at
 FROM (VALUES
   ('45000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
-    'Open Rally Clinic', 'demo-rally', 3000, true, 3),
+    'Open Rally Clinic', 'demo-rally', 3000, true, 3, 13),
   ('45000000-0000-4000-8000-000000000002'::uuid, '00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
-    'Members Footwork Class', 'demo-footwork', 0, true, 4),
+    'Members Footwork Class', 'demo-footwork', 0, true, 4, 14),
   ('45000000-0000-4000-8000-000000000003'::uuid, '00000000-0000-4000-8000-000000000003'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
-    'Invite-only Serve Lab', 'demo-invite', 2500, false, 5),
+    'Invite-only Serve Lab', 'demo-invite', 2500, false, 5, 15),
   ('45000000-0000-4000-8000-000000000004'::uuid, '00000000-0000-4000-8000-000000000021'::uuid, '44000000-0000-4000-8000-000000000001'::uuid,
-    'Doubles Strategy Night', 'demo-doubles', 2000, true, 3),
+    'Doubles Strategy Night', 'demo-doubles', 2000, true, 3, 13),
   ('45000000-0000-4000-8000-000000000005'::uuid, '00000000-0000-4000-8000-000000000022'::uuid, '20000000-0000-4000-8000-000000000002'::uuid,
-    'Serve Plus One Workshop', 'demo-serve', 4000, true, 6)
-) classes(id, coach_id, club_id, title, code, price_cents, is_public, days);
+    'Serve Plus One Workshop', 'demo-serve', 4000, true, 6, 13)
+) classes(id, coach_id, club_id, title, code, price_cents, is_public, days, hour);
 
-UPDATE app.coach_classes c SET starts_at = d.starts_at, ends_at = d.starts_at + interval '1 hour'
-FROM demo_classes d WHERE c.id = d.id AND c.ends_at <= now();
+UPDATE app.coach_classes c SET class_code = c.class_code || '-' || right(c.id::text, 12)
+FROM demo_classes d WHERE c.class_code = d.code AND c.ends_at <= now();
 
 INSERT INTO app.coach_classes (id, coach_id, club_id, title, class_code, starts_at, ends_at,
   max_players, age_eligibility, price_cents, status, is_public)
-SELECT id, coach_id, club_id, title, code,
+SELECT CASE WHEN EXISTS (SELECT FROM app.coach_classes c WHERE c.id = d.id)
+    THEN ('45000000-0000-4000-8000-' || right(gen_random_uuid()::text, 12))::uuid ELSE id END,
+  coach_id, club_id, title, code,
   starts_at, starts_at + interval '1 hour', 8, 'adult', price_cents, 'published', is_public
 FROM demo_classes d
-WHERE NOT EXISTS (SELECT FROM app.coach_classes c WHERE c.id = d.id);
+WHERE NOT EXISTS (SELECT FROM app.coach_classes c WHERE c.class_code = d.code);
 
-INSERT INTO app.class_rosters (id, class_id, player_id, status, enrolled_at) VALUES
-  ('45100000-0000-4000-8000-000000000001', '45000000-0000-4000-8000-000000000002',
-    '00000000-0000-4000-8000-000000000001', 'enrolled', now())
+INSERT INTO app.class_rosters (id, class_id, player_id, status, enrolled_at)
+SELECT ('45100000-0000-4000-8000-' || right(id::text, 12))::uuid, id,
+  '00000000-0000-4000-8000-000000000001', 'enrolled', now()
+FROM app.coach_classes WHERE class_code = 'demo-footwork'
 ON CONFLICT DO NOTHING;
 
 -- A past rated match on a booked court, so city and club leaderboards have entries,
@@ -305,8 +310,8 @@ INSERT INTO app.rating_history (player_id, match_id, algorithm_version, rating_b
   rated_matches, confidence) VALUES
   ('00000000-0000-4000-8000-000000000013', '47000000-0000-4000-8000-000000000011', 'elo-v1', 1500, 1516, 1, 'provisional'),
   ('00000000-0000-4000-8000-000000000014', '47000000-0000-4000-8000-000000000011', 'elo-v1', 1500, 1484, 1, 'provisional'),
-  ('00000000-0000-4000-8000-000000000015', '47000000-0000-4000-8000-000000000012', 'elo-v1', 1500, 1516, 1, 'provisional'),
-  ('00000000-0000-4000-8000-000000000016', '47000000-0000-4000-8000-000000000012', 'elo-v1', 1600, 1584, 1, 'provisional')
+  ('00000000-0000-4000-8000-000000000015', '47000000-0000-4000-8000-000000000012', 'elo-v1', 1500, 1520.4820799936924, 1, 'provisional'),
+  ('00000000-0000-4000-8000-000000000016', '47000000-0000-4000-8000-000000000012', 'elo-v1', 1600, 1579.5179200063076, 1, 'provisional')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app.standings (division_id, player_id, wins, losses, points, sets_won, sets_lost,
@@ -314,7 +319,7 @@ INSERT INTO app.standings (division_id, player_id, wins, losses, points, sets_wo
 SELECT e.division_id, e.player_id,
   count(m.id) FILTER (WHERE m.winner_id = e.player_id),
   count(m.id) FILTER (WHERE m.winner_id <> e.player_id),
-  coalesce(sum(CASE WHEN m.winner_id = e.player_id THEN 3 ELSE 1 END) FILTER (WHERE m.id IS NOT NULL), 0),
+  count(m.id) FILTER (WHERE m.winner_id = e.player_id),
   2 * count(m.id) FILTER (WHERE m.winner_id = e.player_id),
   2 * count(m.id) FILTER (WHERE m.winner_id <> e.player_id),
   coalesce(sum(CASE WHEN m.winner_id = e.player_id THEN 12 ELSE 7 END) FILTER (WHERE m.id IS NOT NULL), 0),
@@ -326,8 +331,8 @@ GROUP BY e.division_id, e.player_id
 ON CONFLICT DO NOTHING;
 
 UPDATE app.player_profiles p SET courtside_rating = demo.rating
-FROM (VALUES ('00000000-0000-4000-8000-000000000013'::uuid, 1500, 1516), ('00000000-0000-4000-8000-000000000014'::uuid, 1500, 1484), ('00000000-0000-4000-8000-000000000015'::uuid, 1500, 1516),
-  ('00000000-0000-4000-8000-000000000016'::uuid, 1600, 1584)) demo(user_id, seeded, rating)
+FROM (VALUES ('00000000-0000-4000-8000-000000000013'::uuid, 1500, 1516), ('00000000-0000-4000-8000-000000000014'::uuid, 1500, 1484), ('00000000-0000-4000-8000-000000000015'::uuid, 1500, 1520.4820799936924),
+  ('00000000-0000-4000-8000-000000000016'::uuid, 1600, 1579.5179200063076)) demo(user_id, seeded, rating)
 WHERE p.user_id = demo.user_id AND p.courtside_rating = demo.seeded;
 
 -- Opponents waiting for a Gauntlet match, two in each demo player's city.

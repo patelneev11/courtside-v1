@@ -10,16 +10,18 @@ DECLARE
 BEGIN
   FOR fixture IN SELECT * FROM (VALUES
     ('upcoming court slots', 'SELECT 1 FROM app.court_availability WHERE status = ''open''
-      AND club_id = ''20000000-0000-4000-8000-000000000002'' AND starts_at > now()
-      AND starts_at < now() + interval ''14 days''', 39),
+      AND club_id = ''20000000-0000-4000-8000-000000000002'' AND (starts_at AT TIME ZONE ''America/Chicago'')::date - (now() AT TIME ZONE ''America/Chicago'')::date
+      BETWEEN 1 AND 13', 91),
     ('new club court slots', 'SELECT 1 FROM app.court_availability WHERE status = ''open''
-      AND club_id::text LIKE ''44000000-%'' AND starts_at > now()', 156),
+      AND club_id::text LIKE ''44000000-%'' AND (starts_at AT TIME ZONE ''America/Chicago'')::date - (now() AT TIME ZONE ''America/Chicago'')::date
+      BETWEEN 1 AND 13', 364),
     ('public demo coaches', 'SELECT 1 FROM app.coach_directory', 3),
     ('upcoming coach openings', 'SELECT 1 FROM app.coach_openings WHERE status = ''open''
-      AND coach_id = ''00000000-0000-4000-8000-000000000003'' AND starts_at > now()
-      AND starts_at < now() + interval ''14 days''', 26),
+      AND coach_id = ''00000000-0000-4000-8000-000000000003'' AND (starts_at AT TIME ZONE ''America/Chicago'')::date - (now() AT TIME ZONE ''America/Chicago'')::date
+      BETWEEN 1 AND 13', 26),
     ('new coach openings', 'SELECT 1 FROM app.coach_openings WHERE status = ''open''
-      AND coach_id::text LIKE ''%0000000002_'' AND starts_at > now()', 52),
+      AND coach_id::text LIKE ''%0000000002_'' AND (starts_at AT TIME ZONE ''America/Chicago'')::date - (now() AT TIME ZONE ''America/Chicago'')::date
+      BETWEEN 1 AND 13', 52),
     ('new leagues', 'SELECT 1 FROM app.leagues WHERE id::text LIKE ''49000000-%'' AND is_public', 2),
     ('new divisions', 'SELECT 1 FROM app.divisions WHERE id::text LIKE ''51000000-%''', 4),
     ('open enrollment season', 'SELECT 1 FROM app.seasons WHERE id::text LIKE ''50000000-%''
@@ -31,6 +33,9 @@ BEGIN
       AND status = ''open'' AND starts_at > now()', 2),
     ('joinable public classes', 'SELECT 1 FROM app.coach_classes WHERE id::text LIKE ''45000000-%''
       AND is_public AND status = ''published'' AND starts_at > now()', 4),
+    ('upcoming class for Taylor', 'SELECT 1 FROM app.class_rosters r JOIN app.coach_classes c ON c.id = r.class_id
+      WHERE r.player_id = app.current_user_id() AND r.status = ''enrolled'' AND c.id::text LIKE ''45000000-%''
+      AND c.starts_at > now()', 1),
     ('upcoming court booking', 'SELECT 1 FROM app.court_bookings WHERE status = ''confirmed''
       AND confirmation_code LIKE ''demo-%'' AND starts_at > now()', 1),
     ('upcoming lesson', 'SELECT 1 FROM app.coach_lessons WHERE status = ''confirmed'' AND starts_at > now()
@@ -76,6 +81,32 @@ BEGIN
   END IF;
 END;
 $$;
+DO $$
+BEGIN
+  IF (now() AT TIME ZONE 'America/Chicago')::time < '19:00' AND (
+    SELECT count(DISTINCT a.club_id) FROM app.court_availability a JOIN app.clubs c ON c.id = a.club_id
+    WHERE c.is_public AND c.external_booking_url IS NULL AND a.status = 'open' AND a.starts_at > now()
+      AND (a.starts_at AT TIME ZONE 'America/Chicago')::date = (now() AT TIME ZONE 'America/Chicago')::date) <> 3 THEN
+    RAISE EXCEPTION 'A bookable club has no open court time today';
+  END IF;
+  IF EXISTS (SELECT FROM app.standings WHERE division_id = '51000000-0000-4000-8000-000000000004'
+      AND points <> wins) THEN
+    RAISE EXCEPTION 'Singles standings award one point per win';
+  END IF;
+  IF EXISTS (
+    SELECT FROM app.matches m
+    JOIN app.rating_history w ON w.match_id = m.id AND w.player_id = m.winner_id
+    JOIN app.rating_history l ON l.match_id = m.id AND l.player_id <> m.winner_id
+    WHERE m.id IN ('47000000-0000-4000-8000-000000000001', '47000000-0000-4000-8000-000000000011',
+        '47000000-0000-4000-8000-000000000012')
+      AND abs(w.rating_after - w.rating_before
+        - 32 * (1 - 1 / (1 + 10 ^ ((l.rating_before - w.rating_before) / 400)))) > 0.01
+  ) THEN
+    RAISE EXCEPTION 'Seeded ratings do not follow the Elo formula';
+  END IF;
+END;
+$$;
+
 DO $$
 BEGIN
   IF EXISTS (

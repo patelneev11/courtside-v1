@@ -125,6 +125,9 @@ export function LogSessionForm({ token, onSessionExpired, onSaved, onBack }: {
   const { body, errors: validation } = validate(fields);
   const fingerprint = JSON.stringify(body ?? fields);
   const blocked = write.blocked(fingerprint);
+  const issue = write.issue?.code === "CONSENT_REQUIRED"
+    ? { ...write.issue, message: "Distance and calories require activity health consent. Clear those fields to save without them." }
+    : write.issue;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   function save() {
@@ -166,7 +169,7 @@ export function LogSessionForm({ token, onSessionExpired, onSaved, onBack }: {
                 write.clear();
               }} />;
           })}
-          <WriteIssue issue={write.issue} blocked={blocked} onStartOver={write.startOver} />
+          <WriteIssue issue={issue} blocked={blocked} onStartOver={write.startOver} />
           <Button loading={write.busy} disabled={write.limited || blocked} onPress={save}>
             {write.busy ? "Saving session" : "Save session"}
           </Button>

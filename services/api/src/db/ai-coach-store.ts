@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, type JobOutcome } from "@courtside/ai-coach";
+import {
+  InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type JobOutcome,
+} from "@courtside/ai-coach";
 
 type Grant = { id: string; policyVersion: string; grantedAt: number; revokedAt?: number };
 type Owned = { ownerId: string; grant: Grant; deletedAt?: number };
@@ -92,7 +94,7 @@ export class SandboxCoachStore implements CoachLifecycleStore {
 
   private eligible: (ownerId: string) => Promise<boolean> = async () => false;
 
-  constructor(readonly policyVersion: string) {
+  constructor(readonly policyVersion: string, private readonly uploadBaseUrl?: string) {
     this.pipeline = new FencedJobs({
       subject: (ownerId) => {
         const grant = this.current(ownerId);
@@ -165,15 +167,22 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   async presign(ownerId: string, grant: Grant, input: Parameters<InMemoryClipUploads["presign"]>[1], now: number) {
     const issued = await this.uploads.presign(ownerId, input, now);
     this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt });
-    return issued;
+    if (!this.uploadBaseUrl) return issued;
+    const token = URL.parse(issued.url)?.searchParams.get("grant");
+    return token ? { ...issued, url: `${this.uploadBaseUrl}/${issued.uploadId}?grant=${token}` } : issued;
   }
 
   upload(id: string) { return this.uploads.upload(id); }
 
   completeUpload(grantUrl: string, measured: Measurement, now = Date.now()) {
-    const id = URL.parse(grantUrl)?.pathname.split("/").at(-1);
+    const parsed = URL.parse(grantUrl);
+    const id = parsed?.pathname.split("/").at(-1);
+    const token = parsed?.searchParams.get("grant");
+    const canonicalUrl = this.uploadBaseUrl && id && token && grantUrl.startsWith(`${this.uploadBaseUrl}/`)
+      ? `${SANDBOX_UPLOAD_ORIGIN}/clips/${id}?grant=${encodeURIComponent(token)}`
+      : grantUrl;
     const clip = id && this.clips.get(id);
-    if (!clip || !this.active(clip) || !this.uploads.complete(grantUrl, measured, now)) return false;
+    if (!clip || !this.active(clip) || !this.uploads.complete(canonicalUrl, measured, now)) return false;
     this.clipDurations.set(clip.id, measured.durationMs);
     return true;
   }

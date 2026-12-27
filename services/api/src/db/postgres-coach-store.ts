@@ -18,7 +18,12 @@ type Clip = {
 };
 
 export class PostgresCoachStore {
-  constructor(private readonly appPool: Pool, private readonly servicePool: Pool, readonly policyVersion = "v1") {}
+  constructor(
+    private readonly appPool: Pool,
+    private readonly servicePool: Pool,
+    readonly policyVersion = "v1",
+    private readonly uploadBaseUrl = `${SANDBOX_UPLOAD_ORIGIN}/clips`,
+  ) {}
 
   private get scopedPolicy() { return `ai-coach-clip:${this.policyVersion}`; }
   private get service() { return serviceConnection(this.servicePool); }
@@ -86,9 +91,32 @@ export class PostgresCoachStore {
     );
     if (!row) throw new ApiError("CONSENT_REQUIRED");
     return {
-      id: row.id, uploadUrl: `${SANDBOX_UPLOAD_ORIGIN}/clips/${row.id}?grant=${token}`,
+      id: row.id, uploadUrl: `${this.uploadBaseUrl}/${row.id}?grant=${token}`,
       contentType: input.contentType, expiresAt: row.expires_at.toISOString(),
     };
+  }
+
+  /** Marks a pending sandbox upload ready with measured metadata; not a public API route. */
+  async completeUpload(
+    grantUrl: string, measured: { sizeBytes: number; durationMs: number; contentType?: string },
+  ) {
+    const url = URL.parse(grantUrl);
+    const clipId = url?.pathname.split("/").at(-1);
+    const token = url?.searchParams.get("grant");
+    if (!clipId || !token || !Number.isSafeInteger(measured.sizeBytes) || measured.sizeBytes <= 0 ||
+      !Number.isSafeInteger(measured.durationMs) || measured.durationMs <= 0) return false;
+    const { rowCount } = await this.service.query(
+      `UPDATE app.clips c SET status = 'ready', duration_ms = $3, size_bytes = $4, expires_at = NULL
+        FROM app.consent_records v
+        WHERE c.id = $1::uuid AND c.storage_key = $2 AND c.status = 'uploading'
+          AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+          AND ($5::text IS NULL OR c.content_type = $5)
+          AND v.id = c.consent_id AND v.revoked_at IS NULL AND v.policy_version = $6
+          AND EXISTS (SELECT 1 FROM app.consent_records h WHERE h.user_id = c.user_id
+            AND h.purpose = 'ai_coach_health_data' AND h.policy_version = $6 AND h.revoked_at IS NULL)`,
+      [clipId, token, measured.durationMs, measured.sizeBytes, measured.contentType ?? null, this.scopedPolicy],
+    ).catch(() => ({ rowCount: 0 }));
+    return (rowCount ?? 0) > 0;
   }
 
   async ownedClip(owner: string, clip: string, consent: string) {

@@ -14,11 +14,16 @@ npm start
 ```
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
-the PostgreSQL tests against the combined schema, apply migrations
-`0001`–`0004` from `packages/db/migrations/` to a disposable local database
-and set `TEST_AUTH_DATABASE_URL` and `TEST_APP_DATABASE_URL` to its separate login
-credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
-`courtside_service`. PostgreSQL mode requires all four migrations. Runtime configuration:
+the PostgreSQL tests against the combined schema, apply migrations `0001`–`0005`
+from `packages/db/migrations/` (`0001_core_schema.up.sql`,
+`0002_book_and_profile.up.sql`, `0003_compete_social_ai.up.sql`,
+`0004_phase4_5_store_fixes.up.sql`, and `0005_widen_elo_columns.up.sql`) to a
+disposable PostgreSQL 16 database and set `TEST_AUTH_DATABASE_URL` and
+`TEST_APP_DATABASE_URL` to its separate login credentials, and set
+`TEST_SERVICE_DATABASE_URL` to a third login inheriting `courtside_service`.
+PostgreSQL mode requires all five migrations and never falls back to in-memory
+stores when any PostgreSQL URL is configured (combining `BOOKING_SANDBOX=true`
+with any PostgreSQL URL fails at startup). Runtime configuration:
 
 - `AUTH_DATABASE_URL`: login inheriting `courtside_auth` only.
 - `APP_DATABASE_URL`: a different login inheriting `courtside_app` only.
@@ -26,14 +31,41 @@ credentials, and set `TEST_SERVICE_DATABASE_URL` to a third login inheriting
 - `SERVICE_DATABASE_URL`: a separate login inheriting only
   `courtside_service`. The Phase 2 grant lets it insert the initial player
   profile and seeded rating together; later profile edits use the app login.
-- `AUTH_URL`: public API origin (HTTPS outside local development).
+- `AUTH_URL`: public API origin (HTTPS outside local development; loopback
+  `http://localhost:3001` or `http://127.0.0.1:3001` enables local sandbox mode;
+  pair with the same loopback host on Web for cookie+CSRF requests).
 - `AUTH_SECRET`: high-entropy secret for signing login CSRF cookies. Use the
   same value across API replicas.
+- `CORS_ORIGINS`: optional comma-separated trusted browser origins (`https://`
+  or loopback `http://`). In local sandbox mode (loopback `AUTH_URL`), defaults
+  to `AUTH_URL`, its matching same-host Web origin (`:3000`, so SameSite cookies
+  work), and Expo Web (`http://localhost:8081`, `http://127.0.0.1:8081`).
 - `PORT`: listener port (defaults to 3001).
+
+### Local PostgreSQL 16 dev startup
+
+```sh
+AUTH_URL=http://localhost:3001 \
+AUTH_SECRET=dev-local-secret-change-me \
+AUTH_DATABASE_URL=postgres://courtside_auth_login:...@127.0.0.1:5432/courtside \
+APP_DATABASE_URL=postgres://courtside_app_login:...@127.0.0.1:5432/courtside \
+SERVICE_DATABASE_URL=postgres://courtside_service_login:...@127.0.0.1:5432/courtside \
+npm start -w @courtside/api
+```
+
+In local sandbox mode (loopback `AUTH_URL`), the standalone PostgreSQL server
+automatically runs with zero live keys: local booking fixtures (auto-confirming
+paid bookings when `STRIPE_WEBHOOK_SECRET` is omitted, or staying pending for
+signed webhook tests when `STRIPE_WEBHOOK_SECRET` is set), sandbox Coach routes
+(`/coaches/me/classes`, `/coaches/me/connect`, `/coaches/me/connect/onboarding`,
+`/coaches/me/payouts`), an in-process test-mode Stripe stub for paid league
+enrollments (override with `STRIPE_SECRET_KEY=sk_test_...` to hit Stripe test
+mode directly), and the standalone PostgreSQL AI Coach publisher/worker/purge
+runner backed by the deterministic mock provider.
 
 ## Phase 3 competition
 
-Apply migrations `0001`–`0004` before starting the standalone server. Competition uses
+Apply migrations `0001`–`0005` before starting the standalone server. Competition uses
 the existing separate app and service logins. Actor-owned reads and permitted writes
 use the app login with a transaction-local actor ID; operations not granted to the app
 login use the service login. Application locks serialize competition mutations
@@ -48,24 +80,31 @@ Set the three restricted test login URLs described above and
 `TEST_COMPETE_SETUP_DATABASE_URL` to the owner of a disposable database to enable
 competition integration tests.
 
-Free enrollments do not require a payment provider. For paid enrollments, run
-the PostgreSQL-backed server with a loopback `AUTH_URL` and a test-mode
-`STRIPE_SECRET_KEY`. Paid leagues return `BOOKING_PROVIDER_UNAVAILABLE` without
-that configuration. The server reads enrollment payment status from Stripe,
-not from client input.
+Free enrollments do not require a payment provider. For paid enrollments in local
+sandbox mode (loopback `AUTH_URL`), the PostgreSQL server uses an in-process
+test-mode Stripe stub by default (zero live keys) so paid league enrollments can
+be exercised locally without setting `STRIPE_SECRET_KEY`; supplying a test-mode
+`STRIPE_SECRET_KEY` (`sk_test_...`) switches paid enrollments to Stripe's test
+API. Outside local sandbox mode, paid leagues return
+`BOOKING_PROVIDER_UNAVAILABLE` until a payment provider is configured. The
+server reads enrollment payment status from the payment provider, not from
+client input.
 
 Client generation reads the canonical `docs/api/openapi.yaml` (PR #11). Before
 that file lands, pass its file path to `npm run generate:client -- <path>`.
 The generated client takes a base URL ending in `/api/v1` and has no server imports.
 
-Start a local booking sandbox with `BOOKING_SANDBOX=true`, `AUTH_URL`,
-`AUTH_SECRET` and a fixture `STRIPE_WEBHOOK_SECRET`. The process listens only on
-loopback, uses fake club and Stripe adapters, and does not connect to Postgres
-or contact providers. It starts with an external-link club and two paid slots
-for the following day. Paid bookings stay pending until a signed test payment
-webhook resolves them. In sandbox, set `STRIPE_WEBHOOK_ACCOUNT` to bind handled
-events to that account; omitting it accepts only platform events. Restarting
-clears all sandbox state.
+Start a local booking sandbox with `BOOKING_SANDBOX=true`, `AUTH_URL`, and
+`AUTH_SECRET` (optionally with a fixture `STRIPE_WEBHOOK_SECRET`). The process
+listens only on loopback, uses fake club and Stripe adapters, and does not
+connect to Postgres or contact providers. It starts with an external-link club
+and two paid slots for the following day. When `STRIPE_WEBHOOK_SECRET` is
+omitted (or `BOOKING_SANDBOX_AUTO_CONFIRM=true`), paid bookings confirm
+immediately without waiting on an external webhook; when `STRIPE_WEBHOOK_SECRET`
+is set, paid bookings stay pending until a signed test payment webhook resolves
+them. In sandbox, set `STRIPE_WEBHOOK_ACCOUNT` to bind handled events to that
+account; omitting it accepts only platform events. Restarting clears all
+sandbox state.
 
 For the Phase 2 loopback E2E suite, set `E2E_MINOR_COACH_TOKEN` to a fresh
 synthetic bearer token, and `E2E_INTEGRATED_CLUB_ID` and
@@ -132,12 +171,18 @@ activity `health_data` consent. The AI Coach consent grant records separate
 video grant must grant again.
 
 Job admission enforces the monthly quota and per-user and global spend caps in
-one transaction and leaves the job in the outbox. `PostgresCoachJobStore`
-implements the publisher and worker side (leases, `next_retry_at` backoff and the
-spend ledger), but the server runs no PostgreSQL publisher, worker or purge
-process, so admitted jobs expire at their deadline. It also has no `termsFor`
-configuration or upload-completion callback, so the standalone server does not
-admit jobs yet.
+one transaction and leaves the job in the outbox. In local sandbox mode
+(loopback `AUTH_URL`), `createPostgresApiServer` starts `PostgresCoachRunner`
+with `PostgresCoachJobStore` and the deterministic mock provider (zero live
+keys): admitted jobs are published from the outbox, processed through
+`queued -> running -> succeeded` with mock coaching feedback and HUD data, and
+deleted clips/jobs are purged via `app.purge_ai_coach_job` / `app.purge_clip`.
+`PostgresCoachStore.completeUpload` (and the local-sandbox-only
+`PUT /api/v1/ai-coach/clips/uploads/:id?grant=<token>` route) mark sandbox
+uploads ready with measured metadata for local dev and E2E harnesses; the HTTP
+upload-completion route is disabled outside local sandbox mode. Outside local
+sandbox mode, the server fails closed without explicit `coachTermsFor`
+configuration and does not start the mock runner.
 
 The process-local sandbox remains the default for direct `createApiServer`
 callers. Tests can inject a `MemoryActivityStore` to supply activity-health

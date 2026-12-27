@@ -43,3 +43,25 @@ export function createDelayedBookingFixture(): StripeAdapter {
     },
   };
 }
+
+/** Local sandbox fixture that settles paid bookings immediately without an external Stripe webhook. */
+export function createInstantBookingFixture(): StripeAdapter {
+  const stripe = createStripeTestStub("sk_test_courtside_fixture");
+  const intents = new Map<string, string>();
+  const internalId = (id: string) => intents.get(id) ?? id;
+  return {
+    ...stripe,
+    async createBookingPaymentIntent(input, key) {
+      const intent = await stripe.createBookingPaymentIntent({ ...input, paymentMethodId: "pm_fixture" }, key);
+      const publicId = `pi_${input.bookingId.replaceAll("-", "")}`;
+      intents.set(publicId, intent.id);
+      return { ...intent, id: publicId };
+    },
+    capturePaymentIntent: (id, key) => stripe.capturePaymentIntent(internalId(id), key),
+    cancelPaymentIntent: (id, key) => stripe.cancelPaymentIntent(internalId(id), key),
+    async refundPayment(id, key) {
+      const refund = await stripe.refundPayment(internalId(id), key);
+      return { ...refund, id: `re_${id}`, paymentIntentId: id };
+    },
+  };
+}

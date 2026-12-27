@@ -81,7 +81,7 @@ try {
       BROWSER: 'none',
       EXPO_NO_DOTENV: '1',
       EXPO_OFFLINE: '1',
-      EXPO_PUBLIC_API_URL: mobile,
+      EXPO_PUBLIC_API_URL: '',
       EXPO_OVERRIDE_METRO_CONFIG: fileURLToPath(new URL('./mvp-metro.cjs', import.meta.url)),
     }),
   ]);

@@ -45,7 +45,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   const [distance, setDistance] = useState("");
   const [calories, setCalories] = useState("");
   const [validate, setValidate] = useState(false);
-  const [failure, setFailure] = useState<"save" | "consent">();
+  const [failure, setFailure] = useState<"save" | "consent" | "withoutMetrics">();
   const { busy, run } = useFeedWrite();
   const dateField = useRef<HTMLInputElement>(null);
   const startField = useRef<HTMLInputElement>(null);
@@ -59,6 +59,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   const endLater = startsAt && endsAt && endsAt > startsAt;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const consentMissing = failure === "consent";
+  const canSaveWithoutMetrics = consentMissing || failure === "withoutMetrics";
   const distanceMeters = includeMetrics ? optionalMetric(distance) : null;
   const caloriesBurned = includeMetrics ? optionalMetric(calories) : null;
   const distanceValid = validMetric(distanceMeters);
@@ -72,7 +73,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
   function save(withoutMetrics: boolean) {
     if (busy) return;
     setValidate(true);
-    if (!consentMissing) setFailure(undefined);
+    if (!canSaveWithoutMetrics) setFailure(undefined);
     if (!date) return dateField.current?.focus();
     if (!startsAt) return startField.current?.focus();
     if (!endDateValid) return endDateField.current?.focus();
@@ -86,8 +87,8 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
     };
     const hasMetrics = input.distanceMeters !== null || input.caloriesBurned !== null;
     void run(input, (key) => api.createSession(input, key), onSaved, (error) => {
-      setFailure(hasMetrics && error instanceof AuthError && error.code === "CONSENT_REQUIRED" ? "consent" : "save");
-      if (withoutMetrics) setIncludeMetrics(false);
+      setFailure(withoutMetrics ? "withoutMetrics" :
+        hasMetrics && error instanceof AuthError && error.code === "CONSENT_REQUIRED" ? "consent" : "save");
     });
   }
 
@@ -114,7 +115,7 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
           if (!event.target.checked) {
             setDistance("");
             setCalories("");
-            if (consentMissing) setFailure(undefined);
+            if (canSaveWithoutMetrics) setFailure(undefined);
           }
         }} />Include optional health metrics (distance and calories) — stored privately on your account only</label>
         {includeMetrics && <div className="cs-grid">
@@ -126,12 +127,12 @@ export function SessionLog({ onSaved, onClose }: { onSaved: (session: ActivitySe
         <Text>Only you can see this session. Logging a session does not publish to the community feed or affect Courtside Elo.</Text>
         <Feedback loading={busy ? "Saving session" : undefined} error={consentMissing
           ? "Saving distance or calories requires activity health consent. You can still save this session without metrics."
-          : failure === "save" ? "We couldn't save your session." : undefined} />
+          : failure ? "We couldn't save your session." : undefined} />
         <div className="cs-row cs-cta">
           <button className="cs-feed-submit" type="submit" aria-disabled={busy || undefined}>
             {failure === "save" ? "Try again" : "Save session"}
           </button>
-          {consentMissing && <Button variant="secondary" type="button" disabled={busy} onPress={() => save(true)}>
+          {canSaveWithoutMetrics && <Button variant="secondary" type="button" onPress={() => save(true)}>
             Save without metrics
           </Button>}
           <Button variant="secondary" onPress={() => { if (!busy) onClose(); }}>Cancel</Button>

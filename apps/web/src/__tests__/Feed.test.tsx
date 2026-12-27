@@ -389,6 +389,46 @@ it("explains missing activity health consent and saves without metrics only afte
   expect(fetch.mock.calls.some(([path]) => path.includes("/consent"))).toBe(false);
 });
 
+it("keeps keyboard focus and the draft when saving without metrics fails, and retries without metrics", async () => {
+  let rejectFallback!: (error: Error) => void;
+  const save = vi.fn<(init?: RequestInit) => unknown>()
+    .mockReturnValueOnce(fail("CONSENT_REQUIRED", 403))
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFallback = reject; }))
+    .mockImplementation((init) => ({ id: "saved", createdAt, ...JSON.parse(String(init?.body)) }));
+  mount({ "POST /sessions": save });
+  await screen.findByText("No posts yet.");
+  submit("Log a session");
+  change("Date", "2026-12-27");
+  change("End time", "10:00");
+  fireEvent.click(screen.getByRole("checkbox", { name: /Include optional health metrics/ }));
+  change("Distance (meters)", "500");
+  change("Calories burned", "0");
+  submit("Save session");
+
+  const fallback = await screen.findByRole("button", { name: "Save without metrics" });
+  fallback.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(fallback);
+  await userEvent.keyboard("{Enter}");
+  expect(save).toHaveBeenCalledTimes(2);
+  await act(async () => rejectFallback(new TypeError("Failed to fetch")));
+
+  expect(await screen.findByText("We couldn't save your session.")).toBeTruthy();
+  expect(document.activeElement).toBe(fallback);
+  expect(field("Distance (meters)").value).toBe("500");
+  expect(field("Calories burned").value).toBe("0");
+
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("Session saved.")).toBeTruthy();
+  expect(save).toHaveBeenCalledTimes(3);
+  const request = save.mock.calls[1][0];
+  const retry = save.mock.calls[2][0];
+  expect(JSON.parse(String(retry?.body))).toMatchObject({ distanceMeters: null, caloriesBurned: null });
+  expect(retry?.body).toBe(request?.body);
+  expect(writeKey(retry)).toBe(writeKey(request));
+});
+
 it("validates session times and consent-gated metrics, retains fields on failure, and prepends a successful retry", async () => {
   let resolveSave!: (value: unknown) => void;
   const save = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }))

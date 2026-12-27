@@ -10,8 +10,8 @@ import {
   type Delivery,
   type JobOutcome,
   type JobQueue,
-  type JobStore,
   type ProviderInput,
+  type WorkerJobStore,
 } from './ports.js';
 import { delimitUntrusted, PROVIDER_INSTRUCTIONS } from './boundary.js';
 import { describeError, describeMessage } from './redact.js';
@@ -27,10 +27,11 @@ import {
 } from './schema.js';
 
 const LEASE_GRACE_MS = 5_000;
+const CONSENT_WITHDRAWN = { status: 'failed', reason: 'consent_withdrawn' } as const;
 
 export interface WorkerDeps {
   workerId: string;
-  store: JobStore;
+  store: WorkerJobStore;
   queue: JobQueue;
   provider: ClipProvider;
   retryBackoffMs: number;
@@ -47,7 +48,7 @@ function parseJobId(body: string): string | null {
 
 function fitsClip(result: { strokes: Stroke[] }, { durationMs }: Clip): boolean {
   return result.strokes.every(({ phases, swingPath }) =>
-    [...phases, ...swingPath].every((point) => point.atMs <= durationMs),
+    [...phases, ...swingPath].every((point) => point.atMs < durationMs),
   );
 }
 
@@ -99,12 +100,15 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
   }
   let job = claim.job;
 
+  const complete = async (outcome: JobOutcome, now: number) => {
+    emitFinished(deps, job, outcome, now);
+    await queue.delete(delivery.receiptHandle);
+  };
+
   const finish = async (outcome: JobOutcome) => {
     const now = Date.now();
-    if (await store.finish(job.id, owner, outcome, now)) {
-      emitFinished(deps, job, outcome, now);
-      await queue.delete(delivery.receiptHandle);
-    }
+    const finished = await store.finish(job.id, owner, outcome, now);
+    if (finished) await complete(finished === 'consent_withdrawn' ? CONSENT_WITHDRAWN : outcome, now);
   };
 
   const remainingMs = job.deadlineAt - Date.now();
@@ -113,7 +117,7 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
 
   await queue.changeVisibility(delivery.receiptHandle, Math.ceil(leaseMs / 1000));
   const started = await store.startAttempt(job.id, owner, Date.now());
-  if (started === 'consent_withdrawn') return finish({ status: 'failed', reason: 'consent_withdrawn' });
+  if (started === 'consent_withdrawn') return finish(CONSENT_WITHDRAWN);
   // Left on the queue: redelivery resolves whatever state the job is now in.
   if (!started || Date.now() >= started.lease!.expiresAt) return;
   job = started;
@@ -142,7 +146,9 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
       job.worstCaseCallMicroUsd <= job.reservedMicroUsd - job.committedMicroUsd;
     if (canRetry) {
       const now = Date.now();
-      if (!(await store.release(job.id, owner, now + deps.retryBackoffMs, now))) return;
+      const released = await store.release(job.id, owner, now + deps.retryBackoffMs, now);
+      if (released === 'consent_withdrawn') return complete(CONSENT_WITHDRAWN, now);
+      if (!released) return;
       return queue.changeVisibility(delivery.receiptHandle, Math.ceil(deps.retryBackoffMs / 1000));
     }
     return finish({ status: 'failed', reason: timedOut ? 'provider_timeout' : 'provider_error' });

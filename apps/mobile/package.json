@@ -9,6 +9,7 @@
     "pretypecheck": "npm run build --workspace @courtside/ui",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "test": "vitest run",
+    "smoke:live": "node scripts/live-api-smoke.mjs",
     "build": "expo export"
   },
   "dependencies": {

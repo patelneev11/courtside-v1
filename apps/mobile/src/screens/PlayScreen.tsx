@@ -88,7 +88,7 @@ export function PlayScreen({ token, account, active, safetyRevision, externalSaf
       {next ? <>
         <Text variant="heading">Next assigned match</Text>
         <MatchCard match={next} userId={account.id} onOpen={() => openMatch(next.id)} />
-      </> : eligible && matches.data && <>
+      </> : eligible && matches.data?.items.length === 0 && <>
         <Text>No matches yet.</Text><Button onPress={() => go({ name: "Leagues" })}>Find a league</Button>
       </>}
     </>}

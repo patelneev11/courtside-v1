@@ -105,6 +105,9 @@ describe("mobile authentication", () => {
     expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
     expect(screen.getByText("Book courts, lessons and classes near you.")).toBeTruthy();
     expect(button("Sign in")).toBeTruthy();
+    const heading = within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Courtside" });
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([heading]);
+    expect(document.activeElement).not.toBe(heading);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -216,6 +219,7 @@ describe("mobile authentication", () => {
     expect(player.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(button("Back to Welcome"));
     expect(button("Create account")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Courtside" }));
   });
 
   it.each([" ", "Spacebar"])("selects the focused role with the %j key", async (key) => {
@@ -239,27 +243,34 @@ describe("mobile authentication", () => {
     fill("Email", account.email);
     fill("Password", password);
     fillBirthDate(dateOfBirth);
-    fireEvent.click(button("Create account"));
+    const create = button("Create account");
+    act(() => {
+      fireEvent.click(create);
+      fireEvent.click(create);
+    });
     expect(button("Creating account").getAttribute("aria-disabled")).toBe("true");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
       body: JSON.stringify({ name: account.name, email: account.email, password, role: "coach", dateOfBirth }),
     }));
-    response.resolve(apiError("EMAIL_IN_USE", 409));
-    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't create an account with that email. Try signing in or use another email.");
+    await act(async () => { response.resolve(apiError("EMAIL_IN_USE", 409)); });
+    expect(screen.getByRole("alert").textContent).toBe("We couldn't create an account with that email. Try signing in or use another email.");
     expect(button("Create account").getAttribute("aria-disabled")).not.toBe("true");
 
     fetchMock.mockResolvedValueOnce(apiError("VALIDATION_ERROR", 400, { fieldErrors: { email: ["Bad internal data"] } }));
-    fireEvent.click(button("Create account"));
-    expect(await screen.findByText("Enter an email address, like name@example.com.")).toBeTruthy();
+    await act(async () => { fireEvent.click(button("Create account")); });
+    expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
     expect(document.activeElement).toBe(field("Email"));
     expect(screen.queryByText("Bad internal data")).toBeNull();
     fill("Email", "new@example.com");
     expect(screen.queryByText("Enter an email address, like name@example.com.")).toBeNull();
 
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, email: "new@example.com" }, { status: 201 }));
-    fireEvent.click(button("Create account"));
-    const setup = await screen.findByRole("heading", { name: "Coach Setup" });
+    await act(async () => { fireEvent.click(button("Create account")); });
+    const setup = within(screen.getByRole("main")).getByRole("heading", { name: "Coach Setup", level: 1 });
     expect(document.activeElement).toBe(setup);
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([setup]);
+    expect(screen.getByRole("heading", { name: account.name!, level: 2 })).toBeTruthy();
     expect(screen.getByText("Account created. Sign in to continue setting up your profile.")).toBeTruthy();
     expect(screen.getByText("new@example.com")).toBeTruthy();
     expect(storeAccessToken).not.toHaveBeenCalled();
@@ -272,8 +283,14 @@ describe("mobile authentication", () => {
   it("switches between the two forms", async () => {
     await openForm("Create account");
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Create your account" }));
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([
+      within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Create your account" }),
+    ]);
     fireEvent.click(button("Already have an account? Sign in"));
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Sign in" }));
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([
+      within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Sign in" }),
+    ]);
     fireEvent.click(button("New to Courtside? Create account"));
     expect(screen.getByRole("heading", { name: "Choose role" })).toBeTruthy();
     chooseRole("player");
@@ -484,6 +501,14 @@ describe("authenticated mobile shell and profile", () => {
       : Response.json({ items: [], nextCursor: null }));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    expect(getComputedStyle(skip).position).toBe("absolute");
+    expect(getComputedStyle(skip).opacity).toBe("0");
+    act(() => skip.focus());
+    expect(getComputedStyle(skip).opacity).toBe("1");
+    fireEvent.keyDown(skip, { key: "Enter" });
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+    expect(getComputedStyle(skip).opacity).toBe("0");
     tab("Book").focus();
     fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
     await screen.findByRole("heading", { name: "Play" });

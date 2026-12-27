@@ -1,5 +1,5 @@
 import { readUntrusted } from '../boundary.js';
-import type { CallUsage, ClipProvider, ProviderInput } from '../ports.js';
+import { ProviderError, type CallUsage, type ClipProvider, type ProviderInput } from '../ports.js';
 import type { ProviderResult, Stroke } from '../schema.js';
 
 const SAMPLE_STROKE: Stroke = {
@@ -19,6 +19,22 @@ const SAMPLE_STROKE: Stroke = {
   ],
 };
 
+function sampleStrokes(durationMs: number): Stroke[] {
+  const stroke = structuredClone(SAMPLE_STROKE);
+  const phaseCount = stroke.phases.length;
+  if (durationMs < phaseCount) throw new ProviderError('clip_too_short', false);
+  const lastOffset = stroke.phases[phaseCount - 1]!.atMs;
+  if (durationMs <= lastOffset) {
+    const scaleOffset = ({ atMs }: { atMs: number }, index: number) => {
+      // Leave one millisecond per phase so rounding cannot merge adjacent points.
+      return Math.floor((atMs / lastOffset) * (durationMs - phaseCount)) + index;
+    };
+    stroke.phases.forEach((phase, i) => { phase.atMs = scaleOffset(phase, i); });
+    stroke.swingPath.forEach((point, i) => { point.atMs = scaleOffset(point, i); });
+  }
+  return [stroke];
+}
+
 /** Deterministic canned output: no network, no keys, and no real video analysis. */
 export class MockClipProvider implements ClipProvider {
   readonly mode = 'mock';
@@ -30,8 +46,9 @@ export class MockClipProvider implements ClipProvider {
   async analyze({ clip, untrustedData }: ProviderInput) {
     const { statedInjuries } = readUntrusted(untrustedData);
     const injured = statedInjuries.length > 0;
+    const fixture = this.options.strokesByUploadId?.[clip.uploadId];
     const result: ProviderResult = {
-      strokes: structuredClone(this.options.strokesByUploadId?.[clip.uploadId] ?? [SAMPLE_STROKE]),
+      strokes: fixture ? structuredClone(fixture) : sampleStrokes(clip.durationMs),
       feedback: injured ? ['injury_referral'] : ['early_turn'],
     };
     return { result: JSON.stringify(result), usage: { ...this.options.usage } };

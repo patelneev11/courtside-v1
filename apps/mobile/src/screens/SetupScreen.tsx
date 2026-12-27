@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { View } from "react-native";
-import { Alert, Badge, Button, Card, Text } from "@courtside/ui/native";
-import { spacing } from "@courtside/ui/tokens";
+import { Text as NativeText, View } from "react-native";
+import { Alert, Badge, Button, Card, Text, useTheme } from "@courtside/ui/native";
+import { spacing, typeScale } from "@courtside/ui/tokens";
 import type { Account, SignUpRole } from "../api/auth";
 import { ProfileForm } from "./ProfileForm";
 import { sectionError, type OwnerProfile } from "./profile-data";
@@ -22,6 +22,7 @@ export function SetupScreen({ account, role, accessToken, checking, checkFailed,
   onSkip: () => void;
   onSaved: (profile: OwnerProfile) => void;
 }) {
+  const theme = useTheme();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -47,7 +48,11 @@ export function SetupScreen({ account, role, accessToken, checking, checkFailed,
           {!accessToken ? (
             <Alert variant="success">Account created. Sign in to continue setting up your profile.</Alert>
           ) : null}
-          {account.name && !accessToken && <Text variant="heading">{account.name}</Text>}
+          {account.name && !accessToken && (
+            <NativeText accessibilityRole="header" aria-level={2} style={{ ...typeScale.heading, fontFamily: "Inter", color: theme.text }}>
+              {account.name}
+            </NativeText>
+          )}
           <Text>{account.email}</Text>
           {account.roles.map((accountRole) => <Badge key={accountRole} variant="accent">{roleLabel[accountRole]}</Badge>)}
           {accessToken && role && (checking ? <Text>Loading your profile…</Text> : checkFailed ? (

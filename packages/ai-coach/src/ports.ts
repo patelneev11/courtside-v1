@@ -11,18 +11,14 @@ export type JobOutcome =
   | { status: 'succeeded'; result: ClipAnalysisResult }
   | { status: 'failed' | 'expired'; reason: FailureReason };
 
-/** Postgres-owned job state. */
-export interface JobStore {
-  /**
-   * Atomically records the idempotency key, quota and spend reservation, job and outbox entry.
-   * A repeated key for the same upload, or the same owned upload under a new key, returns the existing
-   * job without charging again. Reusing a key for another upload conflicts.
-   * `userId` comes from the authenticated session, never the request. Consent, age, upload ownership
-   * and clip metadata are read from server records, and consent is checked on replays too.
-   */
-  admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome>;
+export interface OutboxStore {
   pendingOutbox(): Promise<string[]>;
   markPublished(jobId: string): Promise<void>;
+}
+
+export type WorkerLeaseResult = boolean | 'consent_withdrawn';
+
+export interface WorkerJobStore {
   /** Leases a non-terminal job whose lease is free or expired and whose retry backoff has passed. */
   claim(
     jobId: string,
@@ -50,11 +46,27 @@ export interface JobStore {
   /**
    * Returns the job to the queue; it cannot be claimed before `retryAt`, whichever delivery asks.
    * False, changing nothing, if `owner` no longer holds an unexpired lease.
+   * 'consent_withdrawn' if the job was failed instead of requeued because consent no longer matches.
    */
-  release(jobId: string, owner: string, retryAt: number, now: number): Promise<boolean>;
-  /** Persists the single terminal result. False if the job is already terminal or the lease was lost or expired. */
-  finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<boolean>;
+  release(jobId: string, owner: string, retryAt: number, now: number): Promise<WorkerLeaseResult>;
+  /**
+   * Persists the single terminal result. False if the job is already terminal or the lease was lost or expired.
+   * 'consent_withdrawn' if the job was failed because consent no longer matches.
+   */
+  finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<WorkerLeaseResult>;
   expireOverdue(now: number): Promise<ClipAnalysisJob[]>;
+}
+
+/** Postgres-owned job state. */
+export interface JobStore extends WorkerJobStore, OutboxStore {
+  /**
+   * Atomically records the idempotency key, quota and spend reservation, job and outbox entry.
+   * A repeated key for the same upload, or the same owned upload under a new key, returns the existing
+   * job without charging again. Reusing a key for another upload conflicts.
+   * `userId` comes from the authenticated session, never the request. Consent, age, upload ownership
+   * and clip metadata are read from server records, and consent is checked on replays too.
+   */
+  admit(userId: string, input: unknown, terms: AdmissionTerms, now: number): Promise<AdmissionOutcome>;
   /**
    * Deletion request: erases the health data, clip reference and result of all the user's jobs, ending
    * any in flight. Keeps the user ID, dates and costs so deletion cannot reset quota or spend caps.

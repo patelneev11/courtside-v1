@@ -12,6 +12,7 @@
     "tests/*"
   ],
   "scripts": {
+    "dev:mvp": "node infra/scripts/dev-mvp.mjs",
     "lint": "node infra/scripts/run-workspaces.mjs lint",
     "typecheck": "node infra/scripts/run-workspaces.mjs typecheck",
     "test": "node infra/scripts/run-workspaces.mjs test",

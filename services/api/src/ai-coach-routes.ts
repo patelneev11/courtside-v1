@@ -49,7 +49,7 @@ function ownedJob(store: SandboxCoachStore, ownerId: string, id: string, replay?
   return job;
 }
 
-function sandboxProvider(): ClipProvider {
+export function sandboxProvider(): ClipProvider {
   const provider = new MockClipProvider({
     usage: { inputTokens: 0, outputTokens: 0, modelCostMicroUsd: 0, videoCostMicroUsd: 0 },
   });

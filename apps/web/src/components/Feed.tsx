@@ -365,6 +365,7 @@ function PlayerFeed({ isMinor }: { isMinor: boolean }) {
         <section role="tabpanel" id={`${prefix}-panel-activity`} aria-labelledby={`${prefix}-tab-activity`}
           hidden={tab !== "activity"} tabIndex={0}>
           <div className="cs-stack">
+            <Text variant="heading">Activity posts</Text>
             {!feed.loading && !feed.failed && feed.items.length === 0 && <Panel>
               <EmptyState title="No posts yet." />
             </Panel>}
@@ -405,6 +406,7 @@ function PlayerFeed({ isMinor }: { isMinor: boolean }) {
               <div><Button variant="secondary" onPress={sessionDetail.retry}>Try again</Button></div>}
           </div>}
           <div hidden={sessionId !== null}><div className="cs-stack">
+            <Text variant="heading">Session history</Text>
             {!sessions.loading && !sessions.failed && sessions.items.length === 0 && <Panel>
               <EmptyState title="No sessions yet." actionLabel="Log a session" onAction={() => open("session")} />
             </Panel>}

@@ -125,6 +125,14 @@ describe('AI Coach eval harness (mock provider)', () => {
     expect(report.accuracy).toBeLessThan(1);
   });
 
+  it('scores an inaccurate swing path even when its coordinates are valid', async () => {
+    const report = await runEvals(cases, altered((r) => (r.strokes[0]!.swingPath[1]!.x = 1)), config);
+
+    expect(report.passed).toBe(false);
+    expect(report.accuracy).toBeLessThan(1);
+    expect(report.cases.every(({ failures }) => failures.length === 0)).toBe(true);
+  });
+
   it('fails a single call that costs more than its worst case', async () => {
     const provider = withUsage({ ...usage, modelCostMicroUsd: 190_000 });
 

@@ -453,8 +453,14 @@ describe('worker', () => {
     ['a missing phase', (r) => r.strokes[0]!.phases.pop()],
     ['phases out of order', (r) => (r.strokes[0]!.phases[1]!.atMs = 0)],
     ['no swing path', (r) => (r.strokes[0]!.swingPath = [])],
+    ['a negative x coordinate', (r) => (r.strokes[0]!.swingPath[0]!.x = -0.01)],
+    ['a y coordinate above one', (r) => (r.strokes[0]!.swingPath[0]!.y = 1.01)],
+    ['descending swing path offsets', (r) => r.strokes[0]!.swingPath.reverse()],
+    ['duplicate swing path offsets', (r) => (r.strokes[0]!.swingPath[1]!.atMs = r.strokes[0]!.swingPath[0]!.atMs)],
     ['an overlong feedback line', (r) => (r.feedback = ['a'.repeat(301)])],
     ['too many feedback lines', (r) => (r.feedback = Array(11).fill('Bend your knees.'))],
+    ['a phase at the end of the clip', (r) => (r.strokes[0]!.phases[2]!.atMs = 3_000)],
+    ['a swing path point at the end of the clip', (r) => (r.strokes[0]!.swingPath[2]!.atMs = 3_000)],
     ['times past the end of the clip', (r) => (r.strokes[0]!.phases[2]!.atMs = 999_999)],
   ])('fails HUD data with %s', async (_, alter) => {
     const context = await admitted(altered(alter));

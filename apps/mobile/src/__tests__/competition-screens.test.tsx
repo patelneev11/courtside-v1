@@ -78,6 +78,17 @@ it("retries only the failed overview read and keeps matches independently availa
   expect(requested().filter(([path]) => path.startsWith("/matches"))).toHaveLength(1);
 });
 
+it("does not show the empty state when the only match is confirmed", async () => {
+  routes((path) => path === "/play" ? overview() : page([{ ...match, status: "confirmed" }]));
+  play();
+  await waitPress("Matches");
+  expect(await screen.findByText("Confirmed")).toBeTruthy();
+  expect(screen.queryByText("No matches yet.")).toBeNull();
+  press("Back to Play");
+  expect(screen.queryByText("No matches yet.")).toBeNull();
+  expect(screen.queryByText("Next assigned match")).toBeNull();
+});
+
 it.each(["scheduled", "unscheduled"] as const)("shows a %s fixture before older disputed or unconfirmed scores", async (status) => {
   routes((path) => path === "/play" ? overview() : page([
     { ...match, status: "disputed", scheduledStartsAt: time },

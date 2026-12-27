@@ -1,22 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { createDeepLinkClubAdapter } from "@courtside/integrations";
-import { Pool } from "pg";
 import { createApiServer } from "./app.js";
-import { createStripeEnrollmentPayments } from "./compete/enrollment-stripe.js";
-import { PostgresCompeteStore } from "./compete/postgres-store.js";
+import { createSandboxCoachConnectService } from "./coach-connect-routes.js";
 import { MemoryBookStore } from "./db/book-store.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
-import { PostgresActivityStore } from "./db/postgres-activity-store.js";
-import { PostgresBookStore } from "./db/postgres-book-store.js";
-import { PostgresCoachStore } from "./db/postgres-coach-store.js";
-import { PostgresPhaseReceipts } from "./db/postgres-phase-receipts.js";
-import { PostgresAuthStore } from "./db/postgres-store.js";
-import { createBookingClubFixture, createDelayedBookingFixture } from "./integrations/booking-fixture.js";
-import { ApiError } from "./schemas/auth.js";
+import { SANDBOX_COACH_TERMS } from "./db/postgres-coach-runner.js";
+import {
+  createBookingClubFixture, createDelayedBookingFixture, createInstantBookingFixture,
+} from "./integrations/booking-fixture.js";
+import { createPostgresApiServer, parseCorsOrigins } from "./postgres-server.js";
 
 const {
   AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
-  BOOKING_SANDBOX, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
+  CORS_ORIGINS, BOOKING_SANDBOX, BOOKING_SANDBOX_AUTO_CONFIRM, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
   E2E_MINOR_COACH_TOKEN, E2E_INTEGRATED_CLUB_ID, E2E_UNAVAILABLE_CLUB_ID,
 } = process.env;
 if (!AUTH_URL || !AUTH_SECRET) {
@@ -24,36 +20,12 @@ if (!AUTH_URL || !AUTH_SECRET) {
 }
 
 const origin = new URL(AUTH_URL).origin;
-function createPool(connectionString: string) {
-  const pool = new Pool({
-    connectionString, connectionTimeoutMillis: 2_000, statement_timeout: 4_000, query_timeout: 5_000,
-  });
-  pool.on("error", (error) => {
-    console.error("Unexpected idle PostgreSQL client error:", error.message);
-  });
-  return pool;
-}
-const pools: Pool[] = [];
-if (BOOKING_SANDBOX === "true" && !STRIPE_WEBHOOK_SECRET) throw new Error("Set STRIPE_WEBHOOK_SECRET for the booking sandbox.");
-
-function postgresStores(sandbox: boolean) {
-  if (!AUTH_DATABASE_URL || !APP_DATABASE_URL || !SERVICE_DATABASE_URL) {
-    throw new Error("Set AUTH_DATABASE_URL, APP_DATABASE_URL and SERVICE_DATABASE_URL before starting the API.");
-  }
-  const enrollmentPayments = sandbox && STRIPE_SECRET_KEY ? createStripeEnrollmentPayments(STRIPE_SECRET_KEY) : undefined;
-  const auth = createPool(AUTH_DATABASE_URL);
-  const app = createPool(APP_DATABASE_URL);
-  const service = createPool(SERVICE_DATABASE_URL);
-  pools.push(auth, app, service);
-  return {
-    store: new PostgresAuthStore(auth, app, service), bookStore: new PostgresBookStore(app, service, sandbox),
-    compete: new PostgresCompeteStore(app, service, enrollmentPayments),
-    activity: new PostgresActivityStore(app, service), phaseReceipts: new PostgresPhaseReceipts(service),
-    postgresCoach: new PostgresCoachStore(app, service),
-  };
-}
-
+const anyPostgresUrl = Boolean(AUTH_DATABASE_URL || APP_DATABASE_URL || SERVICE_DATABASE_URL);
 if (BOOKING_SANDBOX === "true") {
+  if (anyPostgresUrl) {
+    throw new Error("Cannot combine BOOKING_SANDBOX=true with PostgreSQL database URLs; unset BOOKING_SANDBOX to run against PostgreSQL.");
+  }
+  const autoConfirm = BOOKING_SANDBOX_AUTO_CONFIRM === "true" || !STRIPE_WEBHOOK_SECRET;
   const id = E2E_INTEGRATED_CLUB_ID ?? randomUUID();
   const start = new Date(Date.now() + 24 * 60 * 60 * 1000);
   start.setUTCMinutes(0, 0, 0);
@@ -79,7 +51,10 @@ if (BOOKING_SANDBOX === "true") {
   }
   const unavailableId = E2E_UNAVAILABLE_CLUB_ID;
   const server = createApiServer({
-    store: auth, origin, authSecret: AUTH_SECRET,
+    store: auth, origin, allowedOrigins: parseCorsOrigins(CORS_ORIGINS, origin, true), authSecret: AUTH_SECRET,
+    coachConnect: createSandboxCoachConnectService(origin),
+    coach: { termsFor: () => SANDBOX_COACH_TERMS },
+    sandboxClipUpload: true,
     booking: {
       store: new MemoryBookStore({ clubs: [{
         ...club, id, name: "Sandbox Tennis Club", adapter,
@@ -95,31 +70,29 @@ if (BOOKING_SANDBOX === "true") {
           async getAvailability() { throw new Error("Sandbox club provider unavailable"); },
         },
       }] : [])] }),
-      stripe: createDelayedBookingFixture(), webhookSecret: STRIPE_WEBHOOK_SECRET!, webhookAccount: STRIPE_WEBHOOK_ACCOUNT,
+      stripe: autoConfirm ? createInstantBookingFixture() : createDelayedBookingFixture(),
+      webhookSecret: STRIPE_WEBHOOK_SECRET, webhookAccount: STRIPE_WEBHOOK_ACCOUNT,
     },
   });
   server.listen(Number(PORT), "127.0.0.1");
 } else {
-  const localSandbox = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname);
-  const { store, bookStore, compete, activity, phaseReceipts, postgresCoach } = postgresStores(localSandbox);
-  const stripe = createDelayedBookingFixture();
-  function paymentUnavailable(): never { throw new ApiError("BOOKING_PROVIDER_UNAVAILABLE"); }
-  const server = createApiServer({
-    store, compete, origin, authSecret: AUTH_SECRET, trustProxy: process.env.TRUST_PROXY === "true",
-    activity, phaseReceipts, postgresCoach,
-    booking: {
-      store: bookStore,
-      paymentsEnabled: localSandbox,
-      stripe: localSandbox ? stripe : {
-        ...stripe, createBookingPaymentIntent: paymentUnavailable, capturePaymentIntent: paymentUnavailable,
-        cancelPaymentIntent: paymentUnavailable, refundPayment: paymentUnavailable,
-      },
-      webhookSecret: localSandbox ? STRIPE_WEBHOOK_SECRET : undefined,
-      webhookAccount: STRIPE_WEBHOOK_ACCOUNT,
-    },
+  if (!AUTH_DATABASE_URL || !APP_DATABASE_URL || !SERVICE_DATABASE_URL) {
+    throw new Error("Set AUTH_DATABASE_URL, APP_DATABASE_URL and SERVICE_DATABASE_URL before starting the API.");
+  }
+  const instance = createPostgresApiServer({
+    authUrl: AUTH_URL,
+    authSecret: AUTH_SECRET,
+    authDatabaseUrl: AUTH_DATABASE_URL,
+    appDatabaseUrl: APP_DATABASE_URL,
+    serviceDatabaseUrl: SERVICE_DATABASE_URL,
+    corsOrigins: CORS_ORIGINS,
+    trustProxy: process.env.TRUST_PROXY === "true",
+    stripeSecretKey: STRIPE_SECRET_KEY,
+    stripeWebhookSecret: STRIPE_WEBHOOK_SECRET,
+    stripeWebhookAccount: STRIPE_WEBHOOK_ACCOUNT,
   });
-  server.listen(Number(PORT), localSandbox ? "127.0.0.1" : undefined);
+  instance.server.listen(Number(PORT), instance.localSandbox ? "127.0.0.1" : undefined);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.once(signal, () => server.close(() => void Promise.all(pools.map((pool) => pool.end()))));
+    process.once(signal, () => void instance.close());
   }
 }

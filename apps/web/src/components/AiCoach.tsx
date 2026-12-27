@@ -425,7 +425,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
       setFeedback(false);
     }} /> :
       !current.jobId && <Panel>
-        <StepTitle>Analyze a clip</StepTitle>
+        <h2 className="cs-step-title" tabIndex={-1}>Analyze a clip</h2>
         {restricted ? <Text>{restrictedMessage(restricted)}</Text> : locked ? <Locked name="AI Coach" plan={null} message="Your current plan doesn't include clip analysis." /> :
           !policy && !awaitingAdmission ? <Text>Clip limits are unavailable right now.</Text> : consentRequired && policy ?
             <div className="cs-stack">

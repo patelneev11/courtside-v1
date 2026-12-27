@@ -145,6 +145,22 @@ it("opens other assigned fixtures even when the next match is awaiting confirmat
   expect(read).toHaveBeenCalledOnce();
 });
 
+it("renders UTC-midnight season dates in the league list and detail under a negative UTC offset", async () => {
+  vi.stubEnv("TZ", "America/Chicago");
+  try {
+    const startsAt = "2030-06-03T00:00:00.000Z";
+    expect(new Date(startsAt).getDate()).toBe(2);
+    backend({ "/leagues": () => page({ ...league, startsAt, endsAt: "2030-07-22T00:00:00.000Z" }) });
+    openPlay();
+    const season = "Monday, June 3, 2030 – Monday, July 22, 2030";
+    expect(await screen.findByText(season)).toBeTruthy();
+    await selectLeague();
+    expect(screen.getByText(`Season: ${season}`)).toBeTruthy();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("browses with city/state filters, joins a free league, and shows server standings for its assigned division", async () => {
   const browse = vi.fn((url: URL) => url.searchParams.has("city") ? page() : page(league));
   backend({ "/leagues": browse, "POST /leagues/league/enrollments": () => confirmedEntry,
@@ -593,9 +609,27 @@ it("reads the owner enrollment after a replayed join before showing checkout", a
   expect(create).toHaveBeenCalledOnce();
 });
 
+it("shows a confirmed match without the empty matches state", async () => {
+  backend({ "/matches": () => page(confirmed) });
+  openPlay();
+  const assigned = await screen.findByRole("region", { name: "Other assigned matches" });
+  expect(within(assigned).getByText("Confirmed")).toBeTruthy();
+  expect(screen.queryByText("No matches yet.")).toBeNull();
+});
+
+it("links to Player Card setup when the adult eligibility refusal accompanies a missing profile", async () => {
+  backend({
+    "/matches": () => fail("AGE_INELIGIBLE", 403),
+    "/profiles/player/me": () => fail("PROFILE_NOT_FOUND", 404),
+  });
+  openPlay();
+  expect((await screen.findByRole("link", { name: "Set up Player Card" })).getAttribute("href")).toBe("/profile");
+  expect(screen.queryByText(/Competition isn’t available for this account/)).toBeNull();
+});
+
 it.each(["AGE_INELIGIBLE", "MINOR_COMPETITION_RESTRICTED"])(
   "treats %s as a private restriction, without match card, join or opt-in", async (code) => {
-    backend({ "/matches": () => fail(code, 403) });
+    backend({ "/matches": () => fail(code, 403), "/profiles/player/me": () => profile });
     openPlay();
     await screen.findByText(/Competition isn’t available for this account/);
     expect(screen.queryByText("Your next match")).toBeNull();

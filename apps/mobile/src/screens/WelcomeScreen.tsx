@@ -3,7 +3,8 @@ import { Alert, Button, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import { RouteHeading } from "./RouteHeading";
 
-export function WelcomeScreen({ loading, sessionCheckFailed, onRetry, onSignUp, onSignIn }: {
+export function WelcomeScreen({ focusOnWeb, loading, sessionCheckFailed, onRetry, onSignUp, onSignIn }: {
+  focusOnWeb: boolean;
   loading: boolean;
   sessionCheckFailed: boolean;
   onRetry: () => void;
@@ -12,7 +13,7 @@ export function WelcomeScreen({ loading, sessionCheckFailed, onRetry, onSignUp, 
 }) {
   return (
     <View style={{ gap: spacing.lg }}>
-      <RouteHeading>Courtside</RouteHeading>
+      <RouteHeading focusOnWeb={focusOnWeb}>Courtside</RouteHeading>
       <Text>Book courts, lessons and classes near you.</Text>
       <View accessibilityLiveRegion="polite">
         {loading && <Text>Loading…</Text>}

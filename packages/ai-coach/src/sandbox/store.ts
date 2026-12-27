@@ -10,7 +10,7 @@ import {
 } from '../admission.js';
 import { SpendOverflowError } from '../ledger-math.js';
 import { CLIP_DEADLINE_MS, MAX_ATTEMPTS } from '../limits.js';
-import type { AdmissionOutcome, JobOutcome, JobStore } from '../ports.js';
+import type { AdmissionOutcome, JobOutcome, JobStore, WorkerLeaseResult } from '../ports.js';
 import type { AdmissionRecords } from '../records.js';
 import type { ClipAnalysisJob } from '../schema.js';
 import { isTerminal, ReservationLedger } from './ledger.js';
@@ -112,8 +112,7 @@ export class InMemoryJobStore implements JobStore {
   async startAttempt(jobId: string, owner: string, now: number) {
     const job = this.require(jobId);
     if (!holdsLease(job, owner, now) || now >= job.deadlineAt || job.attempts >= MAX_ATTEMPTS) return null;
-    const consent = checkConsent(this.records.subject(job.userId));
-    if (!consent.ok || consent.consentVersion !== job.consentVersion) return 'consent_withdrawn' as const;
+    if (!this.hasJobConsent(job)) return 'consent_withdrawn' as const;
     const attempt = job.attempts + 1;
     this.ledger.commit(job, attempt, now);
     job.attempts = attempt;
@@ -126,24 +125,40 @@ export class InMemoryJobStore implements JobStore {
     return this.ledger.settle(job, attempt, actualCostMicroUsd);
   }
 
-  async release(jobId: string, owner: string, retryAt: number, now: number) {
+  async release(jobId: string, owner: string, retryAt: number, now: number): Promise<WorkerLeaseResult> {
     const job = this.require(jobId);
     if (!holdsLease(job, owner, now)) return false;
+    if (!this.hasJobConsent(job)) {
+      this.finishJob(job, { status: 'failed', reason: 'consent_withdrawn' }, now);
+      return 'consent_withdrawn';
+    }
     job.status = 'queued';
     job.retryAt = retryAt;
     delete job.lease;
     return true;
   }
 
-  async finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {
+  async finish(jobId: string, owner: string, outcome: JobOutcome, now: number): Promise<WorkerLeaseResult> {
     const job = this.require(jobId);
     if (!holdsLease(job, owner, now)) return false;
+    if (!this.hasJobConsent(job)) {
+      outcome = { status: 'failed', reason: 'consent_withdrawn' };
+    }
+    this.finishJob(job, outcome, now);
+    return outcome.status === 'failed' && outcome.reason === 'consent_withdrawn' ? 'consent_withdrawn' : true;
+  }
+
+  private hasJobConsent(job: ClipAnalysisJob): boolean {
+    const consent = checkConsent(this.records.subject(job.userId));
+    return consent.ok && consent.consentVersion === job.consentVersion;
+  }
+
+  private finishJob(job: ClipAnalysisJob, outcome: JobOutcome, now: number): void {
     job.status = outcome.status;
     if (outcome.status === 'succeeded') job.result = outcome.result;
     else job.failureReason = outcome.reason;
     job.finishedAt = now;
     delete job.lease;
-    return true;
   }
 
   async expireOverdue(now: number) {

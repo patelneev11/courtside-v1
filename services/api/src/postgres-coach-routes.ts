@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema } from "@courtside/ai-coach";
 import { z } from "zod";
 import { admissionErrors, secondsToNextUtcMonth, type CoachOptions } from "./ai-coach-routes.js";
+import type { PostgresCoachRunner } from "./db/postgres-coach-runner.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import type { AccountRecord } from "./db/types.js";
 import { created, noContent, ok, parse, requireAdult, route, type Mutate } from "./phase-http.js";
@@ -28,7 +29,7 @@ const storedFeedback = z.object({
 });
 
 export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, limitWithdrawal: (actor: string) => number,
-  termsFor: CoachOptions["termsFor"]) {
+  termsFor: CoachOptions["termsFor"], runner?: Pick<PostgresCoachRunner, "dispatch" | "schedulePurge">) {
   function terms(actor: AccountRecord) {
     requireAdult(actor, "MINOR_AI_COACH_RESTRICTED");
     const configured = termsFor?.(actor);
@@ -90,6 +91,7 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
           }
           throw new ApiError(admissionErrors[result.reason]);
         }
+        runner?.dispatch();
         return accepted(result.jobId);
       }, { limited: true, authorize: async (replay) => {
         await store.lock(ctx.actor.id);
@@ -105,6 +107,7 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
       return mutate(ctx, null, async () => {
         await store.lock(ctx.actor.id);
         await store.drop(ctx.actor.id, id, target);
+        runner?.schedulePurge();
         return noContent;
       });
     })),

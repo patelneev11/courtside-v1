@@ -58,6 +58,7 @@ export interface BookStore {
   listClubs(userId: string): Stored<ConfiguredClub[]>;
   getClub(id: string, userId?: string): Stored<ConfiguredClub | undefined>;
   listClasses(userId: string): Stored<BookingClass[]>;
+  listCoachClasses?(coachId: string): Stored<Array<{ session: ClassSession; visibility: "invite_only" | "discoverable" }>>;
   getClass(id: string, userId: string): Stored<BookingClass | undefined>;
   getClassByCode(code: string): Stored<BookingClass | undefined>;
   rememberSlots(clubId: string, slots: readonly ClubSlot[]): Stored<void>;
@@ -114,6 +115,18 @@ export class MemoryBookStore implements BookStore {
   listClubs() { return [...this.clubs.values()]; }
   getClub(id: string) { return this.clubs.get(id); }
   listClasses() { return [...this.classes.values()].filter((item) => item.discoverable); }
+  listCoachClasses(coachId: string) {
+    return [...this.classes.values()]
+      .filter((item) => item.coachUserId === coachId)
+      .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id))
+      .map((item) => ({
+        session: {
+          id: item.id, coachUserId: item.coachUserId, name: item.name, startsAt: item.startsAt, endsAt: item.endsAt,
+          timezone: item.timezone, currency: item.currency, priceCents: item.priceCents,
+        },
+        visibility: (item.discoverable ? "discoverable" : "invite_only") as "discoverable" | "invite_only",
+      }));
+  }
   getClass(id: string) { return this.classes.get(id); }
   getClassByCode(code: string) { return [...this.classes.values()].find((item) => item.code === code); }
 

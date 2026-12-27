@@ -18,8 +18,17 @@ Use `npm run start -- --web` for browser preview, or `npx expo run:android` /
 `npx expo run:ios` for native development builds. Set `EXPO_PUBLIC_API_URL`
 to a device-reachable HTTPS URL for a remote sandbox or staging API. HTTP
 is allowed only for local development hosts. If unset, the API defaults to
-`http://10.0.2.2:4000` on Android (the emulator's host alias) and
-`http://localhost:4000` on other platforms. Never put secrets in an
+`http://10.0.2.2:3001` on Android (the emulator's host alias) and
+`http://localhost:3001` on iOS. Web uses the app origin. For local Web
+verification, apply the [database migrations and fixtures](../../packages/db/README.md)
+to a disposable PostgreSQL instance and start the
+[standalone API](../../services/api/README.md) on port 3001 with
+`AUTH_URL=http://127.0.0.1:8081`, then run
+`npm run start -- --web --localhost --port 8081` and open
+`http://127.0.0.1:8081` exactly. Metro forwards `/api/v1/` to the
+loopback API without rewriting the browser origin. When hosting a static Web
+export, configure the host to forward `/api/v1/` to the API on the same
+origin; the Metro proxy is development-only. Never put secrets in an
 `EXPO_PUBLIC_*` value.
 
 The auth adapter follows [the Foundation OpenAPI contract](https://github.com/patelneev11/courtside-v1/pull/11):

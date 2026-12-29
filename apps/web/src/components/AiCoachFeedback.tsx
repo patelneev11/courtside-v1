@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Text } from "@courtside/ui/web";
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { api, type ClipFeedback, type ClipHudFrame, type ClipStrokeMarker } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 import { Feedback, Panel, StepTitle, useResource } from "./Phase2";
@@ -13,29 +13,35 @@ const metricName = (joint: string) => joint.replace(/([a-z])([A-Z])/g, "$1 $2").
 const measurement = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const timestamp = (ms: number) => `${(ms / 1_000).toFixed(2)} s`;
 
-function closestFrame(frames: ClipHudFrame[], offset: number) {
+function frameAt(frames: ClipHudFrame[], offset: number) {
   let min = 0, max = frames.length;
   while (min < max) {
     const mid = Math.floor((min + max) / 2);
-    if (frames[mid].offsetMs < offset) min = mid + 1;
+    if (frames[mid].offsetMs <= offset) min = mid + 1;
     else max = mid;
   }
-  const earlier = frames[min - 1], later = frames[min];
-  return !earlier || later && later.offsetMs - offset < offset - earlier.offsetMs ? later : earlier;
+  return frames[min - 1];
 }
 
-function Silhouette({ frame }: { frame: ClipHudFrame }) {
-  const { points } = frame;
-  const xs = points.map((point) => point.x * 100);
-  const ys = points.map((point) => point.y * 100);
-  const left = Math.min(...xs), top = Math.min(...ys);
-  const width = Math.max(...xs) - left, height = Math.max(...ys) - top;
-  return <svg className="cs-clip-overlay" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-    {width > 0 && height > 0 && <svg x={left} y={top} width={width} height={height} viewBox="0 0 100 100">
-      <path className="cs-clip-silhouette" d="M52 8a8 8 0 1 1 16 0 8 8 0 0 1-16 0ZM51 18Q60 15 68 21l13 12 10-10 6 5-12 15q-4 4-8 1l-11-8-5 18 16 14q3 3 1 8l-9 19-12-2 8-20-14-10-14 13-14 15-11-3 15-20 14-19 6-17-14 8-18-7 4-8 15 4Z" />
+const racketHead = ({ points }: ClipHudFrame) => points.find(({ landmark }) => landmark === "racket_head");
+
+function ClipHud({ frame, trace }: { frame?: ClipHudFrame; trace: ClipHudFrame[] }) {
+  const last = trace.at(-1);
+  const point = last && racketHead(last);
+  const speed = frame?.racketHeadSpeedMps;
+  return <>
+    {point && <svg className="cs-clip-overlay" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
+      {trace.length > 1 && <polyline points={trace.map((sample) => {
+        const mark = racketHead(sample)!;
+        return `${mark.x * 100},${mark.y * 100}`;
+      }).join(" ")} vectorEffect="non-scaling-stroke" />}
+      <circle cx={point.x * 100} cy={point.y * 100} r="0.9" />
     </svg>}
-    {points.map(({ landmark, x, y }, index) => <circle key={`${landmark}-${index}`} cx={x * 100} cy={y * 100} r="0.9" />)}
-  </svg>;
+    {frame && (frame.angles.length > 0 || speed != null) && <dl className="cs-clip-live" aria-label="Current frame measurements">
+      {frame.angles.map(({ joint, degrees }) => <div key={joint}><dt>{metricName(joint)}</dt><dd className="cs-metric">{measurement.format(degrees)}°</dd></div>)}
+      {speed != null && <div><dt>Racket head speed</dt><dd className="cs-metric">{measurement.format(speed)} m/s</dd></div>}
+    </dl>}
+  </>;
 }
 
 function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
@@ -45,7 +51,7 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
   const video = useRef<HTMLVideoElement>(null);
   const scrubber = useId();
   const [offset, setOffset] = useState(0);
-  const [showHud, setShowHud] = useState(false);
+  const [showHud, setShowHud] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
   const [videoFailed, setVideoFailed] = useState(() => Date.parse(result.playbackExpiresAt) <= Date.now());
@@ -55,10 +61,49 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
     if (item.offsetMs < offset - 0.5) previous = item;
     if (item.offsetMs > offset + 0.5) { next = item; break; }
   }
-  const frame = closestFrame(frames, offset);
-  const joints = [...new Set(frames.flatMap(({ angles }) => angles.map(({ joint }) => joint)))];
-  const groups = markers.length ? markers.map((marker) => ({ title: phaseName[marker.phase], offsetMs: marker.offsetMs, frame: closestFrame(frames, marker.offsetMs) })) :
-    frame ? [{ title: "Movement", offsetMs: frame.offsetMs, frame }] : [];
+  const frame = frameAt(frames, offset);
+  const joints = useMemo(() => [...new Set(frames.flatMap(({ angles }) => angles.map(({ joint }) => joint)))], [frames]);
+  const groups = useMemo(() => markers.length ? markers.map((marker) => ({
+    title: phaseName[marker.phase], offsetMs: marker.offsetMs, frame: frames.find(({ offsetMs }) => offsetMs === marker.offsetMs),
+  })) : frames.length ? [{ title: "Movement", offsetMs: frames[0].offsetMs, frame: frames[0] }] : [], [frames, markers]);
+  const starts = useMemo(() => markers.filter(({ phase }) => phase === "unit_turn"), [markers]);
+  const hasTrace = useMemo(() => frames.some(racketHead), [frames]);
+  const inRange = frame && offset >= frames[0].offsetMs && offset <= frames[frames.length - 1].offsetMs;
+  const trace: ClipHudFrame[] = [];
+  if (showHud && inRange) {
+    let start = 0;
+    for (const marker of starts) {
+      if (marker.offsetMs > offset) break;
+      start = marker.offsetMs;
+    }
+    for (const sample of frames) {
+      if (sample.offsetMs > offset) break;
+      if (sample.offsetMs < start) continue;
+      if (racketHead(sample)) trace.push(sample);
+      else trace.length = 0;
+    }
+  }
+
+  useEffect(() => {
+    const player = video.current;
+    if (!playing || !player) return;
+    if (!player.requestVideoFrameCallback) {
+      let request: number;
+      const sync = () => {
+        setOffset(player.currentTime * 1_000);
+        request = requestAnimationFrame(sync);
+      };
+      request = requestAnimationFrame(sync);
+      return () => cancelAnimationFrame(request);
+    }
+    let request: number;
+    const sync: VideoFrameRequestCallback = (_, { mediaTime }) => {
+      setOffset(mediaTime * 1_000);
+      request = player.requestVideoFrameCallback(sync);
+    };
+    request = player.requestVideoFrameCallback(sync);
+    return () => player.cancelVideoFrameCallback(request);
+  }, [playing, videoFailed]);
 
   function seek(ms: number) {
     const player = video.current;
@@ -85,10 +130,13 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
       <div className="cs-clip-stage">
         <video ref={video} src={result.playbackUrl} preload="metadata" playsInline aria-label="Analyzed clip"
           onLoadedMetadata={() => setMediaReady(true)}
-          onTimeUpdate={(event) => setOffset(event.currentTarget.currentTime * 1_000)}
+          onTimeUpdate={({ currentTarget }) => {
+            if (currentTarget.paused || !currentTarget.requestVideoFrameCallback) setOffset(currentTarget.currentTime * 1_000);
+          }}
+          onSeeked={({ currentTarget }) => setOffset(currentTarget.currentTime * 1_000)}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
           onError={() => setVideoFailed(true)} />
-        {showHud && !!frame?.points.length && <Silhouette frame={frame} />}
+        {showHud && mediaReady && <ClipHud trace={trace} frame={inRange ? frame : undefined} />}
       </div>
       <div className="cs-field">
         <label htmlFor={scrubber}>Clip position</label>
@@ -96,12 +144,12 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
           disabled={!mediaReady} aria-valuetext={timestamp(offset)} onChange={(event) => seek(event.target.valueAsNumber)} />
       </div>
       <div className="cs-row cs-cta">
-        <Button variant="secondary" onPress={togglePlay}>{playing ? "Pause clip" : "Play clip"}</Button>
+        <Button variant="secondary" disabled={!mediaReady} onPress={togglePlay}>{playing ? "Pause clip" : "Play clip"}</Button>
         <Button variant="secondary" disabled={!mediaReady || !previous} onPress={() => previous && seek(previous.offsetMs)}>Previous frame</Button>
         <Button variant="secondary" disabled={!mediaReady || !next} onPress={() => next && seek(next.offsetMs)}>Next frame</Button>
         {!!frames.length && <span className="cs-tabs"><button type="button" aria-pressed={showHud} onClick={() => setShowHud(!showHud)}>Biomechanical HUD</button></span>}
       </div>
-      {showHud && <Text>The silhouette illustrates an athletic stance; the dots show measured landmarks.</Text>}
+      {showHud && <Text>{hasTrace ? "The trace shows tracked racket-head positions. Body pose isn’t available." : "No racket-head trace is available for this clip."}</Text>}
       {!!markers.length && <div className="cs-row" role="group" aria-label="Stroke phases">
         {markers.map((marker, index) => <Button variant="secondary" disabled={!mediaReady} key={`${marker.phase}-${index}`}
           aria-label={`${phaseName[marker.phase]}, ${timestamp(marker.offsetMs)}`} onPress={() => seek(marker.offsetMs)}>{phaseName[marker.phase]}</Button>)}

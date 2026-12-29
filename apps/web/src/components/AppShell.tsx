@@ -10,7 +10,8 @@ import { Feedback, useResource } from "./Phase2";
 import "./phase2.css";
 
 const navigation = [
-  ["Book", "/book"], ["Play", "/play"], ["Feed", "/feed"], ["AI Coach", "/ai-coach"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
+  ["Home", "/home"], ["Book", "/book"], ["Public Courts", "/public-courts"], ["Challenges", "/play"], ["AI Coach", "/ai-coach"],
+  ["Feed", "/feed"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
 ] as const;
 
 const AccountContext = createContext<Account | null>(null);
@@ -24,7 +25,7 @@ export function AppNav({ account }: { account: Account }) {
     <nav aria-label="Main navigation" className="cs-nav">
       <ul>
         {navigation.filter(([, href]) => (href !== "/coach" || isCoach) &&
-          ((href !== "/play" && href !== "/feed") || isPlayer)).map(([name, href]) => {
+          ((href !== "/play" && href !== "/feed" && href !== "/public-courts") || isPlayer)).map(([name, href]) => {
           const current = pathname === href || pathname.startsWith(href + "/") ||
             (href === "/book" && (pathname.startsWith("/coaches") || pathname.startsWith("/bookings")));
           return <li key={href}><Link href={href} aria-current={current ? "page" : undefined}>{name}</Link></li>;
@@ -43,9 +44,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [expired, router]);
 
   return (
-    <div className="cs-shell">
+    <div className={session.data ? "cs-shell cs-shell-signed-in" : "cs-shell"}>
       <a className="cs-skip cs-link" href="#app-content">Skip to content</a>
-      {session.data && <header className="cs-header"><span>Courtside</span><AppNav account={session.data} /></header>}
+      {session.data && <header className="cs-header"><span className="cs-brand">Courtside</span><AppNav account={session.data} /></header>}
       <ScreenContainer>
         <div id="app-content" className="cs-content cs-stack" tabIndex={-1}>
           {!session.data && <Text variant="display">Courtside</Text>}

@@ -13,6 +13,7 @@ export function PlayLeaderboards({ restricted, eligibility }: { restricted: bool
   const [revision, setRevision] = useState(0);
   return <>
     <Text variant="heading">Leaderboards</Text>
+    <Text>Players are ranked by Courtside Singles Elo, highest first, from verified singles results. Ratings are rounded for display only.</Text>
     <Panel>
       <Text variant="subheading">Leaderboard privacy</Text>
       {restricted ? <Text>Your activity is private.</Text> :

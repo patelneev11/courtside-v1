@@ -13,9 +13,9 @@ import { matchAction, matchDateTime, matchEvent, matchStatus, opponentName, Play
 import { ReportHandoff, type SafetyHandoff } from "./PlaySafety";
 import { competitionRefused, errorCode, PlayNotice, PlayTabs, useKeepFocus } from "./PlayShared";
 
-export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
+export function Play({ initialLeagueId, initialTab = "leagues" }: { initialLeagueId?: string; initialTab?: "leagues" | "challenges" }) {
   const account = useAccount();
-  const [tab, setTab] = useState("leagues");
+  const [tab, setTab] = useState<string>(initialTab);
   const [matchId, setMatchId] = useState<string>();
   const opener = useRef<HTMLElement | null>(null);
   const refreshOnReturn = useRef(false);
@@ -70,7 +70,7 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const otherMatches = items?.filter((match) => match.id !== next?.id) ?? [];
 
   return <div ref={root} className="cs-stack" tabIndex={-1}>
-    <Text variant="display">Play</Text>
+    <Text variant="display">Challenges</Text>
     <PlayNotice resource={overview} loading="Loading Play…" error="We couldn’t load Play." />
     {handoff && <ReportHandoff key={handoff.target.id} handoff={handoff} onDone={() => setHandoff(undefined)} />}
     {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={back} onHidden={hideFixture}
@@ -115,6 +115,14 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
           </Panel>)}
         </section>}
         <PlayTabs key={safetyRevision} label="Play activities" idPrefix="play" value={tab} onChange={setTab} tabs={[
+          { id: "challenges", label: "Challenges", content: <Panel>
+            <Text variant="heading">Community challenges</Text>
+            <Text>Challenge listings and joining or leaving challenges aren’t available yet.</Text>
+            <div className="cs-cta"><Button variant="secondary" onPress={() => {
+              setTab("leaderboards");
+              document.getElementById("play-tab-leaderboards")?.focus();
+            }}>Browse live leaderboards</Button></div>
+          </Panel> },
           { id: "leagues", label: "Leagues", content: <PlayLeagues initialLeagueId={initialLeagueId} restricted={restricted} /> },
           { id: "gauntlet", label: "Gauntlet", content: <PlayGauntlet onOpenMatch={openMatch} onHidden={hideFixture} /> },
           { id: "leaderboards", label: "Leaderboards", content: <PlayLeaderboards restricted={restricted} eligibility={matches} /> },

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cvClipHudSchema } from './cv-hud-contract.js';
 import { MAX_HUD_STROKES, MAX_SWING_POINTS_PER_STROKE } from './limits.js';
 
 const id = z.string().min(1).max(200);
@@ -67,15 +68,16 @@ export const feedbackCodesSchema = z.array(z.enum([
 ])).min(1).max(10);
 
 export const providerResultShape = z.strictObject({
-  strokes: z.array(strokeSchema).min(1).max(MAX_HUD_STROKES),
+  strokes: z.array(strokeSchema).max(MAX_HUD_STROKES),
   feedback: z.array(z.string().min(1).max(300)).min(1).max(10),
-});
+  hud: cvClipHudSchema.optional(),
+}).refine(({ strokes, hud }) => strokes.length > 0 || hud !== undefined);
 
-export const providerResultSchema = providerResultShape.extend({ feedback: feedbackCodesSchema });
+export const providerResultSchema = providerResultShape.safeExtend({ feedback: feedbackCodesSchema });
 
 export type ProviderResult = z.infer<typeof providerResultSchema>;
 
-export const clipAnalysisResultSchema = providerResultShape.extend({
+export const clipAnalysisResultSchema = providerResultShape.safeExtend({
   feedback: z.array(z.literal(Object.values(FEEDBACK_TEMPLATES))).min(1).max(10),
   safety: z.strictObject({
     statedInjuryCount: count.max(10),

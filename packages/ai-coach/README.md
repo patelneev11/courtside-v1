@@ -45,36 +45,43 @@ This package does not supply production storage signing, a product upload-to-fil
 
 ## Local pose analysis and Jarvis HUD
 
-Install Python 3.10+ and the local analyzer dependencies in the Python environment used by the worker:
+Run as a non-root user on x86-64 or arm64 Linux with Landlock ABI 3 or later and
+`libseccomp.so.2`. Install Python 3.10+ and the analyzer dependencies:
 
 ```sh
 python3 -m pip install -r packages/ai-coach/python/requirements.txt
-python3 packages/ai-coach/python/pose_analyzer.py --video /path/to/clip.mp4 \
+COURTSIDE_POSE_MODEL_PATH=/path/to/pose_landmarker_lite.task \
+  python3 packages/ai-coach/python/pose_analyzer.py --video /path/to/clip.mp4 \
   --render-hud /path/to/overlay.mp4 --render-screenshots /path/to/keyframes
 ```
 
-The only first-run network request is the pinned MediaPipe Lite model download from Google to
-`~/.cache/courtside-ai-coach/`. For a network-isolated decoder, pre-provision the model and set
-`COURTSIDE_POSE_MODEL_PATH` or the provider's `modelPath`. Video bytes and injury text are never sent
-to the model host. The decoder accepts local regular files, with 50 MiB, 60-second, 4K-area and
-3,600-sample limits; use a separate worker with OS-level memory and CPU isolation for untrusted uploads.
-Set `--max-fps` (or `maxFps` in the provider) between 5 and 60; lower source frame rates lack the
-temporal resolution needed to estimate stroke phases and return `insufficient_frame_rate`.
+The decoder does not fetch models. Pre-provision MediaPipe Pose Landmarker Lite at
+`~/.cache/courtside-ai-coach/pose_landmarker_lite.task` (checked against the pinned digest), or pass
+a trusted local model with `COURTSIDE_POSE_MODEL_PATH` or the provider's `modelPath`.
+The decoder accepts local regular files, with 50 MiB, 60-second, 4K-area and 3,600-frame limits;
+it applies seccomp network restrictions, Landlock file restrictions and OS resource limits before decoding.
+It analyzes every decoded frame. Optional `--max-fps` / `maxFps` (5–120) rejects sources over the
+specified rate rather than resampling. Sources below 5 FPS return `insufficient_frame_rate`.
 
 - Inject `LocalCvClipProvider` into the existing worker. The server-owned
   `resolveVideoPath(uploadId)` must return only a local file materialized from the verified upload,
-  never a request-supplied path. Do not fall back to `MockClipProvider` for absent video.
+  never a request-supplied path. Configure `allowedRoot` for the server-owned staging area and return
+  `{ path, contentType }` to check the verified MIME type against the file signature. The provider
+  copies the clip into its own private temporary directory and removes it after the child exits.
+  Do not fall back to `MockClipProvider` for absent video.
 - `analyzeClipVideo` is a lower-level analyzer for a clip whose access and processing consent the
   caller has already checked. It returns `no_video_uploaded` for an absent path; the worker adapter
   instead fails with `no_video_uploaded`. Missing pose or sufficient stroke evidence also fails closed.
-- `JarvisHudPayload` contains sampled frame offsets in milliseconds, normalized landmarks, named
-  angles, nullable racket-head speed, an extrapolated arc, phase markers, measurements, and safety.
-  `toOpenApiClipHud` returns precisely the OpenAPI `durationMs`, `frames`, and `markers` fields.
-  The current provider port persists stroke results only. Serving all frame telemetry requires an
-  integration that stores and serves this projection rather than reconstructing HUD from swing paths.
-- Angles are estimated from MediaPipe's world landmarks. Shoulder/hip yaw are unsigned relative to
-  the camera plane; knee flexion is zero at full extension. Racket speed and contact height use a
-  1.75 m body-scale approximation. The analyzer does not detect the racket or ball independently:
-  contact is a speed-peak estimate, and stroke labels are heuristic. Occlusion, camera angle, cuts,
+- `toOpenApiClipHud` projects the exact `cv_v1` fields: video metadata, indexed COCO pose frames,
+  timestamped stroke phases and biomechanics, plus legacy `durationMs`, `frames` and `markers`.
+  The local provider saves this projection as `result.hud` in the package worker and exposes it
+  through `createClipApi().feedback()`. The separate HTTP service still needs storage and serving
+  integration. Local results omit legacy strokes because those require numerical physical metrics.
+- Angles are estimated from MediaPipe's world landmarks. CV hip/shoulder rotation is relative
+  to the detected stance reference; knee flexion is zero at full extension. The renderer traces
+  the observed wrist, not a synthetic racket. Contact is a wrist motion peak, not verified ball
+  impact; stroke labels are heuristic. Physical measurements and kinetic-chain timing remain
+  unavailable without sufficient tracking/calibration evidence. Occlusion, camera angle, cuts,
   multiple players, and slow-motion can all reduce reliability. Confidence measures retained landmark
-  visibility/presence, not stroke accuracy. Rendered video is silent and uses the source nominal FPS.
+  visibility/presence, not stroke accuracy. Exports are re-encoded from pixels without copying
+  source metadata or audio; files are published by atomic rename. Video uses the source nominal FPS.

@@ -1,5 +1,7 @@
 from bisect import bisect_left
 from collections import defaultdict
+import os
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -18,7 +20,7 @@ ANGLES = {
 }
 
 
-def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, phases, playback_offset):
+def draw(image, frame, confidence, hud, offset, stroke, trail, phases, playback_offset):
     h, w = image.shape[:2]
     u = min(w / 960, h / 540)
     px = lambda n: round(n * u)
@@ -54,17 +56,10 @@ def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, 
     for name in {name for connection in hud["skeletonConnections"] for name in connection}:
         if name in points:
             cv2.circle(image, points[name], px(3), CYAN, -1, cv2.LINE_AA)
-    if "racket_head" in points and stroke:
-        cv2.circle(image, points["racket_head"], px(5), CYAN, px(2), cv2.LINE_AA)
     for (a, t0), (b, t1) in zip(motion, motion[1:]):
         if t1 - t0 <= max(100, 1750 / hud["fps"]):
             intensity = 0.35 + 0.65 * max(0, 1 - (offset - t1) / 650)
             line(a, b, tuple(round(c * intensity) for c in CYAN), 3)
-    if nearest_contact and abs(offset - nearest_contact[0]) <= 280:
-        cx, cy = coord(nearest_contact[1])
-        cv2.circle(image, (cx, cy), px(17), AMBER, px(2), cv2.LINE_AA)
-        for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
-            line((cx+dx*px(12), cy+dy*px(12)), (cx+dx*px(23), cy+dy*px(23)), AMBER)
 
     m = px(16)
     panel(m, m, px(226), px(126))
@@ -95,13 +90,11 @@ def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, 
             line((x + px(12), y + px(7)), (x + px(12 + 190 * min(value / 180, 1)), y + px(7)), TEAL, 2)
     y = m + px(211)
     speed = frame["racketHeadSpeedMps"] if frame else None
-    label("RACKET EST.", x + px(12), y, MUTED, 0.37)
+    label("RACKET SPEED", x + px(12), y, MUTED, 0.37)
     label(f"{speed:.1f} m/s" if speed is not None else "--", x + px(141), y, WHITE, 0.40)
     line((x + px(12), y + px(8)), (x + px(202), y + px(8)), (93, 75, 32), 4)
     if speed is not None:
         line((x + px(12), y + px(8)), (x + px(12 + 190 * min(speed / 20, 1)), y + px(8)), CYAN, 4)
-    if stroke:
-        label(f"CONTACT EST.   {stroke['contactPointHeightCm']:.0f} cm", x + px(12), m + px(249), AMBER, 0.40)
 
     y = h - m - px(62)
     panel(m, y, w - 2 * m, px(62))
@@ -128,7 +121,7 @@ def render_frames(source, fps, duration, screenshot_times, export_video):
     index = 0
     for offset, image in source:
         if export_video and previous is not None:
-            while (time := index * 1000 / fps) < duration and round(time) < offset:
+            while (time := index * 1000 / fps) < duration and round(time) < round(offset):
                 yield round(time), *previous, True
                 index += 1
         if offset in screenshot_times:
@@ -141,23 +134,28 @@ def render_frames(source, fps, duration, screenshot_times, export_video):
 
 
 def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, video_frames):
-    if screenshots:
-        screenshots.mkdir(parents=True, exist_ok=True)
-    offsets = [frame["offsetMs"] for frame in hud["frames"]]
+    compatibility_frames = {frame["offsetMs"]: frame for frame in hud["frames"]}
+    source_frames = {frame.timestamp: frame for frame in raw_frames}
     arc = hud["swingArc"]
     arc_times = [point["offsetMs"] for point in arc]
     stroke_times = [s["phases"][0]["atMs"] for s in hud["strokes"]]
-    contacts = [(s["phases"][1]["atMs"], s["swingPath"]) for s in hud["strokes"]]
-    contacts = [(t, next(p for p in points if p["atMs"] == t)) for t, points in contacts]
     markers = defaultdict(list)
-    for marker in hud["markers"]:
-        markers[marker["offsetMs"]].append(marker["phase"])
-    screenshot_times = {p["atMs"]: p["name"] for p in hud["strokes"][0]["phases"]} if screenshots else {}
+    for marker in hud["strokePhases"]:
+        markers[marker["timestampMs"]].append(marker["phase"])
+    screenshot_times = {p["timestampMs"]: p["phase"] for p in hud["strokePhases"][:3]} if screenshots else {}
     capture = open_video(path)
     writer = None
+    pending = {}
+
+    def stage(destination):
+        staged = destination.with_name(f".{uuid4().hex}{destination.suffix}")
+        os.close(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        pending[destination] = staged
+        return staged
+
     try:
         source = video_frames(capture, source_fps, hud["durationMs"])
-        for playback_offset, offset, image, export_frame in render_frames(
+        for playback_offset, timestamp, image, export_frame in render_frames(
             source, source_fps, hud["durationMs"], screenshot_times, bool(output),
         ):
             source_h, source_w = image.shape[:2]
@@ -166,26 +164,31 @@ def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, v
             width, height = (max(2, round(n * factor / 2) * 2) for n in (source_w, source_h))
             image = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
             if export_frame and writer is None:
-                writer = cv2.VideoWriter(str(output), cv2.VideoWriter_fourcc(*"mp4v"), source_fps, (width, height))
+                writer = cv2.VideoWriter(str(stage(output)), cv2.VideoWriter_fourcc(*"mp4v"), source_fps, (width, height))
                 if not writer.isOpened():
                     raise OSError("could not write overlay video")
-            i = bisect_left(offsets, offset)
-            if i == len(offsets) or (i > 0 and offset - offsets[i - 1] < offsets[i] - offset):
-                i -= 1
-            frame = hud["frames"][i]
+            raw = source_frames[timestamp]
+            offset = raw.offset
+            frame = compatibility_frames[offset]
             s = bisect_left(stroke_times, offset + 1) - 1
             stroke = hud["strokes"][s] if s >= 0 and hud["strokes"][s]["phases"][-1]["atMs"] >= offset else None
             trail_start = max(offset - 650, stroke["phases"][0]["atMs"]) if stroke else offset
             trail = arc[bisect_left(arc_times, trail_start):bisect_left(arc_times, offset + 1)] if stroke else []
-            nearest = min(contacts, key=lambda item: abs(item[0] - offset))
-            overlay = draw(image, frame, raw_frames[i].confidence, hud, offset, stroke, trail, nearest, markers[offset],
+            overlay = draw(image, frame, raw.confidence, hud, offset, stroke, trail, markers[timestamp],
                            playback_offset)
             if export_frame:
                 writer.write(overlay)
             else:
-                if not cv2.imwrite(str(screenshots / (screenshot_times[offset] + ".png")), overlay):
+                if not cv2.imwrite(str(stage(screenshots / (screenshot_times[timestamp] + ".png"))), overlay):
                     raise OSError("could not write overlay screenshot")
+        if writer is not None:
+            writer.release()
+            writer = None
+        for destination, staged in pending.items():
+            os.replace(staged, destination)
     finally:
         capture.release()
         if writer is not None:
             writer.release()
+        for staged in pending.values():
+            staged.unlink(missing_ok=True)

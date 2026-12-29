@@ -64,7 +64,19 @@ it('keeps COPPA, consent and reservation caps ahead of local analysis', async ()
 });
 
 it('accepts frame-synced HUD measurements only when all values and offsets fit the contract', () => {
+  const unavailable = { measurementStatus: 'unavailable', value: null };
   const hud = {
+    schemaVersion: 'cv_v1',
+    videoMetadata: { durationMs: 300, width: 640, height: 480, fps: 10, frameCount: 3, supportsByteRanges: true },
+    poseFrames: [0, 100, 210.5].map((timestampMs, frameIndex) => ({
+      frameIndex, timestampMs, landmarks: frameIndex === 1 ? [{ name: 'left_knee', x: 0.5, y: 0.8, confidence: 0.8 }] : [],
+    })),
+    strokePhases: [{ frameIndex: 1, timestampMs: 100, phase: 'contact', confidence: 0.8 }],
+    biomechanics: {
+      hipRotationDeg: unavailable, shoulderRotationDeg: unavailable, elbowExtensionDeg: unavailable,
+      kneeBendDeg: { measurementStatus: 'measured', value: 45, frameIndex: 1 },
+      contactPointHeightM: unavailable, tossOffsetM: unavailable, kineticChainTiming: unavailable, racketHeadSpeedMps: unavailable,
+    },
     durationMs: 300, frames: [{
       offsetMs: 100, points: [{ landmark: 'left_knee', x: 0.5, y: 0.8 }],
       angles: [{ joint: 'kneeBendDeg', degrees: 45 }], racketHeadSpeedMps: null,
@@ -74,5 +86,11 @@ it('accepts frame-synced HUD measurements only when all values and offsets fit t
   expect(clipHudSchema.safeParse({ ...hud, markers: [{ offsetMs: 300, phase: 'contact' }] }).success).toBe(false);
   expect(clipHudSchema.safeParse({
     ...hud, frames: [{ ...hud.frames[0], racketHeadSpeedMps: -1 }],
+  }).success).toBe(false);
+  expect(clipHudSchema.safeParse({
+    ...hud, videoMetadata: { ...hud.videoMetadata, frameCount: 3601 },
+  }).success).toBe(false);
+  expect(clipHudSchema.safeParse({
+    ...hud, biomechanics: { ...hud.biomechanics, contactPointHeightM: { ...unavailable, value: 1 } },
   }).success).toBe(false);
 });

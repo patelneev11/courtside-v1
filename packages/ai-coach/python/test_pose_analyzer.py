@@ -1,7 +1,12 @@
 import subprocess
+import hashlib
+import json
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -31,7 +36,84 @@ class SamplingRateTest(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("--max-fps must be between 5 and 60", result.stderr)
+        self.assertIn("--max-fps must be between 5 and 120", result.stderr)
+
+
+class AdrContractTest(unittest.TestCase):
+    def test_uses_fractional_presentation_times_and_rejects_frame_overflow(self):
+        class Capture:
+            def __init__(self, timestamps):
+                self.timestamps = iter(timestamps)
+
+            def read(self):
+                self.timestamp = next(self.timestamps, None)
+                return self.timestamp is not None, "image"
+
+            def get(self, _):
+                return self.timestamp
+
+        with patch.object(pose_analyzer, "cv2", SimpleNamespace(CAP_PROP_POS_MSEC=0), create=True):
+            self.assertEqual(
+                [t for t, _ in pose_analyzer.video_frames(Capture([100, 134.25, 280.5]), 30, 300)],
+                [0, 34.25, 180.5],
+            )
+            self.assertEqual(list(pose_analyzer.video_frames(Capture([]), 30, 300)), [])
+            with self.assertRaisesRegex(pose_analyzer.AnalysisError, "video_limit_exceeded"):
+                list(pose_analyzer.video_frames(Capture(range(3601)), 30, 60_000))
+
+    def test_missing_model_fails_closed_without_creating_cache(self):
+        with TemporaryDirectory() as home, patch.dict("os.environ", {}, clear=True):
+            with patch.object(Path, "home", return_value=Path(home)):
+                with self.assertRaisesRegex(pose_analyzer.AnalysisError, "analyzer_unavailable"):
+                    pose_analyzer.model_file()
+                self.assertEqual(list(Path(home).iterdir()), [])
+            model = Path(home) / "local.task"
+            model.write_bytes(b"pre-provisioned")
+            with patch.dict("os.environ", {"COURTSIDE_POSE_MODEL_PATH": str(model)}):
+                with self.assertRaisesRegex(pose_analyzer.AnalysisError, "analyzer_unavailable"):
+                    pose_analyzer.model_file()
+                with patch.object(pose_analyzer, "MODEL_SHA256", hashlib.sha256(model.read_bytes()).hexdigest()):
+                    self.assertEqual(pose_analyzer.model_file(), str(model))
+
+    def test_cli_rejects_remote_url_and_local_playlist_before_native_decode(self):
+        with TemporaryDirectory() as home:
+            playlist = Path(home) / "video.mp4"
+            playlist.write_text("#EXTM3U\nhttps://example.invalid/segment", encoding="utf-8")
+            for source in (str(playlist), "https://example.invalid/video.mp4"):
+                result = subprocess.run(
+                    [sys.executable, pose_analyzer.__file__, "--video", source],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(json.loads(result.stdout), {"error": "invalid_video"})
+
+    def test_decoder_sandbox_blocks_sockets_and_unapproved_reads(self):
+        result = subprocess.run(
+            [sys.executable, "-c", """
+import socket
+from decoder_sandbox import limit_resources, restrict_files
+limit_resources()
+restrict_files(("/dev/urandom",))
+for operation in (socket.socket, lambda: open("/etc/passwd")):
+    try:
+        operation()
+    except PermissionError:
+        continue
+    raise AssertionError("sandbox allowed prohibited access")
+with open("/dev/urandom", "rb") as permitted:
+    assert permitted.read(1)
+"""],
+            cwd=Path(pose_analyzer.__file__).parent, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_physical_metrics_are_unavailable_even_with_measured_joint_angles(self):
+        result = pose_analyzer.biomechanics(
+            [{"hipTurnDeg": 10}, {"hipTurnDeg": 40, "kneeBendDeg": 20}],
+            [{"frameIndex": 0}, {"frameIndex": 1}],
+        )
+        self.assertEqual(result["hipRotationDeg"], {"measurementStatus": "measured", "value": 30, "frameIndex": 1})
+        for key in ("contactPointHeightM", "tossOffsetM", "kineticChainTiming", "racketHeadSpeedMps"):
+            self.assertEqual(result[key], {"measurementStatus": "unavailable", "value": None})
 
 
 if __name__ == "__main__":

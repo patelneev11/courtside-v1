@@ -1,52 +1,15 @@
 import { z } from 'zod';
 import { feedbackMatchesInjuryPolicy } from './safety.js';
-import { providerResultSchema } from './schema.js';
+import { feedbackCodesSchema, strokeSchema } from './schema.js';
+import { cocoLandmarkSchema, cvClipHudShape, cvTimelineFits, type ClipHud } from './cv-hud-contract.js';
+
+export {
+  clipHudSchema, cvClipHudSchema, clipHudPointSchema, clipHudAngleSchema, clipHudFrameSchema, clipStrokeMarkerSchema,
+  type ClipHud, type CvClipHud, type ClipHudPoint, type ClipHudAngle, type ClipHudFrame, type ClipStrokeMarker,
+} from './cv-hud-contract.js';
 
 const offset = z.number().int().nonnegative();
 const coordinate = z.number().finite().min(0).max(1);
-
-export const clipHudPointSchema = z.strictObject({
-  landmark: z.string().min(1),
-  x: coordinate,
-  y: coordinate,
-});
-
-export const clipHudAngleSchema = z.strictObject({
-  joint: z.string().min(1),
-  degrees: z.number().finite().min(0).max(360),
-});
-
-export const clipHudFrameSchema = z.strictObject({
-  offsetMs: offset,
-  points: z.array(clipHudPointSchema).max(64),
-  angles: z.array(clipHudAngleSchema).max(32),
-  racketHeadSpeedMps: z.number().finite().nonnegative().nullable(),
-});
-
-export const clipStrokeMarkerSchema = z.strictObject({
-  offsetMs: offset,
-  phase: z.enum(['unit_turn', 'contact', 'follow_through']),
-});
-
-const clipHudShape = z.strictObject({
-  durationMs: z.number().int().positive(),
-  frames: z.array(clipHudFrameSchema).max(3600),
-  markers: z.array(clipStrokeMarkerSchema).max(256),
-});
-
-function offsetsFit({ durationMs, frames, markers }: z.infer<typeof clipHudShape>) {
-  return frames.every((frame, i) => frame.offsetMs < durationMs &&
-    (i === 0 || frame.offsetMs > frames[i - 1]!.offsetMs)) &&
-    markers.every((marker) => marker.offsetMs < durationMs);
-}
-
-export const clipHudSchema = clipHudShape.refine(offsetsFit, 'Invalid frame or marker offsets');
-
-export type ClipHudPoint = z.infer<typeof clipHudPointSchema>;
-export type ClipHudAngle = z.infer<typeof clipHudAngleSchema>;
-export type ClipHudFrame = z.infer<typeof clipHudFrameSchema>;
-export type ClipStrokeMarker = z.infer<typeof clipStrokeMarkerSchema>;
-export type ClipHud = z.infer<typeof clipHudSchema>;
 
 export const JARVIS_SKELETON_CONNECTIONS = [
   ['left_shoulder', 'right_shoulder'], ['left_hip', 'right_hip'],
@@ -55,10 +18,9 @@ export const JARVIS_SKELETON_CONNECTIONS = [
   ['left_elbow', 'left_wrist'], ['right_elbow', 'right_wrist'],
   ['left_hip', 'left_knee'], ['right_hip', 'right_knee'],
   ['left_knee', 'left_ankle'], ['right_knee', 'right_ankle'],
-  ['left_ankle', 'left_foot_index'], ['right_ankle', 'right_foot_index'],
 ] as const;
 
-export const jarvisHudPayloadSchema = clipHudShape.extend({
+export const jarvisHudPayloadSchema = cvClipHudShape.extend({
   status: z.literal('analyzed'),
   fps: z.number().finite().positive(),
   width: z.number().int().positive(),
@@ -66,17 +28,19 @@ export const jarvisHudPayloadSchema = clipHudShape.extend({
   analyzedFrames: z.number().int().positive().max(3600),
   detectedPoseFrames: z.number().int().positive().max(3600),
   meanPoseConfidence: coordinate,
-  strokes: providerResultSchema.shape.strokes,
+  strokes: z.array(strokeSchema.omit({ contactPointHeightCm: true, racketHeadSpeedKph: true })).max(64),
   swingArc: z.array(z.strictObject({ offsetMs: offset, x: coordinate, y: coordinate })).max(3600),
-  skeletonConnections: z.array(z.tuple([z.string().min(1), z.string().min(1)])).max(64),
-  feedback: providerResultSchema.shape.feedback,
+  skeletonConnections: z.array(z.tuple([cocoLandmarkSchema, cocoLandmarkSchema])).max(64),
+  feedback: feedbackCodesSchema,
   safety: z.strictObject({
     statedInjuryCount: z.number().int().min(0).max(10),
     professionalReferral: z.boolean(),
   }),
-}).refine(offsetsFit, 'Invalid frame or marker offsets')
-  .refine(({ analyzedFrames, frames, detectedPoseFrames }) => analyzedFrames === frames.length &&
-    detectedPoseFrames === frames.filter((frame) => frame.points.length > 0).length, 'Invalid frame counts')
+}).refine(cvTimelineFits, 'Invalid CV playback timeline')
+  .refine(({ analyzedFrames, poseFrames, detectedPoseFrames, fps, width, height, videoMetadata }) =>
+    fps === videoMetadata.fps && width === videoMetadata.width && height === videoMetadata.height &&
+    analyzedFrames === poseFrames.length &&
+    detectedPoseFrames === poseFrames.filter((frame) => frame.landmarks.length > 0).length, 'Invalid frame counts or metadata')
   .refine(({ durationMs, strokes, markers, swingArc, frames }) => {
     const offsets = new Set(frames.map((frame) => frame.offsetMs));
     const phases = strokes.flatMap((stroke) => stroke.phases);
@@ -107,6 +71,7 @@ export function emptyJarvisHudState(): NoVideoHudState {
 }
 
 export function toOpenApiClipHud(payload: JarvisHudPayload): ClipHud {
-  const { durationMs, frames, markers } = jarvisHudPayloadSchema.parse(payload);
-  return { durationMs, frames, markers };
+  const { durationMs, frames, markers, schemaVersion, videoMetadata, poseFrames, strokePhases, biomechanics } =
+    jarvisHudPayloadSchema.parse(payload);
+  return { durationMs, frames, markers, schemaVersion, videoMetadata, poseFrames, strokePhases, biomechanics };
 }

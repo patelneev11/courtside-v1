@@ -1,19 +1,21 @@
 import { execFile } from 'node:child_process';
 import { addAbortListener } from 'node:events';
-import { realpath, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, mkdtemp, open, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { readUntrusted } from '../boundary.js';
 import { emptyJarvisHudState, jarvisHudPayloadSchema, toOpenApiClipHud, type NoVideoHudState } from '../hud.js';
-import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_PROVIDER_RESULT_BYTES } from '../limits.js';
+import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_CV_PROVIDER_RESULT_BYTES } from '../limits.js';
 import { ProviderError, type ClipProvider, type ProviderInput } from '../ports.js';
 import { feedbackMatchesInjuryPolicy } from '../safety.js';
 import { providerResultSchema } from '../schema.js';
 
 const DEFAULT_SCRIPT = fileURLToPath(new URL('../../python/pose_analyzer.py', import.meta.url));
-const MAX_ANALYZER_BYTES = 16 * 1024 * 1024;
-const resultSchema = z.strictObject({ providerResult: providerResultSchema, jarvisHud: jarvisHudPayloadSchema });
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const resultSchema = z.strictObject({ jarvisHud: jarvisHudPayloadSchema });
 const errorSchema = z.strictObject({ error: z.enum([
   'no_video_uploaded', 'invalid_video', 'video_limit_exceeded', 'no_pose_detected', 'no_stroke_detected',
   'analyzer_unavailable', 'insufficient_frame_rate',
@@ -24,27 +26,98 @@ interface CvOptions {
   scriptPath?: string;
   maxFps?: number;
   modelPath?: string;
+  allowedRoot?: string;
 }
 
 export interface LocalCvClipProviderOptions extends CvOptions {
-  resolveVideoPath: (uploadId: string) => Promise<string | null> | string | null;
+  resolveVideoPath: (uploadId: string) => Promise<ResolvedVideo | null> | ResolvedVideo | null;
 }
+
+type ResolvedVideo = string | { path: string; contentType: string };
 
 export interface AnalyzeClipVideoOptions extends CvOptions {
   videoPath?: string | null;
+  contentType?: string;
   statedInjuriesCount?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
 
-async function localFile(path: string | null | undefined) {
-  if (!path?.trim()) return null;
+async function withStagedVideo<T>(
+  video: ResolvedVideo | null | undefined, allowedRoot: string | undefined, signal: AbortSignal,
+  analyze: (path: string) => Promise<T>,
+): Promise<T> {
+  const { path, contentType } = typeof video === 'string' ? { path: video, contentType: undefined } : video ?? {};
+  if (!path?.trim()) throw new ProviderError('no_video_uploaded', false);
+  const invalid = () => new ProviderError('invalid_video', false);
+  if (/^(?:[a-z][a-z\d+.-]*:|#EXTM3U)/i.test(path.trim())) throw invalid();
+  const absolute = resolve(path);
+  const root = allowedRoot === undefined ? undefined : resolve(allowedRoot);
+  const withinRoot = (candidate: string) => {
+    if (!root) return true;
+    const rel = relative(root, candidate);
+    return !!rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+  };
+  if (!withinRoot(absolute)) throw invalid();
+  let directory: string | undefined;
   try {
-    const absolute = await realpath(resolve(path));
-    return (await stat(absolute)).isFile() ? absolute : null;
+    const ancestors: string[] = [];
+    for (let entry = absolute; dirname(entry) !== entry; entry = dirname(entry)) ancestors.unshift(entry);
+    for (const entry of ancestors) {
+      if ((await lstat(entry)).isSymbolicLink()) throw invalid();
+    }
+    const source = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let staged: string;
+    try {
+      if (await realpath(`/proc/self/fd/${source.fd}`) !== absolute) throw invalid();
+      const before = await source.stat({ bigint: true });
+      if (!before.isFile() || before.size < 12n) throw invalid();
+      if (before.size > MAX_VIDEO_BYTES) throw new ProviderError('video_limit_exceeded', false);
+      const header = Buffer.alloc(12);
+      if ((await source.read(header, 0, header.length, 0)).bytesRead !== header.length) throw invalid();
+      const extension = header.toString('ascii', 4, 8) === 'ftyp' ? 'mp4'
+        : header.readUInt32BE(0) === 0x1a45dfa3 ? 'webm'
+          : header.toString('ascii', 0, 4) === 'OggS' ? 'ogv'
+            : header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'AVI ' ? 'avi' : null;
+      if (!extension) throw invalid();
+      const containerTypes = {
+        mp4: ['video/mp4', 'video/quicktime'],
+        webm: ['video/webm', 'video/x-matroska'],
+        ogv: ['video/ogg'],
+        avi: ['video/x-msvideo', 'video/avi'],
+      };
+      if (contentType !== undefined && !containerTypes[extension].includes(contentType)) throw invalid();
+      signal.throwIfAborted();
+      directory = await mkdtemp(join(tmpdir(), 'courtside-cv-job-'));
+      staged = join(directory, `clip.${extension}`);
+      const output = await open(staged, 'wx', 0o600);
+      try {
+        const bytes = Buffer.alloc(64 * 1024);
+        for (let offset = 0; offset < Number(before.size);) {
+          signal.throwIfAborted();
+          const { bytesRead } = await source.read(bytes, 0, Math.min(bytes.length, Number(before.size) - offset), offset);
+          if (!bytesRead || (offset === 0 && !bytes.subarray(0, header.length).equals(header))) throw invalid();
+          await output.writeFile(bytes.subarray(0, bytesRead));
+          offset += bytesRead;
+        }
+        const after = await source.stat({ bigint: true });
+        if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw invalid();
+      } finally {
+        await output.close();
+      }
+    } finally {
+      await source.close();
+    }
+    signal.throwIfAborted();
+    return await analyze(staged);
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
-    throw new ProviderError('invalid_video', false);
+    if (error instanceof ProviderError || signal.aborted) throw error;
+    if (!directory && ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new ProviderError('no_video_uploaded', false);
+    }
+    throw invalid();
+  } finally {
+    if (directory) await rm(directory, { recursive: true, force: true });
   }
 }
 
@@ -75,28 +148,32 @@ async function bounded<T>(
 async function runAnalyzer(
   options: AnalyzeClipVideoOptions, path: string, signal: AbortSignal, durationMs?: number,
 ) {
-  const { pythonBin = 'python3', scriptPath = DEFAULT_SCRIPT, modelPath, maxFps = 15, statedInjuriesCount = 0 } = options;
-  if (!Number.isFinite(maxFps) || maxFps < 5 || maxFps > 60 ||
+  const { pythonBin = 'python3', scriptPath = DEFAULT_SCRIPT, modelPath, maxFps, statedInjuriesCount = 0 } = options;
+  if ((maxFps !== undefined && (!Number.isFinite(maxFps) || maxFps < 5 || maxFps > 120)) ||
     !Number.isInteger(statedInjuriesCount) || statedInjuriesCount < 0 || statedInjuriesCount > 10) {
     throw new ProviderError('invalid_analyzer_options', false);
   }
   const args = [
-    resolve(scriptPath), '--video', path, '--max-fps', String(maxFps),
+    resolve(scriptPath), '--video', path, ...(maxFps === undefined ? [] : ['--max-fps', String(maxFps)]),
     '--stated-injuries-count', String(statedInjuriesCount),
     ...(durationMs === undefined ? [] : ['--clip-duration-ms', String(durationMs)]),
   ];
   const stdout = await new Promise<string>((fulfill, reject) => {
-    execFile(pythonBin, args, {
-      signal, killSignal: 'SIGKILL', maxBuffer: MAX_ANALYZER_BYTES,
+    let aborted = false;
+    const child = execFile(pythonBin, args, {
+      killSignal: 'SIGKILL', maxBuffer: MAX_CV_PROVIDER_RESULT_BYTES,
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        PYTHONDONTWRITEBYTECODE: '1',
         COURTSIDE_POSE_MODEL_PATH: modelPath ? resolve(modelPath) : process.env.COURTSIDE_POSE_MODEL_PATH,
       },
     }, (error, output) => {
-      if (error) reject(new ProviderError('analyzer_unavailable', false));
+      listener[Symbol.dispose]();
+      if (error || aborted) reject(new ProviderError('analyzer_unavailable', false));
       else fulfill(output);
     });
+    const listener = addAbortListener(signal, () => { aborted = true; child.kill('SIGKILL'); });
   });
   let decoded: unknown;
   try {
@@ -108,28 +185,26 @@ async function runAnalyzer(
   if (failure.success) throw new ProviderError(failure.data.error, false);
   const parsed = resultSchema.safeParse(decoded);
   if (!parsed.success) throw new ProviderError('invalid_analyzer_result', false);
-  const { providerResult, jarvisHud } = parsed.data;
-  const serialized = JSON.stringify(providerResult);
-  if (Buffer.byteLength(serialized) > MAX_PROVIDER_RESULT_BYTES ||
+  const { jarvisHud } = parsed.data;
+  const openApiHud = toOpenApiClipHud(jarvisHud);
+  const providerResult = providerResultSchema.parse({ strokes: [], feedback: jarvisHud.feedback, hud: openApiHud });
+  if (Buffer.byteLength(JSON.stringify(providerResult)) > MAX_CV_PROVIDER_RESULT_BYTES ||
     (durationMs !== undefined && jarvisHud.durationMs > durationMs) ||
-    JSON.stringify(providerResult.strokes) !== JSON.stringify(jarvisHud.strokes) ||
-    JSON.stringify(providerResult.feedback) !== JSON.stringify(jarvisHud.feedback) ||
     jarvisHud.safety.statedInjuryCount !== statedInjuriesCount ||
     !feedbackMatchesInjuryPolicy(providerResult.feedback, statedInjuriesCount)) {
     throw new ProviderError('invalid_analyzer_result', false);
   }
-  return { status: 'analyzed' as const, providerResult, jarvisHud, openApiHud: toOpenApiClipHud(jarvisHud) };
+  return { status: 'analyzed' as const, providerResult, jarvisHud, openApiHud };
 }
 
 export async function analyzeClipVideo(options: AnalyzeClipVideoOptions): Promise<
   NoVideoHudState | Awaited<ReturnType<typeof runAnalyzer>>
 > {
-  if (!options.videoPath?.trim()) return emptyJarvisHudState();
-  return bounded(options, async (signal) => {
-    const path = await localFile(options.videoPath);
-    if (!path) throw new ProviderError('no_video_uploaded', false);
-    return runAnalyzer(options, path, signal);
-  });
+  const { videoPath, contentType } = options;
+  if (!videoPath?.trim()) return emptyJarvisHudState();
+  const video = contentType === undefined ? videoPath : { path: videoPath, contentType };
+  return bounded(options, (signal) => withStagedVideo(video, options.allowedRoot, signal,
+    (path) => runAnalyzer(options, path, signal)));
 }
 
 export class LocalCvClipProvider implements ClipProvider {
@@ -139,12 +214,11 @@ export class LocalCvClipProvider implements ClipProvider {
 
   analyze(input: ProviderInput) {
     return bounded(input, async (signal) => {
-      const path = await localFile(await this.options.resolveVideoPath(input.clip.uploadId));
-      if (!path) throw new ProviderError('no_video_uploaded', false);
+      const source = await this.options.resolveVideoPath(input.clip.uploadId);
       const { statedInjuries } = readUntrusted(input.untrustedData);
-      const { providerResult } = await runAnalyzer(
+      const { providerResult } = await withStagedVideo(source, this.options.allowedRoot, signal, (path) => runAnalyzer(
         { ...this.options, statedInjuriesCount: statedInjuries.length }, path, signal, input.clip.durationMs,
-      );
+      ));
       return {
         result: JSON.stringify(providerResult),
         usage: { inputTokens: 0, outputTokens: 0, modelCostMicroUsd: 0, videoCostMicroUsd: 0 },

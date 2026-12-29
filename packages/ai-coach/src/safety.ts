@@ -12,12 +12,13 @@ export function feedbackMatchesInjuryPolicy(
 }
 
 export function renderCoachingResult(
-  { strokes, feedback }: ProviderResult,
+  { strokes, feedback, hud }: ProviderResult,
   statedInjuryCount: number,
 ): ClipAnalysisResult | null {
   if (statedInjuryCount === 0 && !feedbackMatchesInjuryPolicy(feedback, statedInjuryCount)) return null;
   return {
     strokes,
+    ...(hud && { hud }),
     feedback: statedInjuryCount > 0 ? [INJURY_REFERRAL_FEEDBACK] : feedback.map((code) => FEEDBACK_TEMPLATES[code]),
     safety: { statedInjuryCount, professionalReferral: statedInjuryCount > 0 },
   };

@@ -161,7 +161,22 @@ it.skipIf(!postgres)("scores actual PostgreSQL sessions and doubles wins, with d
       }
       await request(alice, `/challenges/${challengeId}/join`, 204, "POST", undefined, "join");
       await request(partner, `/challenges/${challengeId}/join`, 204, "POST");
-      await request(alice, "/sessions", 201, "POST", { ...log, bookingId });
+      const session = { ...log, bookingId };
+      const key = "booked-session";
+      if (ledger) {
+        const constraint = `reject_session_${alice.id.replaceAll("-", "")}`;
+        await setup.query(`ALTER TABLE app.leaderboard_point_ledger ADD CONSTRAINT ${constraint}
+          CHECK (player_id <> '${alice.id}' OR source_type <> 'session_logged') NOT VALID`);
+        try {
+          expect(await request(alice, "/sessions", 500, "POST", session, key)).toMatchObject(error("INTERNAL_ERROR"));
+          expect(await request(alice, "/sessions")).toEqual(empty);
+        } finally {
+          await setup.query(`ALTER TABLE app.leaderboard_point_ledger DROP CONSTRAINT ${constraint}`);
+        }
+      }
+      const saved = await request(alice, "/sessions", 201, "POST", session, key);
+      expect(await request(alice, "/sessions", 201, "POST", session, key)).toEqual(saved);
+      expect((await request(alice, "/sessions")).items).toHaveLength(1);
       await request(alice, "/sessions", 201, "POST", log);
       for (const who of [alice, bob, partner]) await request(who, "/leaderboards/me/visibility", 200, "PUT", { visible: true });
     });

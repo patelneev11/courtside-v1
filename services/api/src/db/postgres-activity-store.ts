@@ -56,9 +56,9 @@ export class PostgresActivityStore implements ActivityStore {
 
   async createLog(log: ActivityLog, bookingId?: string) {
     try {
-      const db = serviceConnection(this.servicePool);
-      const writePoints = await hasPointLedger(db);
-      const saved = await phaseAsUser(this.appPool, log.ownerId, async (db) => {
+      const service = serviceConnection(this.servicePool);
+      const writePoints = await hasPointLedger(service);
+      return await phaseAsUser(this.appPool, log.ownerId, async (db) => {
         const { rows: [row] } = await db.query<{ id: string; created_at: Date; starts_at: Date; ends_at: Date }>(
           `INSERT INTO app.session_logs (player_id, session_type, starts_at, ends_at, booking_id)
             SELECT $1, 'practice', $2, $3, $4 WHERE $4::uuid IS NULL OR EXISTS (
@@ -72,18 +72,17 @@ export class PostgresActivityStore implements ActivityStore {
           `INSERT INTO app.session_health_metrics (session_id, player_id, provider, distance_meters, active_calories)
             VALUES ($1, $2, 'manual', $3, $4)`, [row.id, log.ownerId, log.distanceMeters, log.caloriesBurned],
         );
+        if (writePoints) {
+          await service.query(`INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points, club_id, city, state, occurred_at)
+            SELECT $1, 'session_logged', $2, $3, c.id, c.city, c.state, $4 FROM (SELECT $5::uuid AS id) link
+            LEFT JOIN app.court_bookings b ON b.id = link.id
+            LEFT JOIN app.clubs c ON c.id = b.club_id
+            ON CONFLICT (player_id, source_type, source_id) DO NOTHING`,
+          [log.ownerId, row.id, SCORING_ALGORITHM_DOC.pointLedger.session_logged, row.ends_at, bookingId ?? null]);
+        }
         return { ...log, id: row.id, createdAt: row.created_at.toISOString(),
           startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() };
       });
-      if (writePoints) {
-        await db.query(`INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points, club_id, city, state, occurred_at)
-          SELECT $1, 'session_logged', $2, $3, c.id, c.city, c.state, $4 FROM (SELECT $5::uuid AS id) link
-          LEFT JOIN app.court_bookings b ON b.id = link.id
-          LEFT JOIN app.clubs c ON c.id = b.club_id
-          ON CONFLICT (player_id, source_type, source_id) DO NOTHING`,
-        [saved.ownerId, saved.id, SCORING_ALGORITHM_DOC.pointLedger.session_logged, saved.endsAt, bookingId ?? null]);
-      }
-      return saved;
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "42501") {
         throw new ApiError("CONSENT_REQUIRED");

@@ -21,10 +21,8 @@ export function PublicCourts() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
   const search = normalizeSearch(query);
-  const matching = courts.filter(({ name, address }) => {
-    const [streetAddress, zip] = address.split(/, (\d{5})$/);
-    return [name, streetAddress, zip ?? ""].some((field) => normalizeSearch(field).includes(search));
-  });
+  const matching = courts.filter(({ name, address }) =>
+    [name, address].some((field) => normalizeSearch(field).includes(search)));
 
   return <>
     <div className="cs-stack">

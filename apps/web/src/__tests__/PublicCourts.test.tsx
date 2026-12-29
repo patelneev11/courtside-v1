@@ -22,6 +22,16 @@ it("finds abbreviated street addresses when the query spells out the suffix", as
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
 });
 
+it("finds a court by its full displayed address", async () => {
+  const user = userEvent.setup();
+  render(<PublicCourts />);
+  const address = screen.getByText("49 E. 95th St., Chicago, 60619").textContent!;
+  await user.click(screen.getByRole("searchbox"));
+  await user.paste(address);
+  expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("1 court location");
+});
+
 it("matches a ZIP on its own without combining terms from different fields", async () => {
   render(<PublicCourts />);
   const search = screen.getByRole("searchbox");

@@ -38,7 +38,7 @@ function ClipHud({ frame, trace }: { frame?: ClipHudFrame; trace: ClipHudFrame[]
     </svg>}
     {frame && (frame.angles.length > 0 || speed != null) && <dl className="cs-clip-live" aria-label="Current frame measurements">
       {frame.angles.map(({ joint, degrees }) => <div key={joint}><dt>{metricName(joint)}</dt><dd className="cs-metric">{measurement.format(degrees)}°</dd></div>)}
-      {speed != null && <div><dt>Racket head speed</dt><dd className="cs-metric">{measurement.format(speed)} m/s</dd></div>}
+      {speed != null && <div><dt>Racket head speed</dt><dd className="cs-metric cs-metric-pop">{measurement.format(speed)} m/s</dd></div>}
     </dl>}
   </>;
 }

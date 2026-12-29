@@ -1,5 +1,8 @@
 BEGIN;
 
+DROP VIEW app.public_park_live_status;
+DROP TABLE app.public_court_checkins, app.public_park_courts, app.public_parks;
+
 DROP TABLE app.clip_analysis_frames;
 ALTER TABLE app.clip_analyses DROP CONSTRAINT clip_analyses_id_clip_user_key;
 

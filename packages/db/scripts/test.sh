@@ -108,14 +108,15 @@ leaderboard_video_schema_snapshot() {
     FROM pg_class c WHERE c.relnamespace = 'app'::regnamespace AND c.relkind = 'v' ORDER BY 1;
     SELECT pg_get_indexdef(indexrelid), indisvalid
     FROM pg_index WHERE indrelid IN (to_regclass('app.leaderboard_point_ledger'),
-      to_regclass('app.clip_analysis_frames')) ORDER BY 1;
+      to_regclass('app.clip_analysis_frames'), to_regclass('app.public_parks'),
+      to_regclass('app.public_park_courts'), to_regclass('app.public_court_checkins')) ORDER BY 1;
     SELECT pg_get_functiondef('app.purge_clip(uuid)'::regprocedure);"
 }
 before_0006=$(leaderboard_video_schema_snapshot)
 echo 'Applying 0006_leaderboards_and_ai_video.up.sql'
 run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.up.sql"
 after_0006=$(leaderboard_video_schema_snapshot)
-echo 'Testing 0006 leaderboards and AI video row-level security'
+echo 'Testing 0006 leaderboards, AI video and public courts row-level security'
 run_sql < "$db_dir/tests/rls_0006.sql"
 echo 'Rolling back 0006_leaderboards_and_ai_video'
 run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.down.sql"
@@ -190,7 +191,7 @@ if ! diff <(echo "$after_0006") <(echo "$(leaderboard_video_schema_snapshot)"); 
   echo 'FAIL: 0006 reapply did not restore the 0006 schema' >&2
   exit 1
 fi
-echo 'PASS: 0006 reapply restores the leaderboard views, indexes and AI video schema'
+echo 'PASS: 0006 reapply restores leaderboard, AI video and public courts schemas'
 demo_counts() {
   run_sql -At -c "
     SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),

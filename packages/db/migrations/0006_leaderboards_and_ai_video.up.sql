@@ -172,4 +172,150 @@ CREATE POLICY clip_analysis_frames_service_consent ON app.clip_analysis_frames
   AS RESTRICTIVE FOR INSERT TO courtside_service
   WITH CHECK (app_private.has_consent(user_id, 'video_analysis') AND app_private.is_clip_usable(clip_id));
 
+CREATE TABLE app.public_parks (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug text NOT NULL UNIQUE,
+  name text NOT NULL,
+  neighborhood text NOT NULL,
+  city text NOT NULL DEFAULT 'Chicago',
+  state text NOT NULL DEFAULT 'IL',
+  address text,
+  latitude double precision NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+  longitude double precision NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+  court_count integer NOT NULL CHECK (court_count > 0),
+  surface text NOT NULL CHECK (surface IN ('hard', 'clay', 'grass', 'carpet', 'indoor_hard')),
+  has_lights boolean NOT NULL DEFAULT false,
+  amenities text[] NOT NULL DEFAULT '{}',
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX public_parks_city_neighborhood_idx ON app.public_parks (state, city, neighborhood) WHERE is_active;
+CREATE INDEX public_parks_coords_idx ON app.public_parks (latitude, longitude) WHERE is_active;
+
+ALTER TABLE app.public_parks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.public_parks FORCE ROW LEVEL SECURITY;
+CREATE POLICY public_parks_owner ON app.public_parks
+  FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
+
+GRANT SELECT ON app.public_parks TO courtside_app;
+CREATE POLICY public_parks_read_active ON app.public_parks
+  FOR SELECT TO courtside_app USING (is_active);
+
+GRANT SELECT, INSERT, UPDATE ON app.public_parks TO courtside_service;
+CREATE POLICY public_parks_service_read ON app.public_parks
+  FOR SELECT TO courtside_service USING (true);
+CREATE POLICY public_parks_service_insert ON app.public_parks
+  FOR INSERT TO courtside_service WITH CHECK (true);
+CREATE POLICY public_parks_service_update ON app.public_parks
+  FOR UPDATE TO courtside_service USING (true) WITH CHECK (true);
+
+CREATE TABLE app.public_park_courts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  park_id uuid NOT NULL REFERENCES app.public_parks(id) ON DELETE CASCADE,
+  court_number text NOT NULL,
+  surface text NOT NULL CHECK (surface IN ('hard', 'clay', 'grass', 'carpet', 'indoor_hard')),
+  has_lights boolean NOT NULL DEFAULT false,
+  has_wall boolean NOT NULL DEFAULT false,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (park_id, court_number),
+  UNIQUE (park_id, id)
+);
+
+ALTER TABLE app.public_park_courts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.public_park_courts FORCE ROW LEVEL SECURITY;
+CREATE POLICY public_park_courts_owner ON app.public_park_courts
+  FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
+
+GRANT SELECT ON app.public_park_courts TO courtside_app;
+CREATE POLICY public_park_courts_read_active ON app.public_park_courts
+  FOR SELECT TO courtside_app USING (is_active AND EXISTS (
+    SELECT FROM app.public_parks p WHERE p.id = public_park_courts.park_id AND p.is_active
+  ));
+
+GRANT SELECT, INSERT, UPDATE ON app.public_park_courts TO courtside_service;
+CREATE POLICY public_park_courts_service_read ON app.public_park_courts
+  FOR SELECT TO courtside_service USING (true);
+CREATE POLICY public_park_courts_service_insert ON app.public_park_courts
+  FOR INSERT TO courtside_service WITH CHECK (true);
+CREATE POLICY public_park_courts_service_update ON app.public_park_courts
+  FOR UPDATE TO courtside_service USING (true) WITH CHECK (true);
+
+CREATE TRIGGER public_parks_updated_at BEFORE UPDATE ON app.public_parks
+  FOR EACH ROW EXECUTE FUNCTION app.set_updated_at();
+CREATE TRIGGER public_park_courts_updated_at BEFORE UPDATE ON app.public_park_courts
+  FOR EACH ROW EXECUTE FUNCTION app.set_updated_at();
+
+CREATE TABLE app.public_court_checkins (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  park_id uuid NOT NULL REFERENCES app.public_parks(id) ON DELETE CASCADE,
+  court_id uuid,
+  player_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  availability_status text NOT NULL CHECK (availability_status IN ('open', 'busy', 'full', 'closed')),
+  open_courts_estimate integer CHECK (open_courts_estimate >= 0),
+  wait_minutes integer CHECK (wait_minutes BETWEEN 0 AND 240),
+  surface_condition text NOT NULL DEFAULT 'dry'
+    CHECK (surface_condition IN ('dry', 'damp', 'wet', 'icy', 'unplayable')),
+  notes text CHECK (char_length(notes) <= 280),
+  checked_in_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '2 hours'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (expires_at > checked_in_at AND expires_at <= checked_in_at + interval '6 hours'),
+  FOREIGN KEY (park_id, court_id) REFERENCES app.public_park_courts(park_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX public_court_checkins_park_recent_idx ON app.public_court_checkins (park_id, checked_in_at DESC);
+CREATE INDEX public_court_checkins_park_expires_idx ON app.public_court_checkins (park_id, expires_at DESC);
+CREATE INDEX public_court_checkins_player_idx ON app.public_court_checkins (player_id, checked_in_at DESC);
+
+ALTER TABLE app.public_court_checkins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.public_court_checkins FORCE ROW LEVEL SECURITY;
+CREATE POLICY public_court_checkins_owner ON app.public_court_checkins
+  FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
+
+GRANT SELECT, INSERT, DELETE ON app.public_court_checkins TO courtside_app;
+CREATE POLICY public_court_checkins_read ON app.public_court_checkins
+  FOR SELECT TO courtside_app USING (
+    player_id = app.current_user_id() OR (
+      app.current_user_id() IS NOT NULL AND expires_at > now()
+      AND app_private.is_adult(player_id) AND NOT app_private.is_blocked(player_id)
+      AND EXISTS (
+        SELECT FROM app.public_parks p WHERE p.id = public_court_checkins.park_id AND p.is_active
+      ) AND (court_id IS NULL OR EXISTS (
+        SELECT FROM app.public_park_courts c WHERE c.id = public_court_checkins.court_id AND c.is_active
+      ))
+    )
+  );
+CREATE POLICY public_court_checkins_insert_own ON app.public_court_checkins
+  FOR INSERT TO courtside_app WITH CHECK (
+    player_id = app.current_user_id() AND app_private.is_adult(player_id)
+    AND checked_in_at <= now()
+    AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = public_court_checkins.player_id AND r.role = 'player')
+    AND EXISTS (
+      SELECT FROM app.public_parks p WHERE p.id = public_court_checkins.park_id AND p.is_active
+    ) AND (court_id IS NULL OR EXISTS (
+      SELECT FROM app.public_park_courts c WHERE c.id = public_court_checkins.court_id AND c.is_active
+    ))
+  );
+CREATE POLICY public_court_checkins_delete_own ON app.public_court_checkins
+  FOR DELETE TO courtside_app USING (player_id = app.current_user_id());
+
+GRANT SELECT, INSERT ON app.public_court_checkins TO courtside_service;
+CREATE POLICY public_court_checkins_service_read ON app.public_court_checkins
+  FOR SELECT TO courtside_service USING (true);
+CREATE POLICY public_court_checkins_service_insert ON app.public_court_checkins
+  FOR INSERT TO courtside_service WITH CHECK (true);
+
+CREATE VIEW app.public_park_live_status WITH (security_invoker = true) AS
+  SELECT DISTINCT ON (park_id) park_id, court_id, availability_status, open_courts_estimate,
+    wait_minutes, surface_condition, notes, checked_in_at, expires_at
+  FROM app.public_court_checkins
+  WHERE expires_at > now()
+  ORDER BY park_id, checked_in_at DESC, id;
+
+GRANT SELECT ON app.public_park_live_status TO courtside_app, courtside_service;
+
 COMMIT;

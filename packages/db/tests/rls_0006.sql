@@ -213,4 +213,101 @@ SELECT pg_temp.expect_rows('SELECT FROM app.clips WHERE id = ''46200000-0000-400
 
 \echo 'PASS: uploaded video metadata, real frame payload shapes, consent RLS and purge cascade'
 
+SET LOCAL ROLE NONE;
+
+SELECT pg_temp.expect_rows('SELECT FROM pg_class WHERE oid IN (
+  ''app.public_parks''::regclass, ''app.public_park_courts''::regclass, ''app.public_court_checkins''::regclass)
+  AND relrowsecurity AND relforcerowsecurity', 3);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status', 0);
+
+INSERT INTO app.user_roles (user_id, role) VALUES
+  ('46000000-0000-4000-8000-000000000002', 'player'),
+  ('46000000-0000-4000-8000-000000000004', 'player');
+
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.public_parks (id, slug, name, neighborhood, latitude, longitude, court_count, surface, is_active) VALUES
+  ('46500000-0000-4000-8000-000000000001', '0006-active', 'Active', 'Test', 41.9, -87.7, 2, 'hard', true),
+  ('46500000-0000-4000-8000-000000000002', '0006-inactive', 'Inactive', 'Test', 41.9, -87.7, 1, 'hard', false);
+INSERT INTO app.public_park_courts (id, park_id, court_number, surface) VALUES
+  ('46600000-0000-4000-8000-000000000001', '46500000-0000-4000-8000-000000000001', '1', 'hard'),
+  ('46600000-0000-4000-8000-000000000002', '46500000-0000-4000-8000-000000000001', '2', 'hard'),
+  ('46600000-0000-4000-8000-000000000003', '46500000-0000-4000-8000-000000000002', '1', 'hard');
+UPDATE app.public_park_courts SET is_active = false WHERE id = '46600000-0000-4000-8000-000000000002';
+
+INSERT INTO app.public_court_checkins
+  (park_id, player_id, availability_status, checked_in_at, expires_at) VALUES
+  ('46500000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000002', 'closed',
+    now() - interval '3 hours', now() - interval '1 hour'),
+  ('46500000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000006', 'full',
+    now() - interval '1 minute', now() + interval '1 hour'),
+  ('46500000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000002', 'busy',
+    now() - interval '1 minute', now() + interval '1 hour');
+
+SELECT pg_temp.expect_rows('SELECT FROM app.public_parks WHERE slug LIKE ''0006-%''', 2);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status
+  WHERE park_id = ''46500000-0000-4000-8000-000000000001'' AND availability_status = ''full''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''closed''', 0);
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, court_id, player_id, availability_status)
+  VALUES (''46500000-0000-4000-8000-000000000001'', ''46600000-0000-4000-8000-000000000003'',
+    ''46000000-0000-4000-8000-000000000002'', ''open'')', '23503');
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '';
+
+SELECT pg_temp.expect_rows('SELECT FROM app.public_parks
+  WHERE slug LIKE ''0006-%'' AND city = ''Chicago'' AND state = ''IL''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_courts WHERE id::text LIKE ''46600000-%''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status', 0);
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000004';
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, player_id, availability_status)
+  VALUES (''46500000-0000-4000-8000-000000000001'', app.current_user_id(), ''open'')', '42501');
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, player_id, availability_status)
+  VALUES (''46500000-0000-4000-8000-000000000001'', app.current_user_id(), ''open'')', '42501');
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status', 0);
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins WHERE availability_status = ''closed''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''closed''', 0);
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, player_id, availability_status)
+  VALUES (''46500000-0000-4000-8000-000000000002'', app.current_user_id(), ''open'')', '42501');
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, court_id, player_id, availability_status)
+  VALUES (''46500000-0000-4000-8000-000000000001'', ''46600000-0000-4000-8000-000000000002'',
+    app.current_user_id(), ''open'')', '42501');
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, player_id, availability_status, expires_at)
+  VALUES (''46500000-0000-4000-8000-000000000001'', app.current_user_id(), ''open'', now() + interval ''7 hours'')',
+  '23514');
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins
+  (park_id, player_id, availability_status, checked_in_at, expires_at)
+  VALUES (''46500000-0000-4000-8000-000000000001'', app.current_user_id(), ''open'',
+    now() + interval ''1 day'', now() + interval ''1 day 2 hours'')', '42501');
+
+SELECT pg_temp.expect_rows('INSERT INTO app.public_court_checkins
+  (park_id, court_id, player_id, availability_status, open_courts_estimate, wait_minutes, surface_condition, notes)
+  VALUES (''46500000-0000-4000-8000-000000000001'', ''46600000-0000-4000-8000-000000000001'',
+    app.current_user_id(), ''open'', 1, 5, ''damp'', ''Drying out'')', 1);
+SELECT pg_temp.expect_error('UPDATE app.public_court_checkins SET wait_minutes = 0', '42501');
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status
+  WHERE park_id = ''46500000-0000-4000-8000-000000000001''
+    AND court_id = ''46600000-0000-4000-8000-000000000001''
+    AND availability_status = ''open'' AND open_courts_estimate = 1 AND wait_minutes = 5
+    AND surface_condition = ''damp'' AND notes = ''Drying out''
+    AND checked_in_at = now() AND expires_at = now() + interval ''2 hours''', 1);
+SELECT pg_temp.expect_rows('DELETE FROM app.public_court_checkins', 0);
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('DELETE FROM app.public_court_checkins WHERE availability_status = ''open''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 0);
+
+\echo 'PASS: public park directory, forced RLS, check-in role/privacy boundaries and live status TTL'
+
 ROLLBACK;

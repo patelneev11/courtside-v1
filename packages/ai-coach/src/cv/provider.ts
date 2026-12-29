@@ -16,7 +16,7 @@ const MAX_ANALYZER_BYTES = 16 * 1024 * 1024;
 const resultSchema = z.strictObject({ providerResult: providerResultSchema, jarvisHud: jarvisHudPayloadSchema });
 const errorSchema = z.strictObject({ error: z.enum([
   'no_video_uploaded', 'invalid_video', 'video_limit_exceeded', 'no_pose_detected', 'no_stroke_detected',
-  'analyzer_unavailable',
+  'analyzer_unavailable', 'insufficient_frame_rate',
 ]) });
 
 interface CvOptions {
@@ -76,7 +76,7 @@ async function runAnalyzer(
   options: AnalyzeClipVideoOptions, path: string, signal: AbortSignal, durationMs?: number,
 ) {
   const { pythonBin = 'python3', scriptPath = DEFAULT_SCRIPT, modelPath, maxFps = 15, statedInjuriesCount = 0 } = options;
-  if (!Number.isFinite(maxFps) || maxFps < 1 || maxFps > 60 ||
+  if (!Number.isFinite(maxFps) || maxFps < 5 || maxFps > 60 ||
     !Number.isInteger(statedInjuriesCount) || statedInjuriesCount < 0 || statedInjuriesCount > 10) {
     throw new ProviderError('invalid_analyzer_options', false);
   }

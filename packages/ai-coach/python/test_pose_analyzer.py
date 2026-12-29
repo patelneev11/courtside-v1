@@ -1,4 +1,7 @@
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -19,6 +22,16 @@ class ContactCueTest(unittest.TestCase):
                     with self.subTest(direction=direction, side=side, extension=extension):
                         world[f"{side}_wrist"] = shoulder + np.array([0, 0, direction * extension])
                         self.assertAlmostEqual(pose_analyzer.forward_wrist_extension(world, side), extension)
+
+
+class SamplingRateTest(unittest.TestCase):
+    def test_cli_rejects_one_fps_before_decoding(self):
+        result = subprocess.run(
+            [sys.executable, str(Path(pose_analyzer.__file__)), "--video", "unused.mp4", "--max-fps", "1"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--max-fps must be between 5 and 60", result.stderr)
 
 
 if __name__ == "__main__":

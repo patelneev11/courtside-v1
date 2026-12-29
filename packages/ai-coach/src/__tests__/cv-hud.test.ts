@@ -110,6 +110,14 @@ it('fails closed for no stroke or malformed analyzer output', async () => {
   await expect(analyzeClipVideo(cv)).rejects.toMatchObject({ message: 'invalid_analyzer_result', retryable: false });
 });
 
+it('rejects a sampling cap that cannot resolve phases and reports insufficient source FPS', async () => {
+  const cv = await fakeAnalyzer('console.log(JSON.stringify({error:"insufficient_frame_rate"}));');
+  await expect(analyzeClipVideo({ ...cv, maxFps: 1 }))
+    .rejects.toMatchObject({ message: 'invalid_analyzer_options', retryable: false });
+  await expect(analyzeClipVideo({ ...cv, maxFps: 5 }))
+    .rejects.toMatchObject({ message: 'insufficient_frame_rate', retryable: false });
+});
+
 it('aborts a subprocess and bounds both runtime and path resolution', async () => {
   const cv = await fakeAnalyzer('setInterval(() => {}, 1000);');
   const provider = new LocalCvClipProvider({ ...cv, resolveVideoPath: () => cv.videoPath });

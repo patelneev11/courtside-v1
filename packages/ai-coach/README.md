@@ -58,6 +58,8 @@ The only first-run network request is the pinned MediaPipe Lite model download f
 `COURTSIDE_POSE_MODEL_PATH` or the provider's `modelPath`. Video bytes and injury text are never sent
 to the model host. The decoder accepts local regular files, with 50 MiB, 60-second, 4K-area and
 3,600-sample limits; use a separate worker with OS-level memory and CPU isolation for untrusted uploads.
+Set `--max-fps` (or `maxFps` in the provider) between 5 and 60; lower source frame rates lack the
+temporal resolution needed to estimate stroke phases and return `insufficient_frame_rate`.
 
 - Inject `LocalCvClipProvider` into the existing worker. The server-owned
   `resolveVideoPath(uploadId)` must return only a local file materialized from the verified upload,

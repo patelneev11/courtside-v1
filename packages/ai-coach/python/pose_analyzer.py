@@ -18,6 +18,7 @@ MODEL_SHA256 = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
 MAX_DURATION_MS = 60_000
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_FRAMES = 3600
+MIN_ANALYSIS_FPS = 5
 MIN_CONFIDENCE = 0.5
 PHASES = ("unit_turn", "contact", "follow_through")
 SIDES = ("left", "right")
@@ -108,6 +109,8 @@ def detect_frames(path, max_fps, clip_duration):
         height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         if not (0 < fps <= 120 and math.isfinite(count) and count > 0 and width > 0 and height > 0):
             raise AnalysisError("invalid_video")
+        if fps < MIN_ANALYSIS_FPS:
+            raise AnalysisError("insufficient_frame_rate")
         nominal_duration = math.ceil(count * 1000 / fps)
         if nominal_duration > MAX_DURATION_MS or width * height > 3840 * 2160:
             raise AnalysisError("video_limit_exceeded")
@@ -377,7 +380,9 @@ def main():
     parser.add_argument("--render-hud", type=Path)
     parser.add_argument("--render-screenshots", type=Path)
     args = parser.parse_args()
-    if not 1 <= args.max_fps <= 60 or not 0 <= args.stated_injuries_count <= 10 or (
+    if not MIN_ANALYSIS_FPS <= args.max_fps <= 60:
+        parser.error("--max-fps must be between 5 and 60 for stroke analysis")
+    if not 0 <= args.stated_injuries_count <= 10 or (
         args.clip_duration_ms is not None and args.clip_duration_ms < 1
     ):
         parser.error("invalid analysis limits")

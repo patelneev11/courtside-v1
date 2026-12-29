@@ -18,7 +18,7 @@ ANGLES = {
 }
 
 
-def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, phases):
+def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, phases, playback_offset):
     h, w = image.shape[:2]
     u = min(w / 960, h / 540)
     px = lambda n: round(n * u)
@@ -107,7 +107,7 @@ def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, 
     panel(m, y, w - 2 * m, px(62))
     start, span = m + px(14), w - 2 * m - px(28)
     time_x = lambda ms: start + round(span * ms / hud["durationMs"])
-    label(f"{offset / 1000:05.2f}s  /  {hud['durationMs'] / 1000:.2f}s", start, y + px(17), WHITE, 0.42)
+    label(f"{playback_offset / 1000:05.2f}s  /  {hud['durationMs'] / 1000:.2f}s", start, y + px(17), WHITE, 0.42)
     legend = " | ".join(PHASE_LABELS.values())
     label(legend, w - m - px(335), y + px(17), MUTED, 0.42)
     rail = y + px(39)
@@ -116,7 +116,7 @@ def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, 
         mx = time_x(marker["offsetMs"])
         color = AMBER if marker["phase"] == "contact" else TEAL
         line((mx, rail - px(6)), (mx, rail + px(6)), color, 2)
-    mark = time_x(offset)
+    mark = time_x(playback_offset)
     cv2.circle(image, (mark, rail), px(5), CYAN, -1, cv2.LINE_AA)
     if phases:
         label("  /  ".join(PHASE_LABELS[p] for p in phases), start, y + px(56), AMBER, 0.36)
@@ -128,15 +128,15 @@ def render_frames(source, fps, duration, screenshot_times, export_video):
     index = 0
     for offset, image in source:
         if export_video and previous is not None:
-            while (time := index * 1000 / fps) < min(offset, duration):
-                yield round(time), previous[1], True
+            while (time := index * 1000 / fps) < duration and round(time) < offset:
+                yield round(time), *previous, True
                 index += 1
         if offset in screenshot_times:
-            yield offset, image, False
+            yield offset, offset, image, False
         previous = offset, image
     if export_video and previous is not None:
         while (time := index * 1000 / fps) < duration:
-            yield min(round(time), duration - 1), previous[1], True
+            yield min(round(time), duration - 1), *previous, True
             index += 1
 
 
@@ -157,7 +157,9 @@ def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, v
     writer = None
     try:
         source = video_frames(capture, source_fps, hud["durationMs"])
-        for offset, image, export_frame in render_frames(source, source_fps, hud["durationMs"], screenshot_times, bool(output)):
+        for playback_offset, offset, image, export_frame in render_frames(
+            source, source_fps, hud["durationMs"], screenshot_times, bool(output),
+        ):
             source_h, source_w = image.shape[:2]
             factor = max(960 / source_w, 540 / source_h) if source_w / source_h > 0.95 else 540 / source_h
             factor = min(factor, 1920 / max(source_w, source_h))
@@ -176,7 +178,8 @@ def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, v
             trail_start = max(offset - 650, stroke["phases"][0]["atMs"]) if stroke else offset
             trail = arc[bisect_left(arc_times, trail_start):bisect_left(arc_times, offset + 1)] if stroke else []
             nearest = min(contacts, key=lambda item: abs(item[0] - offset))
-            overlay = draw(image, frame, raw_frames[i].confidence, hud, offset, stroke, trail, nearest, markers[offset])
+            overlay = draw(image, frame, raw_frames[i].confidence, hud, offset, stroke, trail, nearest, markers[offset],
+                           playback_offset)
             if export_frame:
                 writer.write(overlay)
             else:

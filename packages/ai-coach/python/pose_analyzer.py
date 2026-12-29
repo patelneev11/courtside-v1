@@ -248,6 +248,13 @@ def classify(frame, early, finish, side):
     return "forehand" if lateral_position >= -0.08 else "backhand"
 
 
+def forward_wrist_extension(world, side):
+    shoulders = world["right_shoulder"] - world["left_shoulder"]
+    front = np.cross(np.array([0, -1, 0]), shoulders)
+    wrist_from_shoulder = world[f"{side}_wrist"] - world[f"{side}_shoulder"]
+    return float(np.dot(wrist_from_shoulder, front)) / max(norm(front), 1e-9)
+
+
 def stroke_candidates(frames, heads, speeds, angles, side, scale, width, height):
     required = [f"{s}_shoulder" for s in SIDES] + [f"{side}_wrist", f"{side}_hip"]
     peaks = [
@@ -301,8 +308,6 @@ def stroke_candidates(frames, heads, speeds, angles, side, scale, width, height)
         feet = [contact.points[f"{s}_{part}"][1] for s in SIDES for part in ("heel", "foot_index")
                 if f"{s}_{part}" in contact.points]
         contact_height = max(0, (max(feet) - heads[i][1]) * scale * 100)
-        wrist = contact.world[f"{side}_wrist"]
-        shoulder = contact.world[f"{side}_shoulder"]
         strokes.append({
             "type": classify(contact, frames[left], frames[right], side),
             "phases": [{"name": phase, "atMs": frames[j].offset} for phase, j in zip(PHASES, (left, i, right))],
@@ -312,11 +317,9 @@ def stroke_candidates(frames, heads, speeds, angles, side, scale, width, height)
             "swingPath": [{"atMs": frames[j].offset, "x": round(heads[j][0] / width, 5),
                            "y": round(heads[j][1] / height, 5)} for j in range(left, right + 1)],
         })
-        shoulders = contact.world["right_shoulder"] - contact.world["left_shoulder"]
-        front = np.cross(shoulders, np.array([0, -1, 0]))
         checks.append({
             "early_turn": (contact.offset - frames[left].offset) / 250,
-            "contact_in_front": (float(np.dot(wrist - shoulder, front)) / max(norm(front), 1e-9) + 0.05) / 0.2,
+            "contact_in_front": (forward_wrist_extension(contact.world, side) + 0.05) / 0.2,
             "finish_swing": (frames[right].offset - contact.offset) / 300,
         })
     return strokes, checks

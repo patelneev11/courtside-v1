@@ -1,16 +1,16 @@
 const { request } = require('node:http');
 const config = require('../../apps/mobile/metro.config.cjs');
-const host = '127.0.0.1:8081';
-const origin = `http://${host}`;
+const hosts = new Set(['127.0.0.1:8081', 'localhost:8081']);
 
 config.server.enhanceMiddleware = (middleware) => (req, res, next) => {
+  const { host, origin } = req.headers;
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
-      || ![host, 'localhost:8081'].includes(req.headers.host)) {
+      || !hosts.has(host)) {
     res.writeHead(403).end();
     return;
   }
   if (!req.url?.startsWith('/api/v1/')) return middleware(req, res, next);
-  if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) {
+  if (origin && origin !== `http://${host}`) {
     res.writeHead(403).end();
     return;
   }

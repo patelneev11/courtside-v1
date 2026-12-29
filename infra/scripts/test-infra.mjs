@@ -67,20 +67,36 @@ test('Local MVP seed loader opts in only for the optional demo seed session', ()
 test('Local MVP Metro middleware only accepts loopback requests and keeps stricter API checks', () => {
   const config = { server: {} };
   const module = { exports: {} };
+  const upstream = { on() {} };
+  let forwarded;
   runInNewContext(read('scripts/mvp-metro.cjs'), {
     module,
     require(name) {
       if (name === '../../apps/mobile/metro.config.cjs') return config;
       assert.equal(name, 'node:http');
-      return { request: () => assert.fail('Rejected requests must not reach the API') };
+      return {
+        request(options) {
+          forwarded = options;
+          return upstream;
+        },
+      };
     },
   }, { filename: 'mvp-metro.cjs' });
 
   const middleware = module.exports.server.enhanceMiddleware((req, res, next) => next(req, res));
   function check(url, remoteAddress, host, expected, origin) {
-    const req = { url, socket: { remoteAddress }, headers: { host, origin } };
+    forwarded = undefined;
     let result;
+    const req = {
+      url, method: 'GET', socket: { remoteAddress },
+      headers: { host, origin, cookie: 'session=local', authorization: 'Bearer test' },
+      pipe(destination) {
+        assert.equal(destination, upstream);
+        result = 'upstream';
+      },
+    };
     const res = {
+      on() {},
       writeHead(status) {
         return { end: () => { result = status; } };
       },
@@ -90,6 +106,14 @@ test('Local MVP Metro middleware only accepts loopback requests and keeps strict
       result = 'next';
     });
     assert.equal(result, expected);
+    if (expected === 'upstream') {
+      assert.equal(forwarded.hostname, '127.0.0.1');
+      assert.equal(forwarded.port, 3001);
+      assert.equal(forwarded.path, url);
+      assert.deepEqual({ ...forwarded.headers }, { host, authorization: 'Bearer test' });
+    } else {
+      assert.equal(forwarded, undefined);
+    }
   }
 
   for (const path of ['/', '/api/v1/health']) {
@@ -100,7 +124,12 @@ test('Local MVP Metro middleware only accepts loopback requests and keeps strict
   check('/', '127.0.0.1', '127.0.0.1:8081', 'next');
   check('/', '::1', 'localhost:8081', 'next');
   check('/', '::ffff:127.0.0.1', '127.0.0.1:8081', 'next');
-  check('/api/v1/health', '127.0.0.1', 'localhost:8081', 403);
+  for (const [remoteAddress, host] of [['127.0.0.1', '127.0.0.1:8081'], ['::1', 'localhost:8081']]) {
+    check('/api/v1/health', remoteAddress, host, 'upstream');
+    check('/api/v1/health', remoteAddress, host, 'upstream', `http://${host}`);
+  }
+  check('/api/v1/health', '127.0.0.1', '127.0.0.1:8081', 403, 'http://localhost:8081');
+  check('/api/v1/health', '::1', 'localhost:8081', 403, 'http://localhost:3000');
   check('/api/v1/health', '127.0.0.1', '127.0.0.1:8081', 403, 'http://example.test');
 });
 

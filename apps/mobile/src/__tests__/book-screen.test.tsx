@@ -362,7 +362,7 @@ describe("Book", () => {
   it("blocks a different slot while an ambiguous attempt is being reconciled", async () => {
     await enterCheckout();
     fetchMock.mockRejectedValueOnce(new Error("response lost"));
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     await screen.findByText(/couldn't confirm if your booking went through/);
     fetchMock.mockResolvedValueOnce(page([{ ...slot, slotRef: "slot-2", courtName: "Court 2" }]));
     click("Change");

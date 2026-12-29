@@ -1,13 +1,21 @@
 BEGIN;
 
 DROP VIEW app.public_court_matchmaking;
+DROP TABLE app.public_court_matchmaking_opt_ins;
 DROP TABLE app.public_court_participants, app.public_court_sessions;
-DROP FUNCTION app_private.sync_public_court_session_status(), app_private.normalize_public_court_session_status();
+DROP FUNCTION app_private.sync_public_court_session_status(), app_private.normalize_public_court_session_status(),
+  app_private.enforce_public_court_session_capacity(), app_private.join_public_court_host(),
+  app_private.is_public_court_session_member(uuid), app_private.is_run_blocked(uuid),
+  app_private.is_run_blocked(uuid, uuid, boolean), app_private.public_court_matchmaking();
 
 DROP VIEW app.public_park_live_status;
-DROP TABLE app.public_court_checkins, app.public_park_courts, app.public_parks;
+DROP TABLE app.public_court_checkins, app.public_park_courts, app.public_parks, app.public_court_cities;
+DROP FUNCTION app_private.public_park_live_status(), app_private.stamp_public_court_checkin_ttl();
 
 DROP TABLE app.clip_analysis_frames;
+DROP TRIGGER clips_block_purged_metadata ON app.clips;
+DROP FUNCTION app_private.lock_clip_frame_job(), app_private.block_purged_clip_metadata_writes(),
+  app.clip_upload_metadata(uuid);
 ALTER TABLE app.clip_analyses DROP CONSTRAINT clip_analyses_id_clip_user_key;
 
 CREATE OR REPLACE FUNCTION app.purge_clip(wanted uuid) RETURNS void
@@ -35,10 +43,24 @@ ALTER TABLE app.clips
   DROP COLUMN frame_count,
   DROP COLUMN codec,
   DROP COLUMN upload_completed_at;
+REVOKE SELECT (id, user_id, storage_key, consent_id, content_type, size_bytes, duration_ms, status,
+  expires_at, deleted_at, purged_at, created_at, updated_at) ON app.clips FROM courtside_service;
+GRANT SELECT ON app.clips TO courtside_service;
 
 DROP VIEW app.challenge_leaderboard, app.leaderboard_all_time, app.leaderboard_monthly, app.leaderboard_weekly;
+REVOKE EXECUTE ON FUNCTION app_private.is_blocked(uuid) FROM courtside_service;
 DROP POLICY challenge_participants_read_leaderboard ON app.challenge_participants;
+ALTER TABLE app.challenge_participants DROP COLUMN achieved_at, DROP COLUMN verified_activity_count;
 DROP TABLE app.leaderboard_point_ledger;
+DROP FUNCTION app_private.leaderboard_aggregate(timestamptz), app_private.validate_leaderboard_source();
+
+UPDATE app.challenges SET metric = CASE metric
+  WHEN 'court_time_minutes' THEN 'court_hours'
+  WHEN 'club_hours' THEN 'court_hours'
+  WHEN 'sessions_count' THEN 'sessions'
+  WHEN 'verified_wins' THEN 'skill_score'
+  WHEN 'streak_days' THEN 'sessions'
+END WHERE metric IN ('court_time_minutes', 'club_hours', 'sessions_count', 'verified_wins', 'streak_days');
 
 ALTER TABLE app.challenges
   DROP COLUMN description,

@@ -109,15 +109,33 @@ leaderboard_video_schema_snapshot() {
     SELECT pg_get_indexdef(indexrelid), indisvalid
     FROM pg_index WHERE indrelid IN (to_regclass('app.leaderboard_point_ledger'),
       to_regclass('app.clip_analysis_frames'), to_regclass('app.public_parks'),
-      to_regclass('app.public_park_courts'), to_regclass('app.public_court_checkins')) ORDER BY 1;
+      to_regclass('app.public_park_courts'), to_regclass('app.public_court_checkins'),
+      to_regclass('app.public_court_sessions'), to_regclass('app.public_court_participants'),
+      to_regclass('app.public_court_matchmaking_opt_ins')) ORDER BY 1;
     SELECT pg_get_functiondef('app.purge_clip(uuid)'::regprocedure);"
 }
 before_0006=$(leaderboard_video_schema_snapshot)
 echo 'Applying 0006_leaderboards_and_ai_video.up.sql'
 run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.up.sql"
 after_0006=$(leaderboard_video_schema_snapshot)
+echo 'Checking verified Chicago public parks seed idempotency'
+run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
+public_directory_snapshot() {
+  run_sql -At -c "SELECT to_jsonb(c) FROM app.public_court_cities c ORDER BY slug;
+    SELECT to_jsonb(p) FROM app.public_parks p ORDER BY slug;"
+}
+public_directory=$(public_directory_snapshot)
+run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
+if ! diff <(echo "$public_directory") <(public_directory_snapshot); then
+  echo 'FAIL: Chicago public parks seed changed the directory on reload' >&2
+  exit 1
+fi
 echo 'Testing 0006 leaderboards, AI video and public courts row-level security'
 run_sql < "$db_dir/tests/rls_0006.sql"
+run_sql -c "
+  INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at)
+  SELECT '0006 downgrade ' || m, m, 'weekly', 1, now(), now() + interval '1 week'
+  FROM unnest(ARRAY['court_time_minutes', 'club_hours', 'sessions_count', 'verified_wins', 'streak_days']) m;"
 echo 'Rolling back 0006_leaderboards_and_ai_video'
 run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.down.sql"
 if ! diff <(echo "$before_0006") <(echo "$(leaderboard_video_schema_snapshot)"); then
@@ -125,6 +143,12 @@ if ! diff <(echo "$before_0006") <(echo "$(leaderboard_video_schema_snapshot)");
   exit 1
 fi
 echo 'PASS: 0006 rollback restores the 0005 schema, grants, policies and clip purge'
+if [[ $(run_sql -At -c "SELECT string_agg(metric, ',' ORDER BY title) FROM app.challenges
+    WHERE title LIKE '0006 downgrade %'") != 'court_hours,court_hours,sessions,sessions,skill_score' ]]; then
+  echo 'FAIL: 0006 rollback did not preserve and downgrade all five challenge rows' >&2
+  exit 1
+fi
+echo 'PASS: 0006 rollback preserves five committed challenge rows with legacy metrics'
 run_sql -c "
   UPDATE app.player_profiles SET courtside_rating = 1516.123456789
     WHERE user_id = '00000000-0000-4000-8000-000000000001';
@@ -192,6 +216,7 @@ if ! diff <(echo "$after_0006") <(echo "$(leaderboard_video_schema_snapshot)"); 
   exit 1
 fi
 echo 'PASS: 0006 reapply restores leaderboard, AI video and public courts schemas'
+run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
 demo_counts() {
   run_sql -At -c "
     SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),

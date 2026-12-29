@@ -60,15 +60,33 @@ INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, poi
   WHERE player_id::text LIKE '46000000-%';
 INSERT INTO app.challenges (id, title, metric, target, cadence, starts_at, ends_at, is_published,
   description, badge_label) VALUES
-  ('46100000-0000-4000-8000-000000000001', 'Published', 'points', 10, 'weekly',
+  ('46100000-0000-4000-8000-000000000001', 'Published', 'court_time_minutes', 10, 'weekly',
    now() - interval '1 day', now() + interval '6 days', true, 'Earn ten points', 'Ten'),
-  ('46100000-0000-4000-8000-000000000002', 'Unpublished', 'matches_won', 5, 'monthly',
+  ('46100000-0000-4000-8000-000000000002', 'Unpublished', 'verified_wins', 5, 'monthly',
    now() - interval '1 day', now() + interval '29 days', false, NULL, NULL);
 INSERT INTO app.challenge_participants (challenge_id, player_id, progress)
   SELECT c.id, l.player_id,
     CASE WHEN l.player_id = '46000000-0000-4000-8000-000000000002' THEN 5 ELSE 10 END
   FROM app.challenges c CROSS JOIN app.leaderboard_point_ledger l
   WHERE c.id::text LIKE '46100000-%' AND l.occurred_at = now() - interval '1 hour';
+
+INSERT INTO app.challenges (title, metric, target, cadence, starts_at, ends_at)
+  SELECT 'ADR 0010', metric, 1, 'weekly', now(), now() + interval '7 days'
+  FROM unnest(ARRAY['sessions_count', 'streak_days', 'club_hours']) AS metrics(metric);
+SELECT pg_temp.expect_rows('SELECT DISTINCT metric FROM app.challenges
+  WHERE (id::text LIKE ''46100000-%'' OR title = ''ADR 0010'')
+    AND metric IN (''court_time_minutes'', ''sessions_count'', ''verified_wins'', ''streak_days'', ''club_hours'')', 5);
+DO $$
+DECLARE
+  rejected_metric text;
+BEGIN
+  FOREACH rejected_metric IN ARRAY ARRAY['points', 'matches_won', 'rally_streak'] LOOP
+    PERFORM pg_temp.expect_error(format('INSERT INTO app.challenges (title, metric, target, cadence, starts_at, ends_at)
+      VALUES (''Retired metric'', %L, 1, ''weekly'', now(), now() + interval ''7 days'')', rejected_metric), '23514');
+  END LOOP;
+END;
+$$;
+\echo 'PASS: challenges accept ADR 0010 metrics and reject retired 0006 values'
 
 SELECT pg_temp.expect_rows('SELECT FROM app.leaderboard_weekly', 5);
 SELECT pg_temp.expect_rows('SELECT FROM app.challenge_leaderboard WHERE challenge_id::text LIKE ''46100000-%''', 5);

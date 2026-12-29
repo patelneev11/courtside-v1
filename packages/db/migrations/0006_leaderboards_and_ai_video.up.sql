@@ -3,7 +3,8 @@ BEGIN;
 ALTER TABLE app.challenges
   DROP CONSTRAINT challenges_metric_check,
   ADD CONSTRAINT challenges_metric_check
-    CHECK (metric IN ('court_hours', 'sessions', 'skill_score', 'points', 'matches_won', 'rally_streak')),
+    CHECK (metric IN ('court_hours', 'sessions', 'skill_score', 'court_time_minutes', 'sessions_count',
+      'verified_wins', 'streak_days', 'club_hours')),
   ADD COLUMN description text,
   ADD COLUMN badge_label text;
 

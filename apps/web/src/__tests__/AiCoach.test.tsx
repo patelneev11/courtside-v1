@@ -405,6 +405,7 @@ it("plays only on request, seeks by frame and phase, draws a HUD and preserves t
   click("Next frame");
   expect(video.currentTime).toBe(1);
   expect(view.container.querySelector(".cs-clip-overlay polyline")?.getAttribute("points")).toBe("25,50 50,75");
+  expect(view.container.querySelector(".cs-clip-overlay circle")?.getAttribute("cx")).toBe("50");
   expect(within(screen.getByLabelText("Current frame measurements")).getByText("15 m/s")).toBeTruthy();
   let onFrame: VideoFrameRequestCallback | undefined;
   video.requestVideoFrameCallback = vi.fn((receive) => { onFrame = receive; return 1; });
@@ -415,6 +416,7 @@ it("plays only on request, seeks by frame and phase, draws a HUD and preserves t
   expect(within(screen.getByLabelText("Current frame measurements")).getByText("43°")).toBeTruthy();
   act(() => onFrame?.(0, { mediaTime: 2.5 } as VideoFrameCallbackMetadata));
   expect(view.container.querySelector(".cs-clip-overlay polyline")?.getAttribute("points")).toBe("25,50 50,75");
+  expect(view.container.querySelector(".cs-clip-overlay circle")).toBeNull();
   expect(screen.queryByLabelText("Current frame measurements")).toBeNull();
   fireEvent.pause(video);
   expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1);

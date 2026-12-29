@@ -94,9 +94,10 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
   const activity = new PostgresActivityStore(app, service);
   const phaseReceipts = new PostgresPhaseReceipts(service);
   const clipVideo = config.coachRunnerOptions?.clipVideo ?? createClipVideoStorage(origin, config.authSecret);
-  const { AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN } = process.env;
+  const { AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN, AI_COACH_CV_WORKER_ALLOWED_HOSTS } = process.env;
   const provider = AI_COACH_CV_WORKER_URL
-    ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN, clipVideo })
+    ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN,
+      allowedHosts: AI_COACH_CV_WORKER_ALLOWED_HOSTS, clipVideo })
     : undefined;
   const coachStore = new PostgresCoachStore(
     app,
@@ -104,9 +105,9 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     "v1",
     `${origin}/api/v1/ai-coach/clips/uploads`,
   );
-  const coachRunner = localSandbox || provider || config.coachTermsFor || config.coachRunnerOptions
-    ? new PostgresCoachRunner(service, { tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, provider, ...config.coachRunnerOptions, clipVideo })
-    : undefined;
+  const coachRunner = new PostgresCoachRunner(service, {
+    tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, provider, ...config.coachRunnerOptions, clipVideo,
+  });
   const termsFor = config.coachTermsFor ?? (localSandbox ? () => SANDBOX_COACH_TERMS : undefined);
   const stripe = localSandbox && !config.stripeWebhookSecret
     ? createInstantBookingFixture(async (id) => {

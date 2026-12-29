@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { videoDurationMs } from "../../src/video-duration.js";
+import { stripVideoMetadata, videoDurationMs } from "../../src/video-duration.js";
 import { videoFixture } from "../video-fixture.js";
 
 function box(type: string, bytes: Buffer) {
@@ -52,4 +52,17 @@ it("rejects missing or invalid duration metadata", () => {
   mvhd.writeUInt32BE(12, 16);
   expect(videoDurationMs(box("moov", box("mvhd", mvhd)), "video/mp4")).toBeUndefined();
   expect(videoDurationMs(Buffer.alloc(0), "video/webm")).toBeUndefined();
+});
+
+it("replaces WebM tags with padding without moving the media", () => {
+  const duration = Buffer.alloc(4);
+  duration.writeFloatBE(4000);
+  const info = element("1549a966", element("4489", duration));
+  const tags = element("1254c367", Buffer.from("location=30.12,-97.45"));
+  const cluster = element("1f43b675", Buffer.alloc(0));
+  const file = element("18538067", Buffer.concat([info, tags, cluster]));
+  expect(stripVideoMetadata(file, "video/webm")).toBe(true);
+  expect(file.includes(Buffer.from("location"))).toBe(false);
+  expect(file.subarray(-cluster.length)).toEqual(cluster);
+  expect(videoDurationMs(file, "video/webm")).toBe(4000);
 });

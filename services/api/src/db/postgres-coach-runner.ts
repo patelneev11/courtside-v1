@@ -159,8 +159,8 @@ export class PostgresCoachRunner {
       try {
         await this.servicePool.query("SELECT app.purge_ai_coach_job($1)", [id]);
         purgedJobs += 1;
-      } catch {
-        // Ignore concurrent purge races; next sweep retries any remaining rows.
+      } catch (error) {
+        console.error("AI Coach job purge failed", { id, code: (error as NodeJS.ErrnoException)?.code });
       }
     }
     const { rows: expiredOrDeletedClips } = await this.servicePool.query<{ id: string }>(
@@ -182,8 +182,8 @@ export class PostgresCoachRunner {
           return true;
         });
         if (purged) purgedClips += 1;
-      } catch {
-        // Ignore concurrent purge races; next sweep retries any remaining rows.
+      } catch (error) {
+        console.error("AI Coach clip purge failed", { id, code: (error as NodeJS.ErrnoException)?.code });
       }
     }
     if (!this.stopped) await this.jobStore.expireOverdue(Date.now());

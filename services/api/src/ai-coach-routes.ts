@@ -125,8 +125,8 @@ export function coachRoutes(
           if (input.policyVersion !== store.policyVersion) throw new ApiError("CONSENT_VERSION_MISMATCH");
         } });
       }),
-      route("DELETE", "/ai-coach/consent", (ctx) => mutate(ctx, null, () => {
-        store.revoke(ctx.actor.id);
+      route("DELETE", "/ai-coach/consent", (ctx) => mutate(ctx, null, async () => {
+        await store.revoke(ctx.actor.id, clipVideo);
         return noContent;
       }, { limited: true, rateLimit: limitWithdrawal })),
       route("POST", "/ai-coach/clips/uploads", async (ctx) => {
@@ -157,10 +157,12 @@ export function coachRoutes(
       route("DELETE", "/ai-coach/clips/:id", (ctx, id) => {
         const uploadId = parse(uuid, id).toLowerCase();
         return mutate(ctx, null, async () => {
-          await clipVideo?.hardDelete(uploadId);
           store.deleteClip(uploadId);
+          await clipVideo?.hardDelete(uploadId);
           return noContent;
-        }, { authorize: (replay) => { ownedClip(store, ctx.actor.id, uploadId, replay); } });
+        }, { authorize: () => {
+          if (store.clip(uploadId)?.ownerId !== ctx.actor.id) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+        } });
       }),
       route("POST", "/ai-coach/jobs", async (ctx) => {
         const { uploadId: rawId } = parse(createClipJobInputSchema, await ctx.readJson());

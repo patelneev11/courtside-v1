@@ -1,15 +1,19 @@
 import type { AllowedVideoMimeType } from "@courtside/integrations";
 
-function mp4Box(data: Buffer, start: number, end: number, name: string) {
+function* mp4Boxes(data: Buffer, start: number, end: number) {
   for (let offset = start; offset + 8 <= end;) {
     const size32 = data.readUInt32BE(offset);
     const header = size32 === 1 ? 16 : 8;
     if (offset + header > end) return;
     const size = size32 === 1 ? Number(data.readBigUInt64BE(offset + 8)) : size32 || end - offset;
     if (!Number.isSafeInteger(size) || size < header || size > end - offset) return;
-    if (data.toString("ascii", offset + 4, offset + 8) === name) return [offset + header, offset + size] as const;
+    yield { offset, start: offset + header, end: offset + size, name: data.toString("latin1", offset + 4, offset + 8) };
     offset += size;
   }
+}
+
+function mp4Box(data: Buffer, start: number, end: number, name: string) {
+  for (const box of mp4Boxes(data, start, end)) if (box.name === name) return [box.start, box.end] as const;
 }
 
 function mp4Duration(data: Buffer) {
@@ -73,4 +77,43 @@ export function videoDurationMs(data: Buffer, contentType: AllowedVideoMimeType)
   const duration = contentType === "video/webm" ? webmDuration(data) : mp4Duration(data);
   const ms = Math.round(duration ?? NaN);
   return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
+}
+
+export function stripVideoMetadata(data: Buffer, contentType: AllowedVideoMimeType) {
+  if (contentType === "video/webm") {
+    const segment = ebmlElement(data, 0, data.length, 0x18538067n);
+    if (!segment) return false;
+    for (let offset = segment[0]; offset < segment[1];) {
+      const id = vint(data, offset, segment[1], true);
+      const size = id && vint(data, offset + id.length, segment[1], false);
+      if (!id || !size || size.unknown) return false;
+      const start = offset + id.length + size.length;
+      if (size.value > BigInt(segment[1] - start)) return false;
+      const end = start + Number(size.value);
+      if (id.value === 0x1254c367n || id.value === 0xbfn) {
+        // Keep file offsets stable for SeekHead and Cues.
+        const width = Math.min(8, id.length + size.length - 1);
+        const padding = BigInt(end - offset - 1 - width);
+        data[offset] = 0xec;
+        data.fill(0, offset + 1, end);
+        for (let i = 0; i < width; i++) data[offset + width - i] = Number((padding >> BigInt(8 * i)) & 255n);
+        data[offset + 1] |= 0x80 >> (width - 1);
+      }
+      offset = end;
+    }
+    return true;
+  }
+  const strip = (start: number, end: number, depth: number) => {
+    for (const box of mp4Boxes(data, start, end)) {
+      if (box.name === "udta" || box.name === "meta" || box.name === "©xyz") {
+        // Replace with padding instead of shifting the media chunk offsets.
+        data.write("free", box.offset + 4, 4, "ascii");
+        data.fill(0, box.start, box.end);
+      } else if (depth < 4 && ["moov", "trak", "mdia", "minf"].includes(box.name)) {
+        strip(box.start, box.end, depth + 1);
+      }
+    }
+  };
+  strip(0, data.length, 0);
+  return true;
 }

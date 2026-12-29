@@ -180,15 +180,19 @@ Outside local sandbox mode the API still requires explicit server-owned
 
 `PUT /api/v1/ai-coach/clips/uploads/:id?grant=<token>` takes raw MP4,
 QuickTime or WebM bytes matching the requested type and size (up to 50 MiB).
+Uploads must declare a duration of 3–60,000 ms in the container; query
+parameters cannot override it. The API strips supported container tags before storing the video.
 Feedback contains a short-lived signed URL for GET/HEAD and single byte ranges.
 Playback checks the clip and current consent on every request.
 
 The API streams playback through Integrations' local video storage adapter.
-Set `CLIP_STORAGE_DIR` to a private, persistent filesystem directory shared
+Outside loopback, set `CLIP_STORAGE_DIR` to a private, persistent filesystem directory shared
 by API instances that serve the same database. The default is
 `courtside-ai-coach-clips` under the OS temp directory and is suitable for
 local development only. Set `AI_COACH_CV_WORKER_URL` to the approved worker's
-base URL and optionally set `AI_COACH_CV_WORKER_TOKEN`. The API posts the clip
+HTTPS base URL, include its hostname in `AI_COACH_CV_WORKER_ALLOWED_HOSTS`
+(comma-separated), and optionally set `AI_COACH_CV_WORKER_TOKEN`. Local loopback
+workers can use HTTP. The API posts the clip
 and metadata to `/analyze` as multipart form data, and expects JSON containing
 `result` and `usage`. Without a configured worker, analysis fails rather than
 returning sample feedback.

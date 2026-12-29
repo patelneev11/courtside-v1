@@ -53,11 +53,15 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
         if (input.policyVersion !== store.policyVersion) throw new ApiError("CONSENT_VERSION_MISMATCH");
       } });
     }),
-    route("DELETE", "/ai-coach/consent", (ctx) => mutate(ctx, null, async () => {
-      await store.lock(ctx.actor.id);
-      await store.revoke(ctx.actor.id);
-      return noContent;
-    }, { limited: true, rateLimit: limitWithdrawal })),
+    route("DELETE", "/ai-coach/consent", async (ctx) => {
+      const result = await mutate(ctx, null, async () => {
+        await store.lock(ctx.actor.id);
+        await store.revoke(ctx.actor.id);
+        return noContent;
+      }, { limited: true, rateLimit: limitWithdrawal });
+      runner?.schedulePurge();
+      return result;
+    }),
     route("POST", "/ai-coach/clips/uploads", async (ctx) => {
       const input = parse(clipUploadRequestSchema, await ctx.readJson());
       const { limits } = terms(ctx.actor);

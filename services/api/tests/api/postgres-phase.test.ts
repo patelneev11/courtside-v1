@@ -115,14 +115,13 @@ it.skipIf(!configured)("restarts with durable private sessions, social interacti
       expect(await (await status(request(base, "/ai-coach/jobs", owner, "POST", { uploadId: ids.clipId }), 202)).json()).toEqual({ jobId });
       expect(await (await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, owner), 200)).json()).toMatchObject({ jobId, hud });
       await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, other), 404);
-      await status(request(base, "/ai-coach/consent", owner, "DELETE"), 204);
-      await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, owner), 403);
-      expect(await (await status(request(base, `/ai-coach/jobs/${pendingId}`, owner), 200)).json())
-        .toMatchObject({ status: "failed", failureCode: "CONSENT_REVOKED" });
-      await status(request(base, "/ai-coach/consent", owner, "PUT", consent, "grant"), 204);
-      await status(request(base, "/ai-coach/clips/uploads", owner, "POST", upload, "upload"), 403);
       await status(request(base, `/ai-coach/clips/${ids.clipId}`, other, "DELETE"), 404);
       await status(request(base, `/ai-coach/clips/${ids.clipId}`, owner, "DELETE", undefined, "clip-delete"), 204);
+      await status(request(base, "/ai-coach/consent", owner, "DELETE"), 204);
+      await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, owner), 404);
+      await status(request(base, `/ai-coach/jobs/${pendingId}`, owner), 404);
+      await status(request(base, "/ai-coach/consent", owner, "PUT", consent, "grant"), 204);
+      await status(request(base, "/ai-coach/clips/uploads", owner, "POST", upload, "upload"), 403);
       await phaseAsUser(app, owner.id, (db) => db.query(
         "INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES ($1, 'health_data', 'test')", [owner.id],
       ));

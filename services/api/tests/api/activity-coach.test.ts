@@ -345,10 +345,10 @@ describe("AI Coach sandbox", () => {
     expect(feedback.hud.frames.map((frame: { offsetMs: number }) => frame.offsetMs)).toEqual([200, 700, 1100]);
     expect(feedback.playbackUrl).toMatch(`${origin}/api/v1/ai-coach/clips/${clip.id}/playback?grant=`);
     await response(request("DELETE", grantPath, player), 204);
-    await error(request("GET", job + "/feedback", player), 403, "CONSENT_REQUIRED");
+    await error(request("GET", job + "/feedback", player), 404, "AI_COACH_JOB_NOT_FOUND");
     await grant(player);
-    await error(request("GET", job + "/feedback", player), 403, "CONSENT_REQUIRED");
-    await error(request("POST", jobsPath, player, { uploadId: clip.id }, "job"), 403, "CONSENT_REQUIRED");
+    await error(request("GET", job + "/feedback", player), 404, "AI_COACH_JOB_NOT_FOUND");
+    await error(request("POST", jobsPath, player, { uploadId: clip.id }, "job"), 404, "CLIP_UPLOAD_NOT_FOUND");
     const clipUrl = "/ai-coach/clips/" + clip.id;
     await error(request("DELETE", clipUrl, other), 404, "CLIP_UPLOAD_NOT_FOUND");
     await response(request("DELETE", clipUrl, player, undefined, "delete"), 204);
@@ -383,12 +383,12 @@ describe("AI Coach sandbox", () => {
         result: "malformed provider output",
         usage: { inputTokens: 0, outputTokens: 0, modelCostMicroUsd: 0, videoCostMicroUsd: 0 },
       });
-      expect(await json(request("GET", job, player), 200)).toMatchObject({ status: "failed", failureCode: "CONSENT_REVOKED" });
+      await error(request("GET", job, player), 404, "AI_COACH_JOB_NOT_FOUND");
       terms = undefined;
       auth.setAgeScreening(player.id, new Date(), true);
-      await error(request("GET", job, player), 403, "MINOR_AI_COACH_RESTRICTED");
+      await error(request("GET", job, player), 404, "AI_COACH_JOB_NOT_FOUND");
       await error(request("DELETE", job, other), 404, "AI_COACH_JOB_NOT_FOUND");
-      await response(request("DELETE", job, player), 204);
+      await error(request("DELETE", job, player), 404, "AI_COACH_JOB_NOT_FOUND");
       await error(request("GET", job, player), 404, "AI_COACH_JOB_NOT_FOUND");
     } finally {
       abort(new Error("test finished"));

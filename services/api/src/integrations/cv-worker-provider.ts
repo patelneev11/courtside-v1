@@ -1,12 +1,16 @@
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { buffer } from "node:stream/consumers";
 import { ProviderError, callUsageSchema, type ClipProvider } from "@courtside/ai-coach";
 import { IntegrationError } from "@courtside/integrations";
 import type { ClipVideoStorage } from "../db/clip-video-storage.js";
+import { cvWorkerTarget } from "./cv-worker-url.js";
 
 type WorkerOptions = {
   workerUrl: string;
   clipVideo: ClipVideoStorage;
   token?: string;
+  allowedHosts?: string;
   maxResponseBytes?: number;
 };
 
@@ -15,8 +19,8 @@ export const unconfiguredCvWorker: ClipProvider = {
   async analyze() { throw new ProviderError("cv_worker_unconfigured", false); },
 };
 
-export function createCvWorkerProvider({ workerUrl, clipVideo, token, maxResponseBytes = 1024 * 1024 }: WorkerOptions): ClipProvider {
-  const url = `${workerUrl.replace(/\/+$/, "")}/analyze`;
+export function createCvWorkerProvider({ workerUrl, clipVideo, token, allowedHosts, maxResponseBytes = 1024 * 1024 }: WorkerOptions): ClipProvider {
+  const { url, resolve } = cvWorkerTarget(workerUrl, allowedHosts);
   return {
     mode: "sandbox",
     async analyze({ clip, maxInputTokens, maxOutputTokens, timeoutMs, signal }) {
@@ -39,21 +43,34 @@ export function createCvWorkerProvider({ workerUrl, clipVideo, token, maxRespons
 
       let payload: Uint8Array[];
       try {
-        const response = await fetch(url, {
-          method: "POST", body, signal, redirect: "error", headers: token ? { Authorization: `Bearer ${token}` } : {},
+        const multipart = new Request(url, { method: "POST", body });
+        const bytes = Buffer.from(await multipart.arrayBuffer());
+        const { address, family } = await resolve();
+        const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+        const response = await new Promise<IncomingMessage>((resolve, reject) => {
+          const req = request(url, {
+            method: "POST", signal, agent: false, family,
+            lookup: (_host, _options, callback) => callback(null, address, family),
+            headers: {
+              "Content-Type": multipart.headers.get("content-type")!,
+              "Content-Length": bytes.length,
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+          }, resolve);
+          req.on("error", reject);
+          req.end(bytes);
         });
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw new ProviderError("cv_worker_http_error", response.status >= 500 || response.status === 429 || response.status === 408);
+        const status = response.statusCode ?? 0;
+        if (status < 200 || status >= 300) {
+          response.destroy();
+          throw new ProviderError("cv_worker_http_error", status >= 500 || status === 429 || status === 408);
         }
         payload = [];
         let size = 0;
-        if (response.body) {
-          for await (const chunk of response.body) {
-            size += chunk.byteLength;
-            if (size > maxResponseBytes) throw new ProviderError("cv_worker_response_too_large", false);
-            payload.push(chunk);
-          }
+        for await (const chunk of response) {
+          size += chunk.byteLength;
+          if (size > maxResponseBytes) throw new ProviderError("cv_worker_response_too_large", false);
+          payload.push(chunk);
         }
       } catch (error) {
         if (error instanceof ProviderError) throw error;

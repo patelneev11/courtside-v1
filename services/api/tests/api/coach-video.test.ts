@@ -123,7 +123,22 @@ describe("AI Coach video HTTP flow", () => {
     expect((await job()).status).toBe(409);
     expect(receive).not.toHaveBeenCalled();
 
-    const uploads = await Promise.all([put(clip.uploadUrl), put(clip.uploadUrl)]);
+    const longVideo = Buffer.from(videoFixture);
+    const movieHeader = longVideo.indexOf("mvhd");
+    longVideo.writeUInt32BE(longVideo.readUInt32BE(movieHeader + 16) * 61, movieHeader + 20);
+    expect((await put(clip.uploadUrl + "&durationMs=1", new Uint8Array(longVideo))).status).toBe(400);
+    expect(await clipVideo.headObject(clip.id)).toBeNull();
+
+    const tagged = Buffer.from(videoFixture);
+    const metadataBox = tagged.indexOf("udta");
+    const metadataEnd = metadataBox - 4 + tagged.readUInt32BE(metadataBox - 4);
+    const gps = Buffer.from("©xyz+30.1234-097.4567/", "latin1");
+    gps.copy(tagged, metadataBox + 8);
+    const sanitized = Buffer.from(tagged);
+    sanitized.write("free", metadataBox);
+    sanitized.fill(0, metadataBox + 4, metadataEnd);
+    const spoofedUpload = clip.uploadUrl + "&durationMs=1";
+    const uploads = await Promise.all([put(spoofedUpload, new Uint8Array(tagged)), put(spoofedUpload, new Uint8Array(tagged))]);
     expect(uploads.map(({ status }) => status).sort()).toEqual([204, 404]);
     const admitted = await job();
     expect(admitted.status).toBe(202);
@@ -133,7 +148,7 @@ describe("AI Coach video HTTP flow", () => {
       expect(feedback.status).toBe(200);
       return (await feedback.json() as { playbackUrl: string }).playbackUrl;
     }, { timeout: 5_000 });
-    expect(receive).toHaveBeenCalledExactlyOnceWith("/analyze", "Bearer test-token", "video/mp4", videoFixture, {
+    expect(receive).toHaveBeenCalledExactlyOnceWith("/analyze", "Bearer test-token", "video/mp4", sanitized, {
       uploadId: clip.id, contentType: "video/mp4", sizeBytes: videoFixture.length, durationMs: 4000,
       maxInputTokens: 4000, maxOutputTokens: 2000, timeoutMs: expect.any(Number),
     });
@@ -144,8 +159,11 @@ describe("AI Coach video HTTP flow", () => {
     expect(Object.fromEntries(full.headers)).toMatchObject({
       "accept-ranges": "bytes", "content-type": "video/mp4", "content-length": String(videoFixture.length),
       "cache-control": "private, no-store", "x-content-type-options": "nosniff", "access-control-allow-origin": webOrigin,
+      "content-disposition": 'inline; filename="clip.mp4"',
     });
-    expect(Buffer.from(await full.arrayBuffer())).toEqual(videoFixture);
+    const played = Buffer.from(await full.arrayBuffer());
+    expect(played.includes(gps)).toBe(false);
+    expect(played).toEqual(sanitized);
     const head = await fetch(playback, { method: "HEAD", headers: { range: "bytes=0-1" } });
     expect(head.status).toBe(200);
     expect(head.headers.get("content-length")).toBe(String(videoFixture.length));
@@ -158,7 +176,7 @@ describe("AI Coach video HTTP flow", () => {
       const part = await fetch(playback, { headers: { range } });
       expect(part.status).toBe(206);
       expect(part.headers.get("content-range")).toBe(`bytes ${start}-${end}/${size}`);
-      expect(Buffer.from(await part.arrayBuffer())).toEqual(videoFixture.subarray(start, end + 1));
+      expect(Buffer.from(await part.arrayBuffer())).toEqual(sanitized.subarray(start, end + 1));
     }
     const invalid = await fetch(playback, { headers: { range: `bytes=${size}-` } });
     expect(invalid.status).toBe(416);
@@ -174,11 +192,49 @@ describe("AI Coach video HTTP flow", () => {
     clock.mockRestore();
     expect((await fetch(local(expired))).status).toBe(404);
     expect((await api(consentPath, "DELETE")).status).toBe(204);
-    expect((await fetch(playback)).status).toBe(403);
+    expect((await fetch(playback)).status).toBe(404);
+    expect(await clipVideo.headObject(clip.id)).toBeNull();
     await grant();
-    expect((await fetch(playback)).status).toBe(403);
+    expect((await fetch(playback)).status).toBe(404);
     expect((await api(`/api/v1/ai-coach/clips/${clip.id}`, "DELETE")).status).toBe(204);
     expect((await fetch(playback)).status).toBe(404);
+    expect(await clipVideo.headObject(clip.id)).toBeNull();
+  });
+
+  it("rate limits signed playback requests before accessing storage", async () => {
+    const { base, id, clipVideo } = await setup(false);
+    const media = vi.spyOn(clipVideo, "headObject");
+    const url = clipPlayback(base, secret).issue(randomUUID(), id, randomUUID()).playbackUrl;
+    for (let attempt = 0; attempt < 180; attempt++) {
+      expect((await fetch(url, { method: "HEAD" })).status).toBe(404);
+    }
+    const limited = await fetch(url, { method: "HEAD" });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).not.toBeNull();
+    expect(media).not.toHaveBeenCalled();
+  });
+
+  it("cleans up a video written after its clip was deleted", async () => {
+    const { api, clipVideo, put, upload } = await setup(false);
+    const clip = await upload();
+    const originalWrite = clipVideo.writeUpload.bind(clipVideo);
+    let entered!: () => void;
+    let release!: () => void;
+    const writeEntered = new Promise<void>((resolve) => { entered = resolve; });
+    const writeReleased = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(clipVideo, "writeUpload").mockImplementationOnce(async (...args) => {
+      entered();
+      await writeReleased;
+      return originalWrite(...args);
+    });
+    const pending = put(clip.uploadUrl);
+    await writeEntered;
+    try {
+      expect((await api(`/api/v1/ai-coach/clips/${clip.id}`, "DELETE")).status).toBe(204);
+    } finally {
+      release();
+    }
+    expect((await pending).status).toBe(404);
     expect(await clipVideo.headObject(clip.id)).toBeNull();
   });
 

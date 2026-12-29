@@ -16,7 +16,7 @@ const {
   AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
   CORS_ORIGINS, BOOKING_SANDBOX, BOOKING_SANDBOX_AUTO_CONFIRM, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
   E2E_MINOR_COACH_TOKEN, E2E_INTEGRATED_CLUB_ID, E2E_UNAVAILABLE_CLUB_ID,
-  AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN,
+  AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN, AI_COACH_CV_WORKER_ALLOWED_HOSTS,
 } = process.env;
 if (!AUTH_URL || !AUTH_SECRET) {
   throw new Error("Set AUTH_URL and AUTH_SECRET before starting the API.");
@@ -55,7 +55,8 @@ if (BOOKING_SANDBOX === "true") {
   const unavailableId = E2E_UNAVAILABLE_CLUB_ID;
   const clipVideo = createClipVideoStorage(origin, AUTH_SECRET);
   const provider = AI_COACH_CV_WORKER_URL
-    ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN, clipVideo })
+    ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN,
+      allowedHosts: AI_COACH_CV_WORKER_ALLOWED_HOSTS, clipVideo })
     : undefined;
   const server = createApiServer({
     store: auth, origin, allowedOrigins: parseCorsOrigins(CORS_ORIGINS, origin, true), authSecret: AUTH_SECRET,

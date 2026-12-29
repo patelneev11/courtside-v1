@@ -80,12 +80,15 @@ export class PostgresCoachStore {
         WHERE user_id = $1 AND purpose IN ('video_analysis', 'ai_coach_health_data') AND revoked_at IS NULL
           AND policy_version LIKE 'ai-coach-clip:%'`,
       [owner]);
+      await db.query(`SELECT app.delete_ai_coach_job(id)
+        FROM app.ai_coach_jobs WHERE user_id = $1 AND kind = 'clip_analysis'`, [owner]);
+      await db.query("SELECT app.delete_clip(id) FROM app.clips WHERE user_id = $1", [owner]);
     });
     await this.service.query(`UPDATE app.ai_coach_jobs j
       SET status = 'failed', failure_code = 'CONSENT_REVOKED', finished_at = clock_timestamp()
       FROM app.clips c JOIN app.consent_records r ON r.id = c.consent_id
       WHERE j.user_id = $1 AND j.clip_id = c.id AND r.policy_version LIKE 'ai-coach-clip:%' AND r.revoked_at IS NOT NULL
-        AND j.deleted_at IS NULL AND j.status IN ('queued', 'running')`, [owner]);
+        AND j.status IN ('queued', 'running')`, [owner]);
   }
 
   async upload(owner: string, consent: string, input: ClipUploadRequest) {
@@ -136,22 +139,12 @@ export class PostgresCoachStore {
       }
       await persist();
       try {
-        await db.query("SAVEPOINT complete_clip_upload");
-        let completionColumn = ", upload_completed_at = clock_timestamp()";
-        const complete = () => db.query(
-          `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5, expires_at = NULL${completionColumn}
+        const { rowCount } = await db.query(
+          `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5,
+            expires_at = NULL, upload_completed_at = clock_timestamp()
             FROM app.consent_records v WHERE ${pendingGrant}`, [...params, measured.durationMs, measured.sizeBytes],
         );
-        let result;
-        try {
-          result = await complete();
-        } catch (error) {
-          if (!(error instanceof Error) || !("code" in error) || error.code !== "42703") throw error;
-          await db.query("ROLLBACK TO SAVEPOINT complete_clip_upload");
-          completionColumn = "";
-          result = await complete();
-        }
-        if (!result.rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+        if (!rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
       } catch (error) {
         await remove();
         throw error;

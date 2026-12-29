@@ -27,7 +27,7 @@ import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { mutations, paginator } from "./phase-http.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
-import { videoDurationMs } from "./video-duration.js";
+import { stripVideoMetadata, videoDurationMs } from "./video-duration.js";
 import { bookingInput, entityId, idempotencyKey, joinClassInput } from "./schemas/book.js";
 import {
   accountUpdate, coachProfileInput, coachQuery, coachUserId, openingQuery, pageOffset, pageQuery, pageResult,
@@ -52,6 +52,11 @@ type ApiOptions = {
     joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
   };
 };
+
+function clipDisposition(contentType: string | undefined) {
+  const extension = contentType === "video/webm" ? "webm" : contentType === "video/quicktime" ? "mov" : "mp4";
+  return `inline; filename="clip.${extension}"`;
+}
 
 function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
@@ -95,6 +100,7 @@ export function createApiServer({
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const limitClipUpload = createAuthRateLimiter(rateLimit);
+  const limitClipPlayback = createAuthRateLimiter({ perIp: 180, perEmail: 180, windowMs: 60_000 });
   const completingMemoryUploads = new Set<string>();
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
@@ -199,10 +205,9 @@ export function createApiServer({
           if (contentTypeHeader !== "video/mp4" && contentTypeHeader !== "video/quicktime" &&
             contentTypeHeader !== "video/webm") throw new ApiError("VALIDATION_ERROR");
           const body = await readBody(request, maxClipBytes);
-          const rawDuration = url.searchParams.get("durationMs");
-          const durationMs = rawDuration === null ? videoDurationMs(body, contentTypeHeader) : Number(rawDuration);
-          if (durationMs === undefined || !Number.isSafeInteger(durationMs) || durationMs <= 0 ||
-              durationMs > 2_147_483_647 || !body.length) throw new ApiError("VALIDATION_ERROR");
+          const durationMs = videoDurationMs(body, contentTypeHeader);
+          if (durationMs === undefined || durationMs < 3 || durationMs > 60_000) throw new ApiError("VALIDATION_ERROR");
+          if (!stripVideoMetadata(body, contentTypeHeader)) throw new ApiError("VALIDATION_ERROR");
           const clipId = uploadMatch[1].toLowerCase();
           const measured = { method: "PUT" as const, sizeBytes: body.length, durationMs, contentType: contentTypeHeader };
           const persist = async () => {
@@ -222,8 +227,8 @@ export function createApiServer({
               if (!await memoryCoachStore.hasPendingUpload(grantUrl)) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
               await persist();
               if (!memoryCoachStore.completeUpload(grantUrl, measured)) {
-                await clipVideo.hardDelete(clipId);
-                throw new ApiError("VALIDATION_ERROR");
+                await clipVideo.hardDelete(clipId).catch(() => {});
+                throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
               }
             } finally {
               completingMemoryUploads.delete(clipId);
@@ -240,6 +245,7 @@ export function createApiServer({
           const id = playbackMatch[1];
           const grant = playback.verify(url.searchParams.get("grant"), id);
           if (!grant) throw new ApiError("NOT_FOUND");
+          enforceRateLimit(response, limitClipPlayback(clientIp(request), grant.userId));
           if (postgresCoach) {
             const consent = await postgresCoach.requireConsent(grant.userId);
             const clip = await postgresCoach.ownedClip(grant.userId, id, consent);
@@ -262,13 +268,14 @@ export function createApiServer({
             return void response.writeHead(200, {
               "Accept-Ranges": "bytes", "Content-Type": media.contentType,
               "Cache-Control": "private, no-store", "Content-Length": media.sizeBytes,
+              "Content-Disposition": clipDisposition(media.contentType),
             }).end();
           }
           const video = await clipVideo.openRangeStream(id, request.headers.range).catch((error: unknown) => {
             if (error instanceof IntegrationError && error.code === "video_not_found") throw new ApiError("NOT_FOUND");
             throw error;
           });
-          response.writeHead(video.status, video.headers);
+          response.writeHead(video.status, { ...video.headers, "Content-Disposition": clipDisposition(video.headers["Content-Type"]) });
           if (video.stream) await pipeline(video.stream, response).catch(() => response.destroy());
           else response.end();
           return;

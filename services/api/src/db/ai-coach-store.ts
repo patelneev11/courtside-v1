@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type JobOutcome,
 } from "@courtside/ai-coach";
+import type { ClipVideoStorage } from "./clip-video-storage.js";
 
 type Grant = { id: string; policyVersion: string; grantedAt: number; revokedAt?: number };
 type Owned = { ownerId: string; grant: Grant; deletedAt?: number };
@@ -12,7 +13,7 @@ type Measurement = Parameters<InMemoryClipUploads["complete"]>[1];
 export interface CoachLifecycleStore {
   current(ownerId: string): Grant | undefined;
   grant(ownerId: string, key: string): void;
-  revoke(ownerId: string): void;
+  revoke(ownerId: string, media?: ClipVideoStorage): Promise<void>;
   clip(id: string): ClipRecord | undefined;
   job(id: string): JobRecord | undefined;
   addJob(id: string, clip: ClipRecord): void;
@@ -87,6 +88,7 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly uploadJobs = new Map<string, JobRecord>();
   private readonly clipDurations = new Map<string, number>();
+  private readonly pendingMediaDeletion = new Set<string>();
   private readonly uploads = new InMemoryClipUploads(MAX_UPLOAD_GRANT_TTL_MS);
   readonly pipeline: FencedJobs;
 
@@ -130,11 +132,26 @@ export class SandboxCoachStore implements CoachLifecycleStore {
     this.grants.set(ownerId, grant);
   }
 
-  revoke(ownerId: string) {
+  async revoke(ownerId: string, media?: ClipVideoStorage) {
     const grant = this.grants.get(ownerId);
-    if (!grant || grant.revokedAt !== undefined) return;
-    grant.revokedAt = Date.now();
-    for (const job of this.jobs.values()) if (job.grant === grant) void this.pipeline.cancel(job.id);
+    const now = Date.now();
+    if (grant && grant.revokedAt === undefined) grant.revokedAt = now;
+    for (const clip of this.clips.values()) {
+      if (clip.ownerId !== ownerId || clip.deletedAt !== undefined) continue;
+      clip.deletedAt = now;
+      this.clipDurations.delete(clip.id);
+      if (media) this.pendingMediaDeletion.add(clip.id);
+    }
+    for (const job of this.jobs.values()) {
+      if (job.ownerId === ownerId && job.deletedAt === undefined) job.deletedAt = now;
+    }
+    await this.pipeline.deleteUserData(ownerId, now);
+    if (media) {
+      await Promise.all([...this.pendingMediaDeletion].filter((id) => this.clips.get(id)?.ownerId === ownerId).map(async (id) => {
+        await media.hardDelete(id);
+        this.pendingMediaDeletion.delete(id);
+      }));
+    }
   }
 
   active(record: Owned) {

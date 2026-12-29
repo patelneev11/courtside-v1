@@ -1,5 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { FEEDBACK_TEMPLATES, type ClipProvider } from "@courtside/ai-coach";
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
@@ -224,7 +227,13 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
   }
 
   it("fails closed for coach payouts outside the local sandbox", async () => {
-    const app = await startStandalone("https://api.courtside.example");
+    const clipDir = await mkdtemp(join(tmpdir(), "api-mvp-clips-"));
+    const previous = process.env.CLIP_STORAGE_DIR;
+    process.env.CLIP_STORAGE_DIR = clipDir;
+    const app = await startStandalone("https://api.courtside.example").finally(() => {
+      if (previous === undefined) delete process.env.CLIP_STORAGE_DIR;
+      else process.env.CLIP_STORAGE_DIR = previous;
+    });
     try {
       const { token } = await signUpAndBearerLogin(
         app.base, `mvp-coach-payout-${randomUUID()}@example.test`, "court side serve return", "coach",
@@ -235,6 +244,7 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       expect(await response.json()).toMatchObject({ error: { code: "BOOKING_PROVIDER_UNAVAILABLE" } });
     } finally {
       await app.close();
+      await rm(clipDir, { recursive: true, force: true });
     }
   });
 
@@ -618,7 +628,7 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
 
       const uploadGrant = new URL(upload.uploadUrl).search;
       const mobileBytes = new Uint8Array(videoFixture);
-      await expectStatus(await fetch(`${app1.base}/ai-coach/clips/uploads/${clipId}${uploadGrant}&durationMs=2500`, {
+      await expectStatus(await fetch(`${app1.base}/ai-coach/clips/uploads/${clipId}${uploadGrant}`, {
         method: "PUT", headers: { "content-type": "video/mp4" }, body: mobileBytes,
       }), 204);
 
@@ -668,7 +678,7 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       expect(feedback).toMatchObject({
         jobId,
         summary: FEEDBACK_TEMPLATES.early_turn,
-        hud: { durationMs: 2500 },
+        hud: { durationMs: 4000 },
       });
       expect(feedback.hud.frames.length).toBeGreaterThan(0);
       expect(feedback.hud.markers.length).toBeGreaterThan(0);
@@ -710,7 +720,7 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       // Complete upload over HTTP using the local sandbox upload-completion route
       const grantToken = new URL(webUpload.uploadUrl).searchParams.get("grant")!;
       await expectStatus(await fetch(
-        `${app1.base}/ai-coach/clips/uploads/${webUpload.id}?grant=${encodeURIComponent(grantToken)}&durationMs=3000`,
+        `${app1.base}/ai-coach/clips/uploads/${webUpload.id}?grant=${encodeURIComponent(grantToken)}`,
         {
           method: "PUT",
           headers: { origin: webOrigin, "content-type": "video/mp4" },
@@ -737,8 +747,24 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
         await fetch(`${app1.base}/ai-coach/jobs/${webJobId}/feedback`, { headers: webHeaders() }), 200,
       )).json() as { jobId: string; summary: string; hud: { durationMs: number } };
       expect(webFeedback).toMatchObject({
-        jobId: webJobId, summary: FEEDBACK_TEMPLATES.early_turn, hud: { durationMs: 3000 },
+        jobId: webJobId, summary: FEEDBACK_TEMPLATES.early_turn, hud: { durationMs: 4000 },
       });
+      const service = app1.pools[2];
+      const spend = () => service.query("SELECT attempt, cost_microusd FROM app.ai_coach_spend_ledger WHERE job_id = $1", [webJobId]);
+      const spendBefore = (await spend()).rows;
+      expect(spendBefore.length).toBeGreaterThan(0);
+      const storage = createClipVideoStorage("http://127.0.0.1:3001", authSecret);
+      expect(await storage.headObject(webUpload.id)).not.toBeNull();
+      await expectStatus(await fetch(`${app1.base}/ai-coach/consent`, {
+        method: "DELETE", headers: webHeaders({ "idempotency-key": randomUUID() }),
+      }), 204);
+      await app1.coachRunner.purgeNow();
+      expect(await storage.headObject(webUpload.id)).toBeNull();
+      expect((await service.query("SELECT status, purged_at FROM app.clips WHERE id = $1", [webUpload.id])).rows[0])
+        .toMatchObject({ status: "deleted", purged_at: expect.any(Date) });
+      expect((await service.query("SELECT id FROM app.clip_analyses WHERE job_id = $1", [webJobId])).rows).toEqual([]);
+      expect((await service.query("SELECT id FROM app.clip_analysis_frames WHERE clip_id = $1", [webUpload.id])).rows).toEqual([]);
+      expect((await spend()).rows).toEqual(spendBefore);
     } finally {
       await app1.close();
     }

@@ -35,6 +35,23 @@ it("does not contact a worker for missing media", async () => {
   await expect(provider.analyze(input)).rejects.toMatchObject({ message: "clip_media_missing", retryable: false });
 });
 
+it.each([
+  "not a URL",
+  "http://worker.example",
+  "https://user:password@worker.example",
+  "https://worker.example?token=test",
+  "https://worker.example#fragment",
+  "https://10.0.0.1",
+  "https://100.64.0.1",
+  "https://169.254.169.254",
+  "https://[::ffff:169.254.169.254]",
+  "https://unapproved.example",
+])("rejects an invalid or unapproved worker target %s at construction", (workerUrl) => {
+  expect(() => createCvWorkerProvider({
+    workerUrl, clipVideo, allowedHosts: "worker.example,10.0.0.1,100.64.0.1,169.254.169.254,[::ffff:a9fe:a9fe]",
+  })).toThrow("Invalid or unapproved AI_COACH_CV_WORKER_URL");
+});
+
 it("validates bounded worker responses and classifies HTTP and network errors", async () => {
   await clipVideo.writeUpload(input.clip.uploadId, videoFixture, { contentType: "video/mp4" });
   const usage = { inputTokens: 0, outputTokens: 0, modelCostMicroUsd: 0, videoCostMicroUsd: 0 };

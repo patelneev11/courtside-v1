@@ -1,6 +1,6 @@
 # @courtside/ai-coach
 
-Scaffold of the clip analysis job path in [ADR 0006](../../docs/adr/0006-ai-coach-jobs.md). Sandbox only: there is no live provider, SDK or key handling.
+Clip analysis job path from [ADR 0006](../../docs/adr/0006-ai-coach-jobs.md). Sandbox only: no live cloud provider or API keys.
 
 ```bash
 npm install
@@ -41,4 +41,38 @@ The in-memory reservation ledger reconciles model and video cost once per call, 
 
 ## Not built yet
 
-SQS and Postgres adapters (with dead-letter redrive configuration), real storage signing and clip measurement, age and consent collection, the LangChain/Anthropic and pose-estimation providers, framework routes, text/chat jobs, and SMS/MMS (deferred to v2).
+This package does not supply production storage signing, a product upload-to-file resolver, a cloud model adapter, text/chat jobs, or SMS/MMS.
+
+## Local pose analysis and Jarvis HUD
+
+Install Python 3.10+ and the local analyzer dependencies in the Python environment used by the worker:
+
+```sh
+python3 -m pip install -r packages/ai-coach/python/requirements.txt
+python3 packages/ai-coach/python/pose_analyzer.py --video /path/to/clip.mp4 \
+  --render-hud /path/to/overlay.mp4 --render-screenshots /path/to/keyframes
+```
+
+The only first-run network request is the pinned MediaPipe Lite model download from Google to
+`~/.cache/courtside-ai-coach/`. For a network-isolated decoder, pre-provision the model and set
+`COURTSIDE_POSE_MODEL_PATH` or the provider's `modelPath`. Video bytes and injury text are never sent
+to the model host. The decoder accepts local regular files, with 50 MiB, 60-second, 4K-area and
+3,600-sample limits; use a separate worker with OS-level memory and CPU isolation for untrusted uploads.
+
+- Inject `LocalCvClipProvider` into the existing worker. The server-owned
+  `resolveVideoPath(uploadId)` must return only a local file materialized from the verified upload,
+  never a request-supplied path. Do not fall back to `MockClipProvider` for absent video.
+- `analyzeClipVideo` is a lower-level analyzer for a clip whose access and processing consent the
+  caller has already checked. It returns `no_video_uploaded` for an absent path; the worker adapter
+  instead fails with `no_video_uploaded`. Missing pose or sufficient stroke evidence also fails closed.
+- `JarvisHudPayload` contains sampled frame offsets in milliseconds, normalized landmarks, named
+  angles, nullable racket-head speed, an extrapolated arc, phase markers, measurements, and safety.
+  `toOpenApiClipHud` returns precisely the OpenAPI `durationMs`, `frames`, and `markers` fields.
+  The current provider port persists stroke results only. Serving all frame telemetry requires an
+  integration that stores and serves this projection rather than reconstructing HUD from swing paths.
+- Angles are estimated from MediaPipe's world landmarks. Shoulder/hip yaw are unsigned relative to
+  the camera plane; knee flexion is zero at full extension. Racket speed and contact height use a
+  1.75 m body-scale approximation. The analyzer does not detect the racket or ball independently:
+  contact is a speed-peak estimate, and stroke labels are heuristic. Occlusion, camera angle, cuts,
+  multiple players, and slow-motion can all reduce reliability. Confidence measures retained landmark
+  visibility/presence, not stroke accuracy. Rendered video is silent and uses the source nominal FPS.

@@ -136,11 +136,22 @@ export class PostgresCoachStore {
       }
       await persist();
       try {
-        const { rowCount } = await db.query(
-          `UPDATE app.clips c SET status = 'ready', duration_ms = $4, expires_at = NULL, upload_completed_at = clock_timestamp()
-            FROM app.consent_records v WHERE ${pendingGrant}`, [...params, measured.durationMs],
+        await db.query("SAVEPOINT complete_clip_upload");
+        let completionColumn = ", upload_completed_at = clock_timestamp()";
+        const complete = () => db.query(
+          `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5, expires_at = NULL${completionColumn}
+            FROM app.consent_records v WHERE ${pendingGrant}`, [...params, measured.durationMs, measured.sizeBytes],
         );
-        if (!rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+        let result;
+        try {
+          result = await complete();
+        } catch (error) {
+          if (!(error instanceof Error) || !("code" in error) || error.code !== "42703") throw error;
+          await db.query("ROLLBACK TO SAVEPOINT complete_clip_upload");
+          completionColumn = "";
+          result = await complete();
+        }
+        if (!result.rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
       } catch (error) {
         await remove();
         throw error;

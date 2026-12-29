@@ -48,6 +48,17 @@ function s3Error(code: string, retryable = false, cause?: unknown): IntegrationE
   });
 }
 
+function xmlValue(xml: string, tag: string): string | undefined {
+  return new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml)?.[1]?.replace(
+    /&(amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
+    (match, entity: string) => {
+      if (entity.startsWith("#x")) return String.fromCodePoint(Number.parseInt(entity.slice(2), 16));
+      if (entity.startsWith("#")) return String.fromCodePoint(Number(entity.slice(1)));
+      return ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" } as Record<string, string>)[entity] ?? match;
+    },
+  );
+}
+
 export class S3VideoStorageAdapter implements VideoStorageAdapter {
   private readonly endpoint: URL;
   private readonly request: typeof fetch;
@@ -84,7 +95,7 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
   }
 
   async headObject(key: string): Promise<VideoObjectMetadata | null> {
-    const response = await this.send("HEAD", key);
+    const response = await this.send("HEAD", this.objectUrl(key));
     if (response.status === 404) return null;
     const length = response.headers.get("content-length");
     const sizeBytes = Number(length);
@@ -96,16 +107,65 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
   }
 
   async hardDelete(key: string): Promise<VideoDeleteResult> {
+    const head = await this.send("HEAD", this.objectUrl(key));
+    const versionId = head.headers.get("x-amz-version-id");
+    if ((versionId && versionId !== "null") || head.headers.get("x-amz-delete-marker") === "true") {
+      return this.deleteVersions(key);
+    }
     // S3 returns 204 even if the object never existed.
-    if ((await this.send("HEAD", key)).status === 404) return { key, deleted: false };
-    const response = await this.send("DELETE", key);
+    if (head.status === 404) return { key, deleted: false };
+    const response = await this.send("DELETE", this.objectUrl(key));
+    if (response.headers.get("x-amz-delete-marker") === "true") return this.deleteVersions(key);
     return { key, deleted: response.status !== 404 };
+  }
+
+  private async deleteVersions(key: string): Promise<VideoDeleteResult> {
+    const versions = new Set<string>();
+    const deleteMarkers = new Set<string>();
+    const query: Record<string, string> = { versions: "", prefix: key };
+    const seenCursors = new Set<string>();
+    for (;;) {
+      const response = await this.send("GET", this.bucketUrl(), query);
+      if (!response.ok) throw s3Error("video_storage_request_failed");
+      const xml = await response.text();
+      if (!/<ListVersionsResult(?:\s[^>]*)?>[\s\S]*<\/ListVersionsResult>\s*$/.test(xml)) {
+        throw s3Error("invalid_video_versions");
+      }
+      for (const [, tag, entry] of xml.matchAll(/<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g)) {
+        const entryKey = xmlValue(entry!, "Key");
+        const versionId = xmlValue(entry!, "VersionId");
+        if (entryKey === undefined || !versionId) throw s3Error("invalid_video_versions");
+        if (entryKey === key) (tag === "Version" ? versions : deleteMarkers).add(versionId);
+      }
+      const truncated = xmlValue(xml, "IsTruncated");
+      if (truncated === "false") break;
+      const nextKey = xmlValue(xml, "NextKeyMarker");
+      const nextVersion = xmlValue(xml, "NextVersionIdMarker");
+      if (truncated !== "true" || !nextKey || !nextVersion) throw s3Error("invalid_video_versions");
+      const cursor = JSON.stringify([nextKey, nextVersion]);
+      if (seenCursors.has(cursor)) throw s3Error("invalid_video_versions");
+      seenCursors.add(cursor);
+      query["key-marker"] = nextKey;
+      query["version-id-marker"] = nextVersion;
+    }
+    let deleted = false;
+    for (const versionId of [...versions, ...deleteMarkers]) {
+      const response = await this.send("DELETE", this.objectUrl(key), { versionId });
+      if (response.status !== 404) deleted = true;
+    }
+    return { key, deleted };
+  }
+
+  private bucketUrl(): URL {
+    const url = new URL(this.endpoint);
+    url.pathname = `${url.pathname.replace(/\/$/, "")}/${this.options.bucket}`;
+    return url;
   }
 
   private objectUrl(key: string): URL {
     assertSafeStorageKey(key);
-    const url = new URL(this.endpoint);
-    url.pathname = `${url.pathname.replace(/\/$/, "")}/${this.options.bucket}/${key.split("/").map(encode).join("/")}`;
+    const url = this.bucketUrl();
+    url.pathname += "/" + key.split("/").map(encode).join("/");
     return url;
   }
 
@@ -161,8 +221,9 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     return { key, url: url.href, method, expiresAt: new Date(Math.floor(now.getTime() / 1000) * 1000 + expires * 1000).toISOString(), headers };
   }
 
-  private async send(method: "HEAD" | "DELETE", key: string): Promise<Response> {
-    const url = this.objectUrl(key);
+  private async send(method: "HEAD" | "GET" | "DELETE", url: URL, query: Record<string, string> = {}): Promise<Response> {
+    const encodedQuery = canonicalQuery(query);
+    url.search = encodedQuery;
     return withRetryAndTimeout(async (signal) => {
       const context = this.signingContext(new Date());
       const payloadHash = sha256("");
@@ -172,16 +233,22 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
       };
       if (this.options.sessionToken) headers["x-amz-security-token"] = this.options.sessionToken;
       const canonical = this.canonicalHeaders(url, headers);
-      const signature = this.signature(method, url, "", canonical, payloadHash, context);
+      const signature = this.signature(method, url, encodedQuery, canonical, payloadHash, context);
       headers.authorization = `${algorithm} Credential=${this.options.accessKeyId}/${context.scope}, SignedHeaders=${canonical.names}, Signature=${signature}`;
 
       let response: Response;
       try {
         response = await this.request(url, { method, headers, signal, redirect: "manual" });
+        if (method === "GET" && response.ok) {
+          return new Response(await response.text(), { status: response.status });
+        }
       } catch (error) {
         throw s3Error("video_storage_network_error", true, error);
       }
-      if (response.ok || response.status === 404) return response;
+      if (response.ok || response.status === 404) {
+        await response.body?.cancel();
+        return response;
+      }
       const retryable = response.status === 429 || response.status >= 500;
       await response.body?.cancel();
       throw s3Error("video_storage_request_failed", retryable);

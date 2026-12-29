@@ -272,4 +272,80 @@ describe("S3 video storage", () => {
       expect(headers.get("x-amz-security-token")).toBe(options.sessionToken);
     }
   });
+
+  it("deletes all pages of versions for the exact key, followed by delete markers", async () => {
+    const versionedKey = "users/user-1/clip & %.mp4";
+    const xmlKey = "users/user-1/clip &amp; %.mp4";
+    const fakeFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-amz-version-id": "current" } }))
+      .mockResolvedValueOnce(new Response(`
+        <ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <IsTruncated>true</IsTruncated>
+          <NextKeyMarker>${xmlKey}</NextKeyMarker><NextVersionIdMarker>older+/=</NextVersionIdMarker>
+          <DeleteMarker><Key>${xmlKey}</Key><VersionId>marker</VersionId></DeleteMarker>
+          <Version><Key>${xmlKey}</Key><VersionId>current</VersionId></Version>
+        </ListVersionsResult>`))
+      .mockResolvedValueOnce(new Response(`
+        <ListVersionsResult>
+          <IsTruncated>false</IsTruncated>
+          <Version><Key>${xmlKey}</Key><VersionId>older+/=</VersionId></Version>
+          <Version><Key>${xmlKey}.other</Key><VersionId>wrong-key</VersionId></Version>
+        </ListVersionsResult>`))
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    await expect(adapter.hardDelete(versionedKey)).resolves.toEqual({ key: versionedKey, deleted: true });
+    expect(fakeFetch.mock.calls.map(([input, init]) => {
+      const url = new URL(String(input));
+      expect(new Headers(init?.headers).get("authorization")).toMatch(/Signature=[0-9a-f]{64}$/);
+      return [init?.method, url.pathname, Object.fromEntries(url.searchParams)];
+    })).toEqual([
+      ["HEAD", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", {}],
+      ["GET", "/video-bucket", { prefix: versionedKey, versions: "" }],
+      ["GET", "/video-bucket", { prefix: versionedKey, versions: "", "key-marker": versionedKey, "version-id-marker": "older+/=" }],
+      ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "current" }],
+      ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "older+/=" }],
+      ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "marker" }],
+    ]);
+    expect(String(fakeFetch.mock.calls[4]?.[0])).toContain("?versionId=older%2B%2F%3D");
+  });
+
+  it.each([true, false])("cleans up delete markers detected on HEAD (%s) or DELETE", async (onHead) => {
+    const simpleKey = "users/clip.mp4";
+    const marker = { "x-amz-delete-marker": "true" };
+    const fakeFetch = vi.fn<typeof fetch>();
+    if (onHead) {
+      fakeFetch.mockResolvedValueOnce(new Response(null, { status: 404, headers: marker }));
+    } else {
+      fakeFetch.mockResolvedValueOnce(new Response(null, { headers: { "x-amz-version-id": "null" } }))
+        .mockResolvedValueOnce(new Response(null, { status: 204, headers: marker }));
+    }
+    fakeFetch
+      .mockResolvedValueOnce(new Response(`
+        <ListVersionsResult><IsTruncated>false</IsTruncated>
+          <Version><Key>${simpleKey}</Key><VersionId>null</VersionId></Version>
+          <DeleteMarker><Key>${simpleKey}</Key><VersionId>old-marker</VersionId></DeleteMarker>
+        </ListVersionsResult>`))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    await expect(adapter.hardDelete(simpleKey)).resolves.toEqual({ key: simpleKey, deleted: true });
+    await expect(adapter.hardDelete(simpleKey)).resolves.toEqual({ key: simpleKey, deleted: false });
+    expect(fakeFetch.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "HEAD", ...(onHead ? [] : ["DELETE"]), "GET", "DELETE", "DELETE", "HEAD",
+    ]);
+  });
+
+  it("handles empty version listings and fails if the listing is invalid", async () => {
+    const marker = { "x-amz-delete-marker": "true" };
+    const fakeFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404, headers: marker }))
+      .mockResolvedValueOnce(new Response("<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>"))
+      .mockResolvedValueOnce(new Response(null, { status: 404, headers: marker }))
+      .mockResolvedValueOnce(new Response("<ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>"));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    await expect(adapter.hardDelete(key)).resolves.toEqual({ key, deleted: false });
+    await expect(adapter.hardDelete(key)).rejects.toMatchObject({ code: "invalid_video_versions" });
+    expect(fakeFetch).toHaveBeenCalledTimes(4);
+  });
 });

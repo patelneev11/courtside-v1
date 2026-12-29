@@ -10,6 +10,7 @@ import {
   createBookingClubFixture, createDelayedBookingFixture, createInstantBookingFixture,
 } from "./integrations/booking-fixture.js";
 import { createCvWorkerProvider } from "./integrations/cv-worker-provider.js";
+import { createLocalCvProvider } from "./integrations/local-cv-provider.js";
 import { createPostgresApiServer, parseCorsOrigins } from "./postgres-server.js";
 
 const {
@@ -57,7 +58,7 @@ if (BOOKING_SANDBOX === "true") {
   const provider = AI_COACH_CV_WORKER_URL
     ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN,
       allowedHosts: AI_COACH_CV_WORKER_ALLOWED_HOSTS, clipVideo })
-    : undefined;
+    : createLocalCvProvider(clipVideo);
   const server = createApiServer({
     store: auth, origin, allowedOrigins: parseCorsOrigins(CORS_ORIGINS, origin, true), authSecret: AUTH_SECRET,
     coachConnect: createSandboxCoachConnectService(origin),

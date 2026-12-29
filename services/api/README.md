@@ -194,8 +194,11 @@ HTTPS base URL, include its hostname in `AI_COACH_CV_WORKER_ALLOWED_HOSTS`
 (comma-separated), and optionally set `AI_COACH_CV_WORKER_TOKEN`. Local loopback
 workers can use HTTP. The API posts the clip
 and metadata to `/analyze` as multipart form data, and expects JSON containing
-`result` and `usage`. Without a configured worker, analysis fails rather than
-returning sample feedback.
+`result` and `usage`. Without a configured worker, the standalone API runs
+AI Coach's local pose analyzer on stored clips. Install the Python runtime and
+dependencies described in `packages/ai-coach/README.md` and provision the pose
+model via `COURTSIDE_POSE_MODEL_PATH` for offline operation. Missing video or
+an analyzer failure never produces sample feedback.
 
 The process-local sandbox remains the default for direct `createApiServer`
 callers. Tests can inject a `MemoryActivityStore` to supply activity-health

@@ -16,6 +16,7 @@ import { PostgresPhaseReceipts } from "./db/postgres-phase-receipts.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 import { createDelayedBookingFixture, createInstantBookingFixture } from "./integrations/booking-fixture.js";
 import { createCvWorkerProvider } from "./integrations/cv-worker-provider.js";
+import { createLocalCvProvider } from "./integrations/local-cv-provider.js";
 import { ApiError } from "./schemas/auth.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -95,10 +96,10 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
   const phaseReceipts = new PostgresPhaseReceipts(service);
   const clipVideo = config.coachRunnerOptions?.clipVideo ?? createClipVideoStorage(origin, config.authSecret);
   const { AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN, AI_COACH_CV_WORKER_ALLOWED_HOSTS } = process.env;
-  const provider = AI_COACH_CV_WORKER_URL
+  const provider = config.coachRunnerOptions?.provider ?? (AI_COACH_CV_WORKER_URL
     ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN,
       allowedHosts: AI_COACH_CV_WORKER_ALLOWED_HOSTS, clipVideo })
-    : undefined;
+    : createLocalCvProvider(clipVideo));
   const coachStore = new PostgresCoachStore(
     app,
     service,
@@ -106,7 +107,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     `${origin}/api/v1/ai-coach/clips/uploads`,
   );
   const coachRunner = new PostgresCoachRunner(service, {
-    tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, provider, ...config.coachRunnerOptions, clipVideo,
+    tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, ...config.coachRunnerOptions, provider, clipVideo,
   });
   const termsFor = config.coachTermsFor ?? (localSandbox ? () => SANDBOX_COACH_TERMS : undefined);
   const stripe = localSandbox && !config.stripeWebhookSecret

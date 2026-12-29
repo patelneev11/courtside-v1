@@ -134,6 +134,14 @@ it('validates the staged container before launch and cleans the private copy aft
   await expect(lstat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('stages QuickTime clips that start with an atom other than ftyp', async () => {
+  const cv = await fakeAnalyzer(resultSource());
+  for (const atom of ['moov', 'wide', 'free', 'mdat']) {
+    await writeFile(cv.videoPath, Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from(atom + 'data')]));
+    await expect(analyzeClipVideo({ ...cv, contentType: 'video/quicktime' })).resolves.toMatchObject({ status: 'analyzed' });
+  }
+});
+
 it('returns the explicit empty state and rejects unresolved or nonexistent uploads', async () => {
   for (const videoPath of [undefined, null, '', '   ']) {
     expect(noVideoHudStateSchema.parse(await analyzeClipVideo({ videoPath }))).toEqual({

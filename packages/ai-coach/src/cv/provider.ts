@@ -75,7 +75,8 @@ async function withStagedVideo<T>(
       if (before.size > MAX_VIDEO_BYTES) throw new ProviderError('video_limit_exceeded', false);
       const header = Buffer.alloc(12);
       if ((await source.read(header, 0, header.length, 0)).bytesRead !== header.length) throw invalid();
-      const extension = header.toString('ascii', 4, 8) === 'ftyp' ? 'mp4'
+      const atom = header.toString('latin1', 4, 8);
+      const extension = ['ftyp', 'moov', 'wide', 'free', 'mdat'].includes(atom) && header.readUInt32BE(0) >= 8 ? 'mp4'
         : header.readUInt32BE(0) === 0x1a45dfa3 ? 'webm'
           : header.toString('ascii', 0, 4) === 'OggS' ? 'ogv'
             : header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'AVI ' ? 'avi' : null;

@@ -74,7 +74,7 @@ def verify_video(path):
         raise AnalysisError("video_limit_exceeded")
     with path.open("rb") as clip:
         header = clip.read(12)
-    if header[4:8] == b"ftyp":
+    if header[4:8] in (b"ftyp", b"moov", b"wide", b"free", b"mdat") and int.from_bytes(header[:4], "big") >= 8:
         return "mov,mp4,m4a,3gp,3g2,mj2"
     if header[:4] == b"\x1a\x45\xdf\xa3":
         return "matroska,webm"

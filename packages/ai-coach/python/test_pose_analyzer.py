@@ -104,6 +104,14 @@ class AdrContractTest(unittest.TestCase):
                 )
                 self.assertEqual(json.loads(result.stdout), {"error": "invalid_video"})
 
+    def test_quicktime_atoms_select_the_mov_demuxer(self):
+        with TemporaryDirectory() as home:
+            clip = Path(home) / "clip.mov"
+            for atom in (b"ftyp", b"moov", b"wide", b"free", b"mdat"):
+                with self.subTest(atom=atom):
+                    clip.write_bytes(b"\x00\x00\x00\x0c" + atom + b"data")
+                    self.assertIn("mov", pose_analyzer.verify_video(clip).split(","))
+
     def test_decoder_sandbox_blocks_sockets_and_unapproved_reads(self):
         result = subprocess.run(
             [sys.executable, "-c", """

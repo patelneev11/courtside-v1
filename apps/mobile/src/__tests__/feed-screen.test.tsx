@@ -97,10 +97,11 @@ describe("feed screens", () => {
     change("Post text, required", ownPost.text);
     expect(screen.queryByText("Enter a post between 1 and 2,000 characters.")).toBeNull();
     fetchMock.mockResolvedValueOnce(apiError("IDEMPOTENCY_IN_PROGRESS", 409)).mockResolvedValueOnce(Response.json(ownPost, { status: 201 }));
-    click("Publish post");
+    await act(async () => { click("Publish post"); });
     await screen.findByText(/Your request is still being processed/);
     expect((field("Post text, required") as HTMLTextAreaElement).value).toBe(ownPost.text);
     click("Publish post");
+    await screen.findByRole("button", { name: `View post by ${ownPost.authorDisplayName}` });
     await screen.findByText(ownPost.text);
     expect(requestInit(2)?.body).toBe(JSON.stringify({ text: ownPost.text, visibility: "private" }));
     expect(key(1)).toBeTruthy();

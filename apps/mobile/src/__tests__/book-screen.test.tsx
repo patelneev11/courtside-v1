@@ -350,7 +350,7 @@ describe("Book", () => {
     expect(code.getAttribute("autocapitalize")).toBe("none");
     fireEvent.change(code, { target: { value: "  TestCode  " } });
     click("Find class");
-    click("Join class");
+    await act(async () => { click("Join class"); });
     expect(await screen.findByText(/That code didn't match a class/)).toBeTruthy();
     click("Join class");
     expect(await screen.findByText("You're booked.")).toBeTruthy();

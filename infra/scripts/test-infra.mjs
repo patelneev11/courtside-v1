@@ -38,6 +38,7 @@ test('Local MVP Postgres applies every up migration and seed in order before cre
   assert.match(compose, /\.\/infra\/scripts\/mvp-db-seed\.sh:\/docker-entrypoint-initdb\.d\/06\.sh:ro/);
   assert.match(compose, /image: postgres:16-alpine@sha256:[a-f0-9]{64}\b/);
   assert.match(compose, /"127\.0\.0\.1:5433:5432"/);
+  assert.match(compose, /MVP_NO_SAMPLE_DATA: "\$\{MVP_NO_SAMPLE_DATA:-0\}"/);
   assert.match(compose, /-h 127\.0\.0\.1.*rolname = 'mvp_service'/);
 });
 
@@ -52,7 +53,7 @@ test('Local MVP seed loader opts in only for the optional demo seed session', ()
     for (const seeds of [regular, [...regular, demo, '0005_test.sql']]) {
       for (const seed of seeds.slice(regular.length)) writeFileSync(join(dir, seed), '');
       const result = spawnSync('bash', ['-c', `psql() { printf 'psql %s\\n' "$*"; }\n${loader}`], {
-        cwd: dir, encoding: 'utf8', env: { ...process.env, POSTGRES_USER: 'test', POSTGRES_DB: 'test' },
+        cwd: dir, encoding: 'utf8', env: { ...process.env, MVP_NO_SAMPLE_DATA: '0', POSTGRES_USER: 'test', POSTGRES_DB: 'test' },
       });
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
@@ -62,6 +63,16 @@ test('Local MVP seed loader opts in only for the optional demo seed session', ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Local MVP seed loader skips all SQL seeds in no-sample-data mode', () => {
+  const result = spawnSync('bash', ['-c', `psql() { exit 99; }\n${read('scripts/mvp-db-seed.sh')}`], {
+    encoding: 'utf8',
+    env: { ...process.env, MVP_NO_SAMPLE_DATA: '1', POSTGRES_USER: 'test', POSTGRES_DB: 'test' },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'Skipping sample/demo seeds (MVP_NO_SAMPLE_DATA=1)');
 });
 
 test('Local MVP Metro middleware only accepts loopback requests and keeps stricter API checks', () => {
@@ -125,12 +136,23 @@ test('Local MVP Metro middleware only accepts loopback requests and keeps strict
   check('/', '::1', 'localhost:8081', 'next');
   check('/', '::ffff:127.0.0.1', '127.0.0.1:8081', 'next');
   for (const [remoteAddress, host] of [['127.0.0.1', '127.0.0.1:8081'], ['::1', 'localhost:8081']]) {
+    check('/sign-in', remoteAddress, host, 'next');
     check('/api/v1/health', remoteAddress, host, 'upstream');
     check('/api/v1/health', remoteAddress, host, 'upstream', `http://${host}`);
   }
   check('/api/v1/health', '127.0.0.1', '127.0.0.1:8081', 403, 'http://localhost:8081');
   check('/api/v1/health', '::1', 'localhost:8081', 403, 'http://localhost:3000');
   check('/api/v1/health', '127.0.0.1', '127.0.0.1:8081', 403, 'http://example.test');
+});
+
+test('CI exports Android and iOS bundles in the mobile-export job', () => {
+  const workflow = read('../.github/workflows/ci.yml');
+  const job = workflow.match(/^  mobile-export:\n((?:^ {4}.*\n)*)/m)?.[1];
+  assert.ok(job, 'missing mobile-export job');
+  for (const platform of ['android', 'ios']) {
+    assert.ok(job.split('\n').some((line) =>
+      line.trim() === `- run: npm run build -w @courtside/mobile -- --platform ${platform} --output-dir dist-${platform}`));
+  }
 });
 
 test('Terraform specifies separate encrypted remote backends', () => {

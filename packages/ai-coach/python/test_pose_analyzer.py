@@ -40,6 +40,18 @@ class SamplingRateTest(unittest.TestCase):
 
 
 class AdrContractTest(unittest.TestCase):
+    def test_rounded_verified_duration_does_not_exceed_maximum_fps(self):
+        pose_analyzer.np = np
+        frames = [pose_analyzer.PoseFrame(i * 1000 / 120, {"nose": [0, 0]}, {}, {"nose": 1}, 1)
+                  for i in range(119)]
+        with patch.object(pose_analyzer, "detect_frames", return_value=(frames, 991, 120, 100, 100)), \
+                patch.object(pose_analyzer, "stroke_candidates", return_value=([{"phases": []}], [{"finish_swing": 1}], [])):
+            payload, _, _ = pose_analyzer.analyze(None, None, None, 0, 991)
+        hud = payload["jarvisHud"]
+        self.assertEqual(hud["videoMetadata"]["fps"], 120)
+        self.assertEqual(hud["durationMs"], 991)
+        self.assertEqual(len(hud["poseFrames"]), 119)
+
     def test_rotation_crosses_camera_axis_and_wraps(self):
         pose_analyzer.np = np
         for start, end, expected in ((-30, 30, 60), (30, -30, -60), (170, -170, 20)):

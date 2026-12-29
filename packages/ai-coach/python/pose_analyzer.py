@@ -349,7 +349,7 @@ def biomechanics(angles, events):
 
 def analyze(path, model, max_fps, injuries, clip_duration):
     frames, duration, source_fps, width, height = detect_frames(path, model, max_fps, clip_duration)
-    fps = len(frames) * 1000 / duration
+    fps = min(120.0, len(frames) * 1000 / duration)
     detected = [frame.confidence for frame in frames if frame.points]
     if not detected:
         raise AnalysisError("no_pose_detected")

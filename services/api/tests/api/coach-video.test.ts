@@ -153,10 +153,12 @@ describe("AI Coach video HTTP flow", () => {
     expect(invalid.headers.get("content-range")).toBe(`bytes */${size}`);
     expect((await fetch(playback + "x")).status).toBe(404);
     expect((await fetch(playback.replace(clip.id, randomUUID()))).status).toBe(404);
-    expect((await fetch(clipPlayback(base, secret).issue(clip.id, randomUUID()).playbackUrl)).status).toBe(404);
+    const jobId = jobPath.split("/").at(-1)!;
+    expect((await fetch(clipPlayback(base, secret).issue(clip.id, randomUUID(), jobId).playbackUrl)).status).toBe(404);
+    expect((await fetch(clipPlayback(base, secret).issue(clip.id, id, randomUUID()).playbackUrl)).status).toBe(404);
     expect((await fetch(playback, { headers: { origin: "https://other.example" } })).status).toBe(403);
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 60_001);
-    const expired = clipPlayback(origin, secret).issue(clip.id, id).playbackUrl;
+    const expired = clipPlayback(origin, secret).issue(clip.id, id, jobId).playbackUrl;
     clock.mockRestore();
     expect((await fetch(local(expired))).status).toBe(404);
     expect((await api(consentPath, "DELETE")).status).toBe(204);
@@ -166,6 +168,25 @@ describe("AI Coach video HTTP flow", () => {
     expect((await api(`/api/v1/ai-coach/clips/${clip.id}`, "DELETE")).status).toBe(204);
     expect((await fetch(playback)).status).toBe(404);
     expect(await clipVideo.headObject(clip.id)).toBeNull();
+  });
+
+  it("invalidates an unexpired grant when only the issuing job is deleted", async () => {
+    const { api, clipVideo, local, put, upload } = await setup(true);
+    const clip = await upload();
+    expect((await put(clip.uploadUrl)).status).toBe(204);
+    const admitted = await api(jobsPath, "POST", { uploadId: clip.id });
+    expect(admitted.status).toBe(202);
+    const jobPath = admitted.headers.get("location")!;
+    const playback = await vi.waitFor(async () => {
+      const feedback = await api(jobPath + "/feedback", "GET");
+      expect(feedback.status).toBe(200);
+      return local((await feedback.json() as { playbackUrl: string }).playbackUrl);
+    });
+    expect((await fetch(playback, { method: "HEAD" })).status).toBe(200);
+    expect((await api(jobPath, "DELETE")).status).toBe(204);
+    expect(await clipVideo.headObject(clip.id)).not.toBeNull();
+    expect((await fetch(playback)).status).toBe(404);
+    expect((await fetch(playback, { method: "HEAD" })).status).toBe(404);
   });
 
   it("does not produce sample feedback when the worker is unconfigured", async () => {

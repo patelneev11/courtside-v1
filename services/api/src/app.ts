@@ -240,11 +240,16 @@ export function createApiServer({
           if (postgresCoach) {
             const consent = await postgresCoach.requireConsent(grant.userId);
             const clip = await postgresCoach.ownedClip(grant.userId, id, consent);
-            if (clip.status !== "ready") throw new ApiError("NOT_FOUND");
+            const job = await postgresCoach.job(grant.userId, grant.jobId);
+            if (clip.status !== "ready" || job.clip_id !== id || job.status !== "succeeded") throw new ApiError("NOT_FOUND");
           } else {
             const clip = memoryCoachStore?.clip(id);
             if (!clip || clip.ownerId !== grant.userId || clip.deletedAt !== undefined) throw new ApiError("NOT_FOUND");
             if (!memoryCoachStore?.active(clip)) throw new ApiError("CONSENT_REQUIRED");
+            const job = memoryCoachStore.job(grant.jobId);
+            if (!job || job.uploadId !== id || job.ownerId !== grant.userId || !memoryCoachStore.activeJob(job)) {
+              throw new ApiError("NOT_FOUND");
+            }
           }
           if (corsAllowed) response.setHeader("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length");
           response.setHeader("X-Content-Type-Options", "nosniff");

@@ -143,7 +143,7 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
       const feedback = storedFeedback.safeParse(await store.feedback(actor.id, job.id));
       if (!feedback.success || feedback.data.hud.durationMs !== clip.duration_ms) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
       return ok({
-        ...feedback.data, jobId: job.id, ...issuePlayback(job.clip_id, actor.id),
+        ...feedback.data, jobId: job.id, ...issuePlayback(job.clip_id, actor.id, job.id),
       });
     }),
   ];

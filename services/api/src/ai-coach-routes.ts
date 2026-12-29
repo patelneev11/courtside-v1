@@ -236,7 +236,7 @@ export function coachRoutes(
         if (clipVideo && !await clipVideo.headObject(row.uploadId)) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
         return ok({
           jobId: job.id, summary: job.result.feedback[0], recommendations: job.result.feedback.slice(0, 8),
-          ...issuePlayback(row.uploadId, actor.id), hud: hud(job.clip.durationMs, job.result),
+          ...issuePlayback(row.uploadId, actor.id, row.id), hud: hud(job.clip.durationMs, job.result),
         });
       }),
     ],

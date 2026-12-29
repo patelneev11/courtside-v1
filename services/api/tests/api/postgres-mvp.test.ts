@@ -750,13 +750,19 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       const feedbackAfterRestart = await expectStatus(
         await fetch(`${app2.base}/ai-coach/jobs/${jobId}/feedback`, { headers: headers() }), 200,
       );
-      expect(await feedbackAfterRestart.json()).toMatchObject({ jobId, summary: FEEDBACK_TEMPLATES.early_turn });
+      const restartedFeedback = await feedbackAfterRestart.json() as { playbackUrl: string };
+      expect(restartedFeedback).toMatchObject({ jobId, summary: FEEDBACK_TEMPLATES.early_turn });
+      const signedUrl = new URL(restartedFeedback.playbackUrl);
+      const playbackUrl = new URL(signedUrl.pathname + signedUrl.search, app2.base);
+      await expectStatus(await fetch(playbackUrl, { method: "HEAD" }), 200);
 
       // Delete job and clip -> purge runner clears derived data and stamps purged_at
       await expectStatus(await fetch(`${app2.base}/ai-coach/jobs/${jobId}`, {
         method: "DELETE",
         headers: headers({ "idempotency-key": randomUUID() }),
       }), 204);
+      await expectStatus(await fetch(playbackUrl, { method: "HEAD" }), 404);
+      await expectStatus(await fetch(playbackUrl), 404);
       await expectStatus(await fetch(`${app2.base}/ai-coach/clips/${clipId}`, {
         method: "DELETE",
         headers: headers({ "idempotency-key": randomUUID() }),

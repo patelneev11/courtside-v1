@@ -105,7 +105,8 @@ AS $$
     dense_rank() OVER (ORDER BY sum(points) DESC, max(occurred_at) ASC)
   FROM app.leaderboard_point_ledger
   WHERE (window_start IS NULL OR occurred_at >= window_start) AND occurred_at <= now()
-    AND (app.current_user_id() IS NOT NULL OR current_setting('role') = 'courtside_service')
+    AND (app.current_user_id() IS NOT NULL OR pg_has_role(
+      coalesce(nullif(current_setting('role'), 'none'), session_user::text), 'courtside_service', 'USAGE'))
     AND app_private.is_adult(player_id) AND app_private.is_on_leaderboards(player_id)
     AND NOT app_private.is_blocked(player_id)
   GROUP BY player_id;
@@ -431,7 +432,8 @@ CREATE FUNCTION app_private.stamp_public_court_checkin_ttl() RETURNS trigger
 LANGUAGE plpgsql SET search_path = ''
 AS $$
 BEGIN
-  IF current_user IN ('courtside_app', 'courtside_service') THEN
+  IF pg_has_role(current_user, 'courtside_app', 'USAGE')
+    OR pg_has_role(current_user, 'courtside_service', 'USAGE') THEN
     NEW.checked_in_at := now();
     NEW.created_at := NEW.checked_in_at;
     NEW.expires_at := NEW.checked_in_at + interval '60 minutes';
@@ -493,7 +495,8 @@ AS $$
       AND c.checked_in_at <= now() AND c.moderation_status = 'active'
       AND p.is_active AND ct.is_active AND ct.rollout_status = 'active'
       AND (c.court_id IS NULL OR pc.is_active) AND app_private.is_adult(c.player_id)
-      AND (app.current_user_id() IS NOT NULL OR current_setting('role') = 'courtside_service')
+      AND (app.current_user_id() IS NOT NULL OR pg_has_role(
+        coalesce(nullif(current_setting('role'), 'none'), session_user::text), 'courtside_service', 'USAGE'))
       AND NOT app_private.is_blocked(c.player_id)
     ORDER BY c.park_id, c.player_id, c.checked_in_at DESC, c.id
   ), issues AS (
@@ -644,13 +647,13 @@ GRANT EXECUTE ON FUNCTION app_private.is_public_court_session_member(uuid) TO co
 
 CREATE POLICY public_court_sessions_read ON app.public_court_sessions
   FOR SELECT TO courtside_app USING (
-    app_private.is_adult(app.current_user_id()) AND app_private.is_adult(host_id)
-    AND NOT app_private.is_run_blocked(id)
-    AND (host_id = app.current_user_id() OR (
-      EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id)
+    host_id = app.current_user_id() OR (
+      app_private.is_adult(app.current_user_id()) AND app_private.is_adult(host_id)
+      AND NOT app_private.is_run_blocked(id)
+      AND EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id)
       AND (court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c
         WHERE c.id = public_court_sessions.court_id))
-    ))
+    )
   );
 
 ALTER TABLE app.public_court_participants ENABLE ROW LEVEL SECURITY;

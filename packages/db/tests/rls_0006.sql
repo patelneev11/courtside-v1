@@ -1,5 +1,6 @@
 BEGIN;
 SET LOCAL TIME ZONE 'America/Los_Angeles';
+CREATE ROLE courtside_0006_test_service LOGIN IN ROLE courtside_service, courtside_app;
 
 CREATE FUNCTION pg_temp.expect_rows(statement text, expected integer) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -102,6 +103,13 @@ SELECT pg_temp.expect_error('INSERT INTO app.leaderboard_point_ledger (player_id
 SELECT pg_temp.expect_error('INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points)
   SELECT player_id, ''session_logged'', id, 51 FROM app.session_logs
   WHERE player_id = ''46000000-0000-4000-8000-000000000002'' LIMIT 1', '23514');
+
+SET LOCAL ROLE NONE;
+SET LOCAL SESSION AUTHORIZATION courtside_0006_test_service;
+SELECT pg_temp.expect_rows('SELECT FROM app.leaderboard_all_time', 2);
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.leaderboard_all_time', 0);
+RESET SESSION AUTHORIZATION;
 
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '';
@@ -306,13 +314,19 @@ SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, cou
 SELECT pg_temp.expect_error('INSERT INTO app.public_court_checkins (park_id, player_id, checked_in_at) VALUES (''46500000-0000-4000-8000-000000000001'', app.current_user_id(), now() + interval ''1 day'')', '42501');
 SELECT pg_temp.expect_error('UPDATE app.public_court_checkins SET wait_minutes = 0', '42501');
 
-SET LOCAL ROLE courtside_service;
+SET LOCAL ROLE NONE;
+SET LOCAL app.current_user_id = '';
+SET LOCAL SESSION AUTHORIZATION courtside_0006_test_service;
 INSERT INTO app.public_court_checkins
   (park_id, court_id, player_id, open_courts_estimate, wait_minutes, surface_condition, crowdedness,
     court_issues, checked_in_at, expires_at)
 VALUES ('46500000-0000-4000-8000-000000000001', '46600000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000003', 2, 15, 'wet', 'busy', '{standing_water}',
   now() + interval '1 day', now() - interval '1 day');
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins WHERE player_id = ''46000000-0000-4000-8000-000000000003'' AND checked_in_at = now() AND expires_at = now() + interval ''60 minutes''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE check_in_count_last_60m = 2', 1);
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status', 0);
+RESET SESSION AUTHORIZATION;
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins', 0);
@@ -385,6 +399,18 @@ SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000006';
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants WHERE player_id = app.current_user_id()', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001'' AND status = ''open'' AND participant_count = 1 AND waitlist_count = 0', 1);
+SAVEPOINT host_blocks_joined_player;
+SET LOCAL ROLE NONE;
+INSERT INTO app.blocks (blocker_id, blocked_id) VALUES
+  ('46000000-0000-4000-8000-000000000003', '46000000-0000-4000-8000-000000000002');
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000003';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 0);
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
+SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled''
+  WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
+ROLLBACK TO SAVEPOINT host_blocks_joined_player;
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled'' WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);

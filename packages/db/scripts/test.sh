@@ -133,9 +133,15 @@ fi
 echo 'Testing 0006 leaderboards, AI video and public courts row-level security'
 run_sql < "$db_dir/tests/rls_0006.sql"
 run_sql -c "
+  INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at, is_published)
+  SELECT '0006 downgrade ' || m, m, 'weekly', target, now(), now() + interval '1 week', true
+  FROM (VALUES ('court_time_minutes', 90), ('club_hours', 1), ('sessions_count', 1),
+    ('verified_wins', 1), ('streak_days', 1)) f(m, target);
   INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at)
-  SELECT '0006 downgrade ' || m, m, 'weekly', 1, now(), now() + interval '1 week'
-  FROM unnest(ARRAY['court_time_minutes', 'club_hours', 'sessions_count', 'verified_wins', 'streak_days']) m;"
+  VALUES ('0006 minute floor', 'court_time_minutes', 'weekly', 0.10, now(), now() + interval '1 week');
+  INSERT INTO app.challenge_participants (challenge_id, player_id, progress)
+  SELECT id, '00000000-0000-4000-8000-000000000001', 50.20
+  FROM app.challenges WHERE title = '0006 downgrade court_time_minutes';"
 echo 'Rolling back 0006_leaderboards_and_ai_video'
 run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.down.sql"
 if ! diff <(echo "$before_0006") <(echo "$(leaderboard_video_schema_snapshot)"); then
@@ -149,6 +155,18 @@ if [[ $(run_sql -At -c "SELECT string_agg(metric, ',' ORDER BY title) FROM app.c
   exit 1
 fi
 echo 'PASS: 0006 rollback preserves five committed challenge rows with legacy metrics'
+if [[ $(run_sql -At -c "
+    SELECT c.target, cp.progress, c.is_published
+    FROM app.challenges c JOIN app.challenge_participants cp ON cp.challenge_id = c.id
+    WHERE c.title = '0006 downgrade court_time_minutes';
+    SELECT target FROM app.challenges WHERE title = '0006 minute floor' AND metric = 'court_hours';
+    SELECT string_agg(is_published::text, ',' ORDER BY title) FROM app.challenges
+    WHERE title IN ('0006 downgrade club_hours', '0006 downgrade sessions_count',
+      '0006 downgrade streak_days', '0006 downgrade verified_wins');") != $'1.50|0.84|t\n0.01\ntrue,true,false,false' ]]; then
+  echo 'FAIL: 0006 rollback did not convert minute units or unpublish incompatible metrics' >&2
+  exit 1
+fi
+echo 'PASS: 0006 rollback converts minute targets and progress to hours and unpublishes incompatible metrics'
 run_sql -c "
   UPDATE app.player_profiles SET courtside_rating = 1516.123456789
     WHERE user_id = '00000000-0000-4000-8000-000000000001';

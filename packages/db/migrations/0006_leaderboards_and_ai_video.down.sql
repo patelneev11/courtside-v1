@@ -54,7 +54,13 @@ ALTER TABLE app.challenge_participants DROP COLUMN achieved_at, DROP COLUMN veri
 DROP TABLE app.leaderboard_point_ledger;
 DROP FUNCTION app_private.leaderboard_aggregate(timestamptz), app_private.validate_leaderboard_source();
 
-UPDATE app.challenges SET metric = CASE metric
+UPDATE app.challenge_participants cp SET progress = round(cp.progress / 60.0, 2)
+FROM app.challenges c WHERE c.id = cp.challenge_id AND c.metric = 'court_time_minutes';
+
+UPDATE app.challenges SET
+  target = CASE WHEN metric = 'court_time_minutes' THEN greatest(round(target / 60.0, 2), 0.01) ELSE target END,
+  is_published = CASE WHEN metric IN ('verified_wins', 'streak_days') THEN false ELSE is_published END,
+  metric = CASE metric
   WHEN 'court_time_minutes' THEN 'court_hours'
   WHEN 'club_hours' THEN 'court_hours'
   WHEN 'sessions_count' THEN 'sessions'

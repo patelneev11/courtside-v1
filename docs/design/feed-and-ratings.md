@@ -6,6 +6,23 @@ Phases 3–4, player app on web and mobile: text posts, private sessions, Courts
 
 Add **Feed** when Phase 4 ships, using the [player navigation](book-and-profile.md#navigation). Offer "New post", "Log a session" and "Leaderboards". Rating history lives in **Profile**. Keep feed scroll position on Back. Use "Load more" for a returned `nextCursor`; announce added items and keep focus on the control, or move it to the first added item if the control disappears.
 
+### Challenges & Leaderboards tab
+
+The target [player shell](product-shell.md) keeps the prototype's challenge progress, activity and rankings together, without mixing private logs into community activity. Use three clearly labelled views: **Challenges**, **Activity**, **Leaderboards**. Keep the existing Feed and Leaderboards reachable in Phase 4; community challenge and streak data are not in the current API contract. Do not expose a challenge view with mock data, derive progress from private sessions or add Strava integration to this phase.
+
+- **Challenges:** show one card per eligible server-returned goal with its name, weekly or monthly period, deadline and labelled `Progress` bar with measured progress and goal units in text. Use a labelled streak count (optionally with the decorative `flame` icon); an unknown count is omitted, not zero. No fabricated participants, streaks or milestones. Keep progress private unless expressly returned as authorized community data.
+- **Activity:** use [Feed](#1-feed) cards for authorized posts with a labelled `heart` Kudos action when eligible. Keep private session logging separate. Use relative or formatted dates in normal text; don't surface private session readings or home locations.
+- **Leaderboards:** use the [scoped ranking and visibility contract](#4-leaderboards). Put City, Club and Court selectors above the result list. Render rank, initials or authorized avatar, name and rating in `LeaderboardRow`; on wider Web use aligned column labels. Show delta/badge or “You” only when the response authorizes the data and identifies the current user unambiguously; current entries don't include actor identity, delta or badge. Don't make a row actionable without an authorized destination.
+- **Web:** use keyboard-operable labelled tabs and responsive result lists. **iOS:** keep scope controls inside safe areas; support Dynamic Type, VoiceOver, 44 × 44 pt and swipe Back. **Android:** respect system insets, TalkBack, font scaling, 44 × 44 dp minimum and system Back. Keep stacked controls and rows readable at large text sizes and announce scope changes without moving focus. Honor reduced motion on all platforms.
+
+| State | Behavior |
+| --- | --- |
+| Empty | For a supported challenge view with no goals: "No active challenges." Use each section's own empty copy for activity and rankings. Don't insert sample data. |
+| Loading | Keep selection visible. Announce "Loading challenges…", "Loading activity…" or "Loading rankings…" once; don't show fake completion percentages. |
+| Error | Keep the current scope and offer "Try again" for transient read errors. Use the private age, scope and eligibility handling below, not a retry loop. |
+| Success | Show authorized goals/progress, posts and rankings in their respective views; announce refreshed content once. |
+| Locked by tier | N/A in the current contract. Unreleased challenge data stays hidden, not tier-locked. |
+
 ## 1. Feed
 
 `GET /api/v1/feed` returns `FeedPostPage`, newest first: the viewer's private posts and visible community posts by eligible adults. Each `FeedPost` shows author display name, text and date. Use `viewerIsAuthor` for author actions and `viewerHasKudos`, `kudosCount` and `commentCount` for visible community interactions. No automatic match or session cards.
@@ -93,6 +110,7 @@ Follow [WCAG 2.1 AA conventions](README.md#accessibility-wcag-21-aa). Use labell
 
 - [ ] Publish a default-private post and an adult community post. Check text bounds, post deletion, one kudos per viewer, withdrawal after lost add eligibility, comment order and scoped unavailable views.
 - [ ] Save and reopen a private session as a minor or unscreened player. Validate time order, optional distance/calories, and no public post or rating change.
-- [ ] Verify provisional, fifth rated match, correction and empty/unavailable history. Check city, club and court filters, opt-in/out and no minor, unscreened or blocked rows.
+- [ ] Verify provisional, fifth rated match, correction and empty/unavailable history. Check city, club and court filters, separate opt-in/out and no minor, unscreened or blocked rows.
+- [ ] Verify the tab does not show sample cards or calculate streaks from private logs; when challenge data is enabled, test weekly/monthly progress, unknown streaks and independent empty/error states.
 - [ ] Repeat a block, unblock with a reverse block still active, and report eligible context after blocking without fetching the resource, showing its ID, restoring access or causing a forfeit. Reject reports without the required authorized context.
 - [ ] Verify light/dark, 320 px reflow, keyboard, 44 × 44 targets, reduced motion, VoiceOver and TalkBack.

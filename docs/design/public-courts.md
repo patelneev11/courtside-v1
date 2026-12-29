@@ -1,0 +1,44 @@
+# Chicago Public Courts
+
+**Chicago Public Courts** is a dedicated player tab for finding a public park court, checking conditions and matching with partners for a court session. **Book** remains the club reservation flow. Neither a check-in nor a session spot reserves court time or guarantees a place in line.
+
+## Design reference
+
+[Lobsy](https://playlobsy.com/) and its [iPhone listing](https://apps.apple.com/us/app/lobsy-find-tennis-now/id6844250936) put quick match first, then reveal nearby public courts and the confirmed place/time as needed. Borrow its short labels, one clear action per screen and progressive disclosure. Courtside leads with the park and current conditions, then offers matching in context. Use the Courtside clay/forest palette, generous space, a fine court-line motif, and at most one restrained [glass surface](product-shell.md#dark-mode-glass) behind search or the selected court header.
+
+## Directory
+
+- **City selector:** use a labelled city control with a **Chicago** badge at launch. Cities and availability come from the server, not GPS or a hard-coded list. Support adding NYC, San Francisco and other US cities without changing the layout. For any city returned as not live, show "{city} public courts are coming soon" and let users switch cities; don't render fake courts, disable live Chicago, or infer a rollout date.
+- **List first:** search by park name or neighborhood in the selected city. Show park, neighborhood, known court count and one short availability status. Use prominent, compact text badges for confirmed attributes: **Clay**, **Hard** or **Grass** for surface; **Indoor** for venue; **Lights** for installed lighting. Use a stable, readable list independent of optional maps or location permission.
+- **Court detail:** put **Get directions** before secondary actions; show address, neighborhood, court count, attribute badges, published hours and access rules, with an official source link. Put the most recent user-reported status next to the venue facts without conflating installed lighting with whether lights were reported on. Label park hours as park hours rather than claiming court hours. Render unknown facts as "Not listed", never guessed values.
+- **Sources:** use the [Chicago Park District tennis directory](https://www.chicagoparkdistrict.com/facilities/tennis-courts) and linked facility pages to verify names, locations, hours, closures and court-specific rules. Cross-check court geometry and counts with the [City facilities dataset](https://data.cityofchicago.org/Parks-Recreation/Parks-Chicago-Park-District-Facilities-current-/5yyk-qt9y); older inventory is not proof a court is open or still exists. Distinguish separate groups at one park. Validate neighborhood labels against the location and retain the source and verification date for facts.
+- **Access:** show first-come, first-served where verified; official closures, permits, seasonal rules and venue-specific requirements take precedence. Link to [Park District permit information](https://www.chicagoparkdistrict.com/athletic-event-permits) rather than making a Courtside booking or implying guaranteed access.
+
+## Live conditions and check-ins
+
+- Keep official access separate from the community report. Show **Courts reported open** or **Courts reported busy**, a wait estimate only when reported and current, and reported **Dry/Wet**, **Windy/Calm** and **Lights on/off** when known. Use short text in `Badge`, not color alone. Each condition group has a source label and last-updated time in the venue's time zone, with the full timestamp available. Official closures take precedence over player reports.
+- The **Check in** action opens a short form to confirm the selected court and choose observed availability/conditions, with an optional wait estimate. Do not prefill observations. Provide **End check-in** for the reporter. Only show confirmation after the server accepts a report. No passive tracking, public profile links, maps of players or visible identities. Minors and unscreened users can read the directory; do not allow their location to be published or inferred via check-ins. The server owns eligibility, aggregation, expiration and removal. The backend contract must define freshness and privacy rules before this view ships.
+- When the server has no current check-ins, show **No recent check-ins** and "Court availability and conditions haven't been reported." Keep the directory and official access information visible; show **Check in** only to eligible players. Expired reports stop appearing as live. Don't equate no reports with empty courts, zero wait or safe conditions. No fake people, counts, estimates, seeded check-ins or placeholder observations in production.
+
+## Court sessions and matchmaking
+
+- In court detail, group **Find a partner** and visible sessions under **Play at this park**. Reuse [Play's matchmaking and safety rules](play-and-gauntlet.md): pass the selected court to Courtside matching, prioritize compatible playstyles and levels using available UTR or Courtside Elo, and return only server-authorized suggestions. Never convert UTR to Elo or guess missing ratings. Preserve rating labels, use JetBrains Mono for the numeric UTR/Elo values, and use labelled filled athletic silhouettes for playstyle badges, never stick figures. When nobody matches, show "No matching players yet", not demo profiles or a fabricated compatibility score.
+- Each court session shows time, type and server-returned capacity as **{n} spots left** (or **1 spot left**) next to **Join session**. When the last spot is taken, show **Full** in visible and screen-reader-readable text, disable Join, and keep details available. The server owns capacity and admission; concurrent joins cannot oversell a session. If the server rejects a join because the session filled, refresh capacity and announce "This session is full" next to the action. Don't infer session capacity from venue court count, recent check-ins or reported wait.
+- Keep this flow gated by the server's existing age, privacy and block rules for competitive/social play. Matching and joining require eligibility; a city, park or report read does not grant it. Do not use check-in identity or exact participant location as matchmaking data.
+
+## Web and mobile
+
+- **Web:** labelled tab/navigation link and a one-column list on narrow screens; list and selected court detail side by side on wide screens. Keyboard users can search, select a court, read all details and submit without a map or pointer. Keep selection and scroll when returning.
+- **iOS:** select **Courts** in the tab bar, then push court detail onto its navigation stack; keep system swipe Back, safe areas, 44 × 44 pt targets, VoiceOver order and Dynamic Type.
+- **Android:** select **Courts** in the navigation bar, then open a court detail screen with system gesture/hardware Back; respect system insets, TalkBack, font scaling and 44 × 44 dp minimum targets. On iOS and Android, keep status text and labels above any insets and usable at large text sizes.
+- Reuse `Input`, `Card`, `Pill`, `Badge`, `Button`, `Progress`, `Alert` and `EmptyState` from `@courtside/ui`; a new status widget isn't needed. Follow [WCAG 2.1 AA conventions](README.md#accessibility-wcag-21-aa), including focus indicators, status text, contrast, 320 px reflow, reduced motion and opaque fallback when transparency is reduced. Announce submitted status or refresh failure once; don't announce each timer tick.
+
+| State | Behavior |
+| --- | --- |
+| Empty | "No courts match these filters." Offer "Clear filters". Show a distinct coming-soon state for an unreleased city, "No recent check-ins" for a court without reports, and "No matching players yet" for an empty eligible match result. |
+| Loading | "Loading courts…" or "Refreshing conditions…". Preserve filters and known directory facts; never show stale conditions as live. Prevent duplicate check-in submits. |
+| Error | "Couldn't load courts." or "Live conditions are unavailable." Offer "Try again", keep known directory details, and preserve a failed check-in draft for explicit retry. |
+| Success | Show sourced directory facts, fresh authorized reports, and server-authorized sessions with spots remaining or Full. Announce "Check-in saved" or "Session joined" after server confirmation. |
+| Locked by tier | N/A. Public court facts are not premium. Check-in eligibility is not an upsell. |
+
+This spec does not introduce directory, check-in or court-session APIs. Hide unsupported live and session sections until verified server data is available; do not ship a fake live view. Verify real facility links, city switching and coming soon, closure precedence, expiration, unknown values, two concurrent attempts for the last spot, access denial, and no eligibility or identity leaks before release. Check light/dark, opaque fallback, enlarged text, keyboard, VoiceOver and TalkBack.

@@ -4,11 +4,55 @@ import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Alert, Avatar, Badge, Button, Card, EmptyState, Icon, Input, Logo, Modal, Pill, RatingBadge, ScreenContainer, Sheet, Tabs,
+  HudCallout, LeaderboardRow, Progress,
   Text, ThemeProvider, iconNames, useTheme,
 } from "../web/index.js";
 import { getTheme } from "../tokens/index.js";
 
 afterEach(cleanup);
+
+it("shows labelled progress, leaves an unknown percentage unset and normalizes invalid input", () => {
+  render(<><Progress label="Upload" value={50} /><Progress label="Analyze" />
+    <Progress label="Over" value={110} /><Progress label="Under" value={-10} /><Progress label="Unknown" value={NaN} /></>);
+  const upload = screen.getByRole("progressbar", { name: "Upload" });
+  expect(upload).toHaveAttribute("aria-valuemin", "0");
+  expect(upload).toHaveAttribute("aria-valuemax", "100");
+  expect(upload).toHaveAttribute("aria-valuenow", "50");
+  expect(screen.getByText("Upload · 50%")).toBeVisible();
+  expect(screen.getByRole("progressbar", { name: "Analyze" })).not.toHaveAttribute("aria-valuenow");
+  expect(screen.getByRole("progressbar", { name: "Unknown" })).toHaveAttribute("aria-valuetext", "In progress");
+  expect(screen.getByRole("progressbar", { name: "Over" })).toHaveAttribute("aria-valuenow", "100");
+  expect(screen.getByRole("progressbar", { name: "Under" })).toHaveAttribute("aria-valuenow", "0");
+});
+
+it.each(["light", "dark"] as const)("renders %s HUD measurements and unavailable readings", (mode) => {
+  const { hud } = getTheme(mode);
+  render(<ThemeProvider mode={mode}>
+    <HudCallout label="Knee angle" value={0} unit="°" status="Estimated" />
+    <HudCallout label="Racquet speed" /><HudCallout label="Hip rotation" status="Out of frame" />
+  </ThemeProvider>);
+  expect(screen.getByText("Knee angle").parentElement).toHaveStyle({ backgroundColor: hud.calloutBg, color: hud.calloutText });
+  expect(screen.getByText("0 °").style.fontFamily).toContain("JetBrains Mono");
+  expect(screen.getByText("Estimated")).toBeVisible();
+  expect(screen.getByText("Not measured")).toBeVisible();
+  expect(screen.getByText("Out of frame")).toBeVisible();
+});
+
+it.each(["light", "dark"] as const)("renders %s leaderboard rows with optional interaction", (mode) => {
+  const onPress = vi.fn();
+  render(<ThemeProvider mode={mode}>
+    <LeaderboardRow rank={3} name="Jamie" metric={1500} delta="+20" badge="Established" isCurrentUser onPress={onPress} />
+    <LeaderboardRow rank={4} name="Maya" metric={1400} />
+  </ThemeProvider>);
+  const row = screen.getByRole("button", { name: "Rank 3, Jamie (You), 1500, +20, Established" });
+  expect(row).toHaveStyle({ minHeight: "44px", minWidth: "44px", backgroundColor: getTheme(mode).surface });
+  expect(screen.getByText("1500").style.fontFamily).toContain("JetBrains Mono");
+  expect(screen.getByText("Maya")).toBeVisible();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  fireEvent.click(row);
+  expect(onPress).toHaveBeenCalledOnce();
+});
 
 it("renders hero and kicker typography with pixel tracking", () => {
   render(<><Text variant="hero">Play your match</Text><Text variant="kicker">COURT ONE</Text><Text /></>);
@@ -44,8 +88,8 @@ it("renders all icons decoratively by default and supports a label and styling o
     <Icon name="calendar" size={32} color="red" strokeWidth={2} accessibilityLabel="Calendar" />
   </>);
   const decorative = container.querySelectorAll('svg[aria-hidden="true"]');
-  expect(decorative).toHaveLength(20);
-  expect(new Set(Array.from(decorative, (svg) => svg.querySelector("path")?.getAttribute("d"))).size).toBe(20);
+  expect(decorative).toHaveLength(iconNames.length);
+  expect(new Set(Array.from(decorative, (svg) => svg.querySelector("path")?.getAttribute("d"))).size).toBe(iconNames.length);
   expect(decorative[0]).toHaveAttribute("viewBox", "0 0 24 24");
   expect(decorative[0]).toHaveAttribute("fill", "none");
   expect(decorative[0]).toHaveAttribute("stroke", "currentColor");

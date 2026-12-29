@@ -97,3 +97,23 @@ export type RatingBadgeProps = {
   provisional?: boolean;
   accessibilityLabel?: string;
 };
+
+export type ProgressProps = { label: string; value?: number };
+
+export type HudCalloutProps = {
+  label: string;
+  value?: number | string;
+  unit?: string;
+  status?: string;
+};
+
+export type LeaderboardRowProps = {
+  rank: number;
+  name: string;
+  avatarSrc?: string;
+  metric: number | string;
+  delta?: string;
+  badge?: string;
+  isCurrentUser?: boolean;
+  onPress?: () => void;
+};

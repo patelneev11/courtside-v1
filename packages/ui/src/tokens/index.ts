@@ -1,6 +1,46 @@
 export { iconNames } from "./icons.js";
 export type { IconName } from "./icons.js";
 
+export const hud = {
+  day: {
+    trackingPrimary: "#C85A32",
+    trackingAccent: "#1B4332",
+    swingArc: "#F5BC79",
+    calloutBg: "#172C22",
+    calloutText: "#F9F9F7",
+    calloutBorder: "#A5BDAB",
+    scrubberTrack: "#EFECE6",
+    scrubberFill: "#C85A32",
+  },
+  night: {
+    trackingPrimary: "#E06D44",
+    trackingAccent: "#81C69A",
+    swingArc: "#F5BC79",
+    calloutBg: "#111315",
+    calloutText: "#F4F4F2",
+    calloutBorder: "#79877E",
+    scrubberTrack: "#1A1F1E",
+    scrubberFill: "#E06D44",
+  },
+} as const;
+
+export const glass = {
+  day: {
+    surface: "rgba(249, 249, 247, 0.92)",
+    opaqueSurface: "#F9F9F7",
+    border: "rgba(27, 67, 50, 0.19)",
+    highlight: "rgba(255, 255, 255, 0.55)",
+    backdropBlur: 8,
+  },
+  night: {
+    surface: "rgba(26, 31, 30, 0.91)",
+    opaqueSurface: "#1A1F1E",
+    border: "rgba(244, 244, 242, 0.16)",
+    highlight: "rgba(244, 244, 242, 0.26)",
+    backdropBlur: 12,
+  },
+} as const;
+
 export const palette = {
   day: {
     background: "#F9F9F7",
@@ -13,6 +53,8 @@ export const palette = {
     error: "#B91C1C",
     onPrimary: "#000000",
     onAccent: "#F9F9F7",
+    hud: hud.day,
+    glass: glass.day,
   },
   night: {
     background: "#111315",
@@ -25,6 +67,8 @@ export const palette = {
     error: "#F87171",
     onPrimary: "#111315",
     onAccent: "#F4F4F2",
+    hud: hud.night,
+    glass: glass.night,
   },
 } as const;
 
@@ -71,8 +115,9 @@ export function getTheme(mode: ThemeMode): Theme {
 }
 
 export function toCssVariables(mode: ThemeMode): Record<`--${string}`, string> {
-  const colors = Object.entries(getTheme(mode)).map(([name, hex]) => [
-    `--cs-color-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
+  const { hud: hudColors, glass: { backdropBlur, ...glassColors }, ...themeColors } = getTheme(mode);
+  const colorVariables = (prefix: string, tokens: Record<string, string>) => Object.entries(tokens).map(([name, hex]) => [
+    `--cs-${prefix}-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
     hex,
   ]);
   const sizes = [
@@ -89,5 +134,11 @@ export function toCssVariables(mode: ThemeMode): Record<`--${string}`, string> {
     ...Object.entries(motion.duration).map(([name, value]) => [`--cs-duration-${name}`, `${value}ms`]),
     ...Object.entries(motion.easing).map(([name, value]) => [`--cs-easing-${name}`, value]),
   ];
-  return Object.fromEntries([...colors, ...sizes, ...families, ...animations]);
+  return Object.fromEntries([
+    ...colorVariables("color", themeColors),
+    ...colorVariables("hud", hudColors),
+    ...colorVariables("glass", glassColors),
+    ["--cs-glass-backdrop-blur", `${backdropBlur}px`],
+    ...sizes, ...families, ...animations,
+  ]);
 }

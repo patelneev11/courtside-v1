@@ -4,17 +4,20 @@ These rules apply to every spec in this folder.
 
 | Spec | Covers |
 | --- | --- |
+| [Marketing](marketing.md) | Approved marketing site and desktop/mobile sign-in entry |
 | [Foundation](foundation.md) | Web and mobile sign-up, sign-in and role onboarding |
+| [Player product shell](product-shell.md) | Player navigation, hierarchy and responsive layout |
+| [Chicago Public Courts](public-courts.md) | Park directory, live conditions, court sessions and matchmaking |
 | [Book and Profile](book-and-profile.md) | Courts, coaches, classes, payments, confirmations and player profile |
 | [Play and Gauntlet](play-and-gauntlet.md) | Play, leagues, match scheduling, score confirmation and Gauntlet |
-| [Feed and Ratings](feed-and-ratings.md) | Posts, private sessions, Courtside Elo, leaderboards and safety |
+| [Feed and Ratings](feed-and-ratings.md) | Challenges, posts, private sessions, Courtside Elo, leaderboards and safety |
 | [AI Coach and Classes](ai-coach-and-classes.md) | Clip upload, analysis and feedback, coach class management and payouts |
 
 Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). Use the [OpenAPI contract](../api/openapi.yaml) and [competition, activity and coaching API notes](../api/phase-3-5-design.md) from [PR #24](https://github.com/patelneev11/courtside-v1/pull/24), alongside the auth contract from [PR #11](https://github.com/patelneev11/courtside-v1/pull/11). Shared UI follows [`packages/ui`](../../packages/ui/README.md): primitives from [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), and `Logo`, `Icon`, [typography and motion tokens](../../packages/ui/src/tokens/index.ts) from [PR #37](https://github.com/patelneev11/courtside-v1/pull/37).
 
 ## Components and tokens
 
-Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`, `Modal`, `Sheet`, `Tabs`, `RatingBadge`, `Pill`, `Avatar`, `EmptyState`, `Logo`, `Icon`. Use `Modal` for dialog patterns and `Sheet` for bottom sheets.
+Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`, `Modal`, `Sheet`, `Tabs`, `RatingBadge`, `Pill`, `Avatar`, `EmptyState`, `Logo`, `Icon`, `Progress`, `HudCallout`, `LeaderboardRow`. Use `Modal` for dialog patterns and `Sheet` for bottom sheets.
 
 | Use | Value |
 | --- | --- |
@@ -27,11 +30,15 @@ Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): 
 | Radii | `control` 8, `card` 16, `pill` 999 |
 | Target size | `minTouchTarget` 44 |
 | Colors | `background`, `surface`, `primary`, `accent`, `text`, `textSecondary`, `border`, `error`, `onPrimary`, `onAccent` |
+| HUD | `hud.trackingPrimary`, `trackingAccent`, `swingArc`, `calloutBg`, `calloutText`, `calloutBorder`, `scrubberTrack`, `scrubberFill`; Web variables use `--cs-hud-*`. |
+| Glass | `glass.surface`, `opaqueSurface`, `border`, `highlight`, `backdropBlur`; Web variables use `--cs-glass-*`. |
 
 Do not hard-code hex values. The app passes `mode="light"` or `"dark"` to `ThemeProvider`, following the system setting.
 
+Use [glass](product-shell.md#dark-mode-glass) only on a sparse shell surface; keep content cards and controls solid. Use theme text and solid focus colors at full opacity for WCAG AA, not decorative glass borders. For reduced transparency, high contrast or unavailable blur, use `glass.opaqueSurface` without blur; reduced motion disables animated glass effects.
+
 - **Logo:** `full`, `emblem`, `wordmark` or `lockup`; sizes `sm`/`md`/`lg` (36/56/88). The wordmark uses the serif brand stack: Georgia, Iowan Old Style, Times New Roman, serif (system serif on Android).
-- **Icon:** `sm`/`md`/`lg` (16/20/24). Decorative by default; pass `accessibilityLabel` only for a standalone meaningful image. Label icon-only buttons on the button itself and keep the shared touch target. The [20-icon registry](../../packages/ui/src/tokens/icons.ts) is `calendar`, `clock`, `mapPin`, `search`, `user`, `users`, `trophy`, `court`, `racquet`, `tennisBall`, `video`, `sparkles`, `check`, `chevronRight`, `chevronDown`, `plus`, `close`, `bell`, `settings`, `arrowRight`.
+- **Icon:** `sm`/`md`/`lg` (16/20/24). Decorative by default; pass `accessibilityLabel` only for a standalone meaningful image. Label icon-only buttons on the button itself and keep the shared touch target. The [26-icon registry](../../packages/ui/src/tokens/icons.ts) is `calendar`, `clock`, `mapPin`, `search`, `user`, `users`, `trophy`, `court`, `racquet`, `tennisBall`, `video`, `sparkles`, `check`, `chevronRight`, `chevronDown`, `plus`, `close`, `bell`, `settings`, `arrowRight`, `play`, `pause`, `flame`, `upload`, `heart`, `barChart`.
 - **Motion:** use `@courtside/ui/tokens`'s `motion`: `instant` 80, `fast` 150, `normal` 240, `slow` 380, `expressive` 520 ms; `standard`, `emphasize`, `exit`, `spring` easing; `snappy` and `gentle` springs. Web `ThemeProvider` disables its component motion on `prefers-reduced-motion`; custom web motion must honor it too. Native screens must read the platform preference and apply `reducedMotion` (0 ms, linear) explicitly.
 
 `Button`: one `primary` per view; `secondary` for alternatives; `ghost` for Back, Cancel and text actions.
@@ -108,7 +115,6 @@ These additions are still needed; apps should not build their own copies. Names 
 | `Link` | Accessible in-text and row navigation | Foundation |
 | `Text`: secondary tone | Standalone secondary text | Foundation |
 | `Skeleton` | Loading placeholders | Book |
-| `Progress` | Labelled determinate upload progress and indeterminate status on web and native | AI Coach |
 | `TextArea` | Labelled multiline text with accessible errors | Feed posts, comments and safety reports |
 
 ## Open decisions

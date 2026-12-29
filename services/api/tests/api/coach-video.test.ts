@@ -122,7 +122,7 @@ describe("AI Coach video HTTP flow", () => {
       return (await feedback.json() as { playbackUrl: string }).playbackUrl;
     }, { timeout: 5_000 });
     expect(receive).toHaveBeenCalledExactlyOnceWith("/analyze", "Bearer test-token", "video/mp4", videoFixture, {
-      uploadId: clip.id, contentType: "video/mp4", sizeBytes: videoFixture.length, durationMs: 3000,
+      uploadId: clip.id, contentType: "video/mp4", sizeBytes: videoFixture.length, durationMs: 4000,
       maxInputTokens: 4000, maxOutputTokens: 2000, timeoutMs: expect.any(Number),
     });
 

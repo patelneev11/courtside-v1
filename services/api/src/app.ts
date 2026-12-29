@@ -27,6 +27,7 @@ import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { mutations, paginator } from "./phase-http.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
+import { videoDurationMs } from "./video-duration.js";
 import { bookingInput, entityId, idempotencyKey, joinClassInput } from "./schemas/book.js";
 import {
   accountUpdate, coachProfileInput, coachQuery, coachUserId, openingQuery, pageOffset, pageQuery, pageResult,
@@ -198,8 +199,10 @@ export function createApiServer({
           if (contentTypeHeader !== "video/mp4" && contentTypeHeader !== "video/quicktime" &&
             contentTypeHeader !== "video/webm") throw new ApiError("VALIDATION_ERROR");
           const body = await readBody(request, maxClipBytes);
-          const durationMs = Number(url.searchParams.get("durationMs") ?? 3_000);
-          if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || !body.length) throw new ApiError("VALIDATION_ERROR");
+          const rawDuration = url.searchParams.get("durationMs");
+          const durationMs = rawDuration === null ? videoDurationMs(body, contentTypeHeader) : Number(rawDuration);
+          if (durationMs === undefined || !Number.isSafeInteger(durationMs) || durationMs <= 0 ||
+              durationMs > 2_147_483_647 || !body.length) throw new ApiError("VALIDATION_ERROR");
           const clipId = uploadMatch[1].toLowerCase();
           const measured = { method: "PUT" as const, sizeBytes: body.length, durationMs, contentType: contentTypeHeader };
           const persist = async () => {

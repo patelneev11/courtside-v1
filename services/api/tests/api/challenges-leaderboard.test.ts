@@ -193,20 +193,21 @@ it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activ
       joined = await request(alice, enrollment, 200, "POST", undefined, "join");
       expect(await request(alice, enrollment, 200, "POST")).toEqual(joined);
       const session = { ...log, bookingId };
+      const manual = await request(alice, "/sessions", 201, "POST", log);
       if (schema.ledger) {
         const constraint = `reject_session_${alice.id.replaceAll("-", "")}`;
         await setup.query(`ALTER TABLE app.leaderboard_point_ledger ADD CONSTRAINT ${constraint}
           CHECK (player_id <> '${alice.id}' OR source_type <> 'session_logged') NOT VALID`);
         try {
           expect(await request(alice, "/sessions", 500, "POST", session, "booked")).toMatchObject(error("INTERNAL_ERROR"));
-          expect(await request(alice, "/sessions")).toEqual(empty);
+          expect(await request(alice, "/sessions")).toEqual({ items: [manual], nextCursor: null });
         } finally {
           await setup.query(`ALTER TABLE app.leaderboard_point_ledger DROP CONSTRAINT ${constraint}`);
         }
       }
       const saved = await request(alice, "/sessions", 201, "POST", session, "booked");
       expect(await request(alice, "/sessions", 201, "POST", session, "booked")).toEqual(saved);
-      expect((await request(alice, "/sessions")).items).toHaveLength(1);
+      expect((await request(alice, "/sessions")).items).toHaveLength(2);
       expect(await request(alice, "/sessions", 409, "POST", { ...session, startsAt: "2020-01-02T01:00:00Z" }))
         .toMatchObject(error("SESSION_CONFLICT"));
       await request(alice, "/sessions", 201, "POST", { startsAt: log.endsAt, endsAt: "2020-01-02T02:30:00Z" });

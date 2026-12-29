@@ -93,8 +93,11 @@ export class MemoryActivityStore implements ActivityStore {
         throw new ApiError("BOOKING_NOT_FOUND");
       }
     }
-    if (this.logs(log.ownerId).some((prior) => (bookingId && this.sessionBookings.get(prior.id) === bookingId)
-      || (Date.parse(prior.startsAt) < Date.parse(log.endsAt) && Date.parse(prior.endsAt) > Date.parse(log.startsAt)))) {
+    if (this.logs(log.ownerId).some((prior) => {
+      const priorBooking = this.sessionBookings.get(prior.id);
+      return (bookingId && priorBooking === bookingId) || ((!bookingId || priorBooking)
+        && Date.parse(prior.startsAt) < Date.parse(log.endsAt) && Date.parse(prior.endsAt) > Date.parse(log.startsAt));
+    })) {
       throw new ApiError("SESSION_CONFLICT");
     }
     this.sessions.set(log.id, log);

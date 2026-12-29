@@ -72,7 +72,8 @@ export class PostgresActivityStore implements ActivityStore {
         await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`activity-session:${log.ownerId}`]);
         const { rowCount } = await db.query(
           `SELECT FROM app.session_logs WHERE player_id = $1 AND (
-            booking_id = $4 OR (starts_at < $3 AND ends_at > $2)) LIMIT 1`,
+            booking_id = $4 OR (($4::uuid IS NULL OR booking_id IS NOT NULL)
+              AND starts_at < $3 AND ends_at > $2)) LIMIT 1`,
           [log.ownerId, log.startsAt, log.endsAt, bookingId ?? null],
         );
         if (rowCount) throw new ApiError("SESSION_CONFLICT");

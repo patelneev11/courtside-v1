@@ -10,6 +10,7 @@ import {
   assertSafeStorageKey,
   LocalVideoStorageAdapter,
   MAX_VIDEO_BYTES,
+  MediaStorageError,
   parseHttpRange,
   S3VideoStorageAdapter,
   validateVideoMagicBytes,
@@ -52,6 +53,7 @@ describe("video validation", () => {
     [Buffer.from("<html>fake upload</html>"), "video/webm"],
     [Buffer.from("plain text content"), "video/quicktime"],
     [webm.subarray(0, 3), "video/webm"],
+    [webm.subarray(0, 4), "video/webm"],
     [webm.subarray(0, -1), "video/webm"],
     [Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"), "video/webm"],
     [Buffer.from("1a45dfa387ec854282847765", "hex"), "video/webm"],
@@ -297,7 +299,8 @@ describe("local video storage", () => {
   });
 
   it.each(["blob", "sidecar", "mime"])("rejects an unsafe %s on HEAD and playback", async (target) => {
-    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    const directory = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    const rootDir = join(directory, "storage");
     try {
       const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
       await adapter.writeUpload(key, mp4, { contentType });
@@ -307,7 +310,7 @@ describe("local video storage", () => {
       if (target === "mime") {
         await writeFile(path, JSON.stringify({ ...JSON.parse(contents.toString()), contentType: "text/html" }));
       } else {
-        const destination = join(rootDir, "symlink-target");
+        const destination = join(directory, "symlink-target");
         await writeFile(destination, contents);
         await rm(path);
         await symlink(destination, path);
@@ -315,8 +318,34 @@ describe("local video storage", () => {
       const code = target === "mime" ? "invalid_video_format" : "ELOOP";
       await expect(adapter.headObject(key)).rejects.toMatchObject({ code });
       await expect(adapter.openRangeStream(key)).rejects.toMatchObject({ code });
+      if (target !== "mime") {
+        await expect(adapter.hardDelete(key)).rejects.toMatchObject({ code });
+        await expect(adapter.writeUpload(key, mp4, { contentType })).rejects.toMatchObject({ code });
+        expect(await fs.readlink(path)).toBe(join(directory, "symlink-target"));
+        expect(await readFile(join(directory, "symlink-target"))).toEqual(contents);
+        expect((await readdir(rootDir)).sort()).toEqual(files.sort());
+      }
     } finally {
-      await rm(rootDir, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a symlink used as the storage root", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const rootDir = join(directory, "storage");
+      const destination = join(directory, "destination");
+      await fs.mkdir(destination);
+      await symlink(destination, rootDir, "dir");
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      const error = { code: "ELOOP" };
+      await expect(adapter.headObject(key)).rejects.toMatchObject(error);
+      await expect(adapter.openRangeStream(key)).rejects.toMatchObject(error);
+      await expect(adapter.hardDelete(key)).rejects.toMatchObject(error);
+      await expect(adapter.writeUpload(key, mp4, { contentType })).rejects.toMatchObject(error);
+      expect(await readdir(destination)).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });
@@ -600,5 +629,22 @@ describe("S3 video storage", () => {
     await expect(adapter.hardDelete(key)).resolves.toEqual({ key, deleted: false });
     await expect(adapter.hardDelete(key)).rejects.toMatchObject({ code: "invalid_video_versions" });
     expect(fakeFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    "<ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>clip</Key></ListVersionsResult>",
+    "<ListVersionsResult><IsTruncated>false</IsTruncated><DeleteMarker></Version></ListVersionsResult>",
+    "<ListVersionsResult><IsTruncated>false</IsTruncated><Error><Code>InternalError</Code></Error></ListVersionsResult>",
+    "<ListVersionsResult><IsTruncated>false</IsTruncated>",
+    "<IsTruncated>false</IsTruncated></ListVersionsResult>",
+  ])("rejects malformed version listings returned with HTTP 200 (%s)", async (xml) => {
+    const fakeFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-amz-version-id": "current" } }))
+      .mockResolvedValueOnce(new Response(xml, { status: 200 }));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    const result = adapter.hardDelete("clip");
+    await expect(result).rejects.toBeInstanceOf(MediaStorageError);
+    await expect(result).rejects.toMatchObject({ code: "invalid_video_versions" });
+    expect(fakeFetch.mock.calls.map(([, init]) => init?.method)).toEqual(["HEAD", "GET"]);
   });
 });

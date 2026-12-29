@@ -67,15 +67,69 @@ function s3Error(code: string, retryable = false, cause?: unknown): IntegrationE
   });
 }
 
-function xmlValue(xml: string, tag: string): string | undefined {
-  return new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml)?.[1]?.replace(
-    /&(amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
-    (match, entity: string) => {
-      if (entity.startsWith("#x")) return String.fromCodePoint(Number.parseInt(entity.slice(2), 16));
-      if (entity.startsWith("#")) return String.fromCodePoint(Number(entity.slice(1)));
-      return ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" } as Record<string, string>)[entity] ?? match;
-    },
-  );
+export class MediaStorageError extends IntegrationError {
+  override readonly name = "MediaStorageError";
+}
+
+function invalidVersions(): MediaStorageError {
+  return new MediaStorageError({
+    code: "invalid_video_versions", provider, userMessage: "Video storage could not complete the request.",
+  });
+}
+
+interface VersionXmlNode {
+  name: string;
+  text: string;
+  children: VersionXmlNode[];
+}
+
+function parseVersionXml(xml: string): VersionXmlNode {
+  if (/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(xml)) throw invalidVersions();
+  const document: VersionXmlNode = { name: "", text: "", children: [] };
+  const stack = [document];
+  const body = xml.trim().replace(/^<\?xml\s+version=(?:"1\.0"|'1\.0')(?:\s+encoding=(?:"UTF-8"|'UTF-8'))?\s*\?>/i, "");
+  for (const [token] of body.matchAll(/<[^<>]*>|[^<]+|</g)) {
+    const parent = stack.at(-1)!;
+    if (!token.startsWith("<")) {
+      if (/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-F]+;)|\]\]>/.test(token)) throw invalidVersions();
+      parent.text += token.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);/g, (_, entity: string) => {
+        if (!entity.startsWith("#")) {
+          return ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" } as Record<string, string>)[entity]!;
+        }
+        const code = entity.startsWith("#x") ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+        if (!(code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 0xd7ff) ||
+            (code >= 0xe000 && code <= 0xfffd) || (code >= 0x10000 && code <= 0x10ffff))) {
+          throw invalidVersions();
+        }
+        return String.fromCodePoint(code);
+      });
+      continue;
+    }
+    const close = /^<\/([A-Za-z][\w.-]*)\s*>$/.exec(token);
+    if (close) {
+      if (parent.name !== close[1] || (parent.children.length && parent.text.trim())) throw invalidVersions();
+      stack.pop();
+      continue;
+    }
+    const open = /^<([A-Za-z][\w.-]*)(\s+xmlns=(?:"[^"]*"|'[^']*'))?\s*(\/?)>$/.exec(token);
+    if (!open || open[1] === "Error" || (open[2] && parent !== document) ||
+        ((open[1] === "Version" || open[1] === "DeleteMarker") && parent.name !== "ListVersionsResult")) {
+      throw invalidVersions();
+    }
+    const child = { name: open[1]!, text: "", children: [] };
+    parent.children.push(child);
+    if (!open[3]) stack.push(child);
+  }
+  const [root] = document.children;
+  if (stack.length !== 1 || document.text.trim() || document.children.length !== 1 ||
+      root?.name !== "ListVersionsResult" || root.text.trim()) throw invalidVersions();
+  return root;
+}
+
+function xmlValue(node: VersionXmlNode, name: string): string | undefined {
+  const fields = node.children.filter((child) => child.name === name);
+  if (fields.length > 1 || fields[0]?.children.length) throw invalidVersions();
+  return fields[0]?.text;
 }
 
 export class S3VideoStorageAdapter implements VideoStorageAdapter {
@@ -200,26 +254,24 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
         if (!response.ok) throw s3Error("video_storage_request_failed");
         return response.text();
       });
-      if (!/<ListVersionsResult(?:\s[^>]*)?>[\s\S]*<\/ListVersionsResult>\s*$/.test(xml)) {
-        throw s3Error("invalid_video_versions");
-      }
-      for (const [, tag, entry] of xml.matchAll(/<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g)) {
-        const entryKey = xmlValue(entry!, "Key");
-        const versionId = xmlValue(entry!, "VersionId");
-        if (entryKey === undefined || !versionId) throw s3Error("invalid_video_versions");
+      const listing = parseVersionXml(xml);
+      for (const entry of listing.children) {
+        if (entry.name !== "Version" && entry.name !== "DeleteMarker") continue;
+        const entryKey = xmlValue(entry, "Key");
+        const versionId = xmlValue(entry, "VersionId");
+        const isLatest = xmlValue(entry, "IsLatest");
+        if (!entryKey || !versionId || (isLatest !== "true" && isLatest !== "false")) throw invalidVersions();
         if (entryKey !== key) continue;
-        const isLatest = xmlValue(entry!, "IsLatest");
         if (isLatest === "true") latest.add(versionId);
-        else if (isLatest === "false") (tag === "Version" ? versions : deleteMarkers).add(versionId);
-        else throw s3Error("invalid_video_versions");
+        else (entry.name === "Version" ? versions : deleteMarkers).add(versionId);
       }
-      const truncated = xmlValue(xml, "IsTruncated");
+      const truncated = xmlValue(listing, "IsTruncated");
       if (truncated === "false") break;
-      const nextKey = xmlValue(xml, "NextKeyMarker");
-      const nextVersion = xmlValue(xml, "NextVersionIdMarker");
-      if (truncated !== "true" || !nextKey || !nextVersion) throw s3Error("invalid_video_versions");
+      const nextKey = xmlValue(listing, "NextKeyMarker");
+      const nextVersion = xmlValue(listing, "NextVersionIdMarker");
+      if (truncated !== "true" || !nextKey || !nextVersion) throw invalidVersions();
       const cursor = JSON.stringify([nextKey, nextVersion]);
-      if (seenCursors.has(cursor)) throw s3Error("invalid_video_versions");
+      if (seenCursors.has(cursor)) throw invalidVersions();
       seenCursors.add(cursor);
       query["key-marker"] = nextKey;
       query["version-id-marker"] = nextVersion;

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { IntegrationError } from "../resilience.js";
@@ -45,8 +45,21 @@ function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
+function invalidStorageFile(code = "invalid_storage_file"): IntegrationError {
+  return new IntegrationError({
+    code, provider: "local-media", userMessage: "The video storage file is invalid.",
+  });
+}
+
+async function assertNotSymlink(path: string): Promise<void> {
+  if ((await lstat(path)).isSymbolicLink()) {
+    throw invalidStorageFile("ELOOP");
+  }
+}
+
 async function unlinkIfPresent(path: string): Promise<boolean> {
   try {
+    await assertNotSymlink(path);
     await unlink(path);
     return true;
   } catch (error) {
@@ -56,12 +69,11 @@ async function unlinkIfPresent(path: string): Promise<boolean> {
 }
 
 async function openStorageFile(path: string): Promise<FileHandle> {
+  await assertNotSymlink(path);
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!(await file.stat()).isFile()) {
-      throw new IntegrationError({
-        code: "invalid_storage_file", provider: "local-media", userMessage: "The video storage file is invalid.",
-      });
+      throw invalidStorageFile();
     }
     return file;
   } catch (error) {
@@ -190,29 +202,39 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     key: string, contentType: AllowedVideoMimeType,
     writeBlob: (path: string) => Promise<Pick<LocalSidecar, "sizeBytes" | "etag">>,
   ): Promise<VideoObjectMetadata> {
-    const { prefix, metadataPath } = this.paths(key);
-    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
+    assertSafeStorageKey(key);
+    const root = await this.storageRoot(true);
+    const { prefix, metadataPath } = this.paths(key, root);
     const id = randomUUID();
     const blobName = `${prefix}.${id}.video`;
-    const blobPath = resolve(this.rootDir, blobName);
+    const blobPath = resolve(root, blobName);
     const tempBlob = blobPath + ".tmp";
     const tempMetadata = metadataPath + `.${id}.tmp`;
+    let blobRenamed = false;
     let published = false;
     try {
       const info = await writeBlob(tempBlob);
       await rename(tempBlob, blobPath);
+      blobRenamed = true;
       const sidecar: LocalSidecar = { blobName, contentType, ...info };
       await writeFile(tempMetadata, JSON.stringify(sidecar), { flag: "wx", mode: 0o600 });
       await this.mutate(key, async () => {
-        const previous = await this.readSidecar(key, false);
+        const previous = await this.readSidecar(key, root, false);
+        const previousPath = previous ? resolve(root, previous.blobName) : undefined;
+        if (previousPath) {
+          await assertNotSymlink(previousPath).catch((error: unknown) => {
+            if (!isMissing(error)) throw error;
+          });
+        }
         await rename(tempMetadata, metadataPath);
         published = true;
-        if (previous) await unlinkIfPresent(resolve(this.rootDir, previous.blobName));
+        if (previousPath) await unlinkIfPresent(previousPath);
       });
       return { key, contentType, ...info };
     } finally {
       await Promise.all([
-        unlinkIfPresent(tempBlob), unlinkIfPresent(tempMetadata), ...(!published ? [unlinkIfPresent(blobPath)] : []),
+        unlinkIfPresent(tempBlob), unlinkIfPresent(tempMetadata),
+        ...(blobRenamed && !published ? [unlinkIfPresent(blobPath)] : []),
       ]);
     }
   }
@@ -228,8 +250,8 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     }
   }
 
-  private async readSidecar(key: string, validateMetadata = true): Promise<LocalSidecar | null> {
-    const { prefix, metadataPath } = this.paths(key);
+  private async readSidecar(key: string, root: string, validateMetadata = true): Promise<LocalSidecar | null> {
+    const { prefix, metadataPath } = this.paths(key, root);
     try {
       const sidecar = await openStorageFile(metadataPath);
       try {
@@ -259,11 +281,14 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
   }
 
   private async openObject(key: string): Promise<{ metadata: VideoObjectMetadata; file: FileHandle } | null> {
+    assertSafeStorageKey(key);
     return this.mutate(key, async () => {
-      const sidecar = await this.readSidecar(key);
+      const root = await this.storageRoot();
+      if (!root) return null;
+      const sidecar = await this.readSidecar(key, root);
       if (!sidecar) return null;
       const { blobName, contentType, etag, sizeBytes } = sidecar;
-      const file = await openStorageFile(resolve(this.rootDir, blobName));
+      const file = await openStorageFile(resolve(root, blobName));
       try {
         if ((await file.stat()).size !== sizeBytes) {
           throw new IntegrationError({
@@ -329,10 +354,13 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
   }
 
   async hardDelete(key: string): Promise<VideoDeleteResult> {
+    assertSafeStorageKey(key);
     return this.mutate(key, async () => {
-      const { metadataPath } = this.paths(key);
-      const previous = await this.readSidecar(key, false);
-      if (previous) await unlinkIfPresent(resolve(this.rootDir, previous.blobName));
+      const root = await this.storageRoot();
+      if (!root) return { key, deleted: false };
+      const { metadataPath } = this.paths(key, root);
+      const previous = await this.readSidecar(key, root, false);
+      if (previous) await unlinkIfPresent(resolve(root, previous.blobName));
       return { key, deleted: await unlinkIfPresent(metadataPath) };
     });
   }
@@ -353,11 +381,23 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     return { key: claims.key, url: url.href, method: claims.method, expiresAt: new Date(claims.expiresAt).toISOString(), headers };
   }
 
-  private paths(key: string): { prefix: string; metadataPath: string } {
-    assertSafeStorageKey(key);
+  private async storageRoot(create: true): Promise<string>;
+  private async storageRoot(): Promise<string | null>;
+  private async storageRoot(create = false): Promise<string | null> {
+    try {
+      if (create) await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
+      await assertNotSymlink(this.rootDir);
+      return await realpath(this.rootDir);
+    } catch (error) {
+      if (!create && isMissing(error)) return null;
+      throw error;
+    }
+  }
+
+  private paths(key: string, root: string): { prefix: string; metadataPath: string } {
     const name = createHash("sha256").update(key).digest("hex");
-    const metadataPath = resolve(this.rootDir, name + ".video.json");
-    if (dirname(metadataPath) !== this.rootDir) {
+    const metadataPath = resolve(root, name + ".video.json");
+    if (dirname(metadataPath) !== root) {
       throw new IntegrationError({
         code: "invalid_storage_key", provider: "local-media", userMessage: "The video storage key is invalid.",
       });

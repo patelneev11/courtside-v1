@@ -7,7 +7,7 @@ afterEach(cleanup);
 
 it("finds real Chicago park courts and does not present live activity as available", async () => {
   render(<PublicCourts />);
-  await userEvent.type(screen.getByRole("searchbox", { name: "Find a court" }), "abbott 60619");
+  await userEvent.type(screen.getByRole("searchbox", { name: "Find a court" }), "abbott");
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" }).getAttribute("href"))
     .toBe("https://www.chicagoparkdistrict.com/parks-facilities/abbott-tennis-court");
   expect(screen.queryByRole("link", { name: "Park details for Ada Tennis Court" })).toBeNull();
@@ -20,4 +20,15 @@ it("finds abbreviated street addresses when the query spells out the suffix", as
   render(<PublicCourts />);
   await userEvent.type(screen.getByRole("searchbox"), "95th Street");
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
+});
+
+it("matches a ZIP on its own without combining terms from different fields", async () => {
+  render(<PublicCourts />);
+  const search = screen.getByRole("searchbox");
+  const grandCrossing = { name: "Park details for Grand Crossing Tennis Court" };
+  await userEvent.type(search, "60619");
+  expect(screen.getByRole("link", grandCrossing)).toBeTruthy();
+  await userEvent.clear(search);
+  await userEvent.type(search, "Grand Ave");
+  expect(screen.queryByRole("link", grandCrossing)).toBeNull();
 });

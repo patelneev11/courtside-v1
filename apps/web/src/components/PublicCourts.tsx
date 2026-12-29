@@ -20,10 +20,10 @@ function normalizeSearch(value: string) {
 export function PublicCourts() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
-  const terms = normalizeSearch(query).split(" ");
+  const search = normalizeSearch(query);
   const matching = courts.filter(({ name, address }) => {
-    const searchable = normalizeSearch(`${name} ${address}`);
-    return terms.every((term) => searchable.includes(term));
+    const [streetAddress, zip] = address.split(/, (\d{5})$/);
+    return [name, streetAddress, zip ?? ""].some((field) => normalizeSearch(field).includes(search));
   });
 
   return <>

@@ -15,3 +15,9 @@ it("finds real Chicago park courts and does not present live activity as availab
   await userEvent.type(screen.getByRole("searchbox"), " no-result");
   expect(screen.getByRole("status").textContent).toBe("No courts match your search.");
 });
+
+it("finds abbreviated street addresses when the query spells out the suffix", async () => {
+  render(<PublicCourts />);
+  await userEvent.type(screen.getByRole("searchbox"), "95th Street");
+  expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
+});

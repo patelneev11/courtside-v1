@@ -7,13 +7,22 @@ import { Panel } from "./Phase2";
 
 const parkDistrict = "https://www.chicagoparkdistrict.com";
 const pageSize = 12;
+const streetSuffixes: Record<string, string> = {
+  street: "st", avenue: "ave", boulevard: "blvd", road: "rd", drive: "dr", place: "pl", parkway: "pkwy",
+};
+
+function normalizeSearch(value: string) {
+  return value.toLowerCase().replace(/[.,]/g, " ")
+    .replace(/\b(street|avenue|boulevard|road|drive|place|parkway)\b/g, (suffix) => streetSuffixes[suffix])
+    .replace(/\s+/g, " ").trim();
+}
 
 export function PublicCourts() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
-  const terms = query.toLowerCase().trim().split(/\s+/);
+  const terms = normalizeSearch(query).split(" ");
   const matching = courts.filter(({ name, address }) => {
-    const searchable = `${name} ${address}`.toLowerCase();
+    const searchable = normalizeSearch(`${name} ${address}`);
     return terms.every((term) => searchable.includes(term));
   });
 

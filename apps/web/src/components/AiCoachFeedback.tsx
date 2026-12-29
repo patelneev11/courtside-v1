@@ -70,14 +70,15 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
   const hasTrace = useMemo(() => frames.some(racketHead), [frames]);
   const inRange = frame && offset >= frames[0].offsetMs && offset <= frames[frames.length - 1].offsetMs;
   const trace: ClipHudFrame[] = [];
-  if (showHud && inRange) {
+  if (showHud && frame) {
+    const traceOffset = Math.min(offset, frames[frames.length - 1].offsetMs);
     let start = 0;
     for (const marker of starts) {
-      if (marker.offsetMs > offset) break;
+      if (marker.offsetMs > traceOffset) break;
       start = marker.offsetMs;
     }
     for (const sample of frames) {
-      if (sample.offsetMs > offset) break;
+      if (sample.offsetMs > traceOffset) break;
       if (sample.offsetMs < start) continue;
       if (racketHead(sample)) trace.push(sample);
       else trace.length = 0;

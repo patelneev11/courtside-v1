@@ -379,7 +379,10 @@ it.each([
 it("plays only on request, seeks by frame and phase, draws a HUD and preserves text when the video fails", async () => {
   seed();
   vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
-  vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue(result);
+  vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue({
+    ...result,
+    hud: { ...result.hud, frames: result.hud.frames.slice(0, 2) },
+  });
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   const view = render(<AiCoach policy={policy} />);
@@ -410,6 +413,9 @@ it("plays only on request, seeks by frame and phase, draws a HUD and preserves t
   act(() => onFrame?.(0, { mediaTime: 0 } as VideoFrameCallbackMetadata));
   expect(view.container.querySelector(".cs-clip-overlay polyline")).toBeNull();
   expect(within(screen.getByLabelText("Current frame measurements")).getByText("43°")).toBeTruthy();
+  act(() => onFrame?.(0, { mediaTime: 2.5 } as VideoFrameCallbackMetadata));
+  expect(view.container.querySelector(".cs-clip-overlay polyline")?.getAttribute("points")).toBe("25,50 50,75");
+  expect(screen.queryByLabelText("Current frame measurements")).toBeNull();
   fireEvent.pause(video);
   expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1);
   video.currentTime = 1;

@@ -207,7 +207,7 @@ def measure_angles(frame, side):
         if pair is not None:
             x, _, z = pair[1] - pair[0]
             if math.hypot(x, z) > 1e-9:
-                angles[name] = math.degrees(math.atan2(abs(z), abs(x)))
+                angles[name] = math.degrees(math.atan2(z, x)) % 360
     for joints, name in ((("hip", "knee", "ankle"), "kneeBendDeg"),
                          (("shoulder", "elbow", "wrist"), "dominantElbowDeg")):
         triplet = point_pair(world, [f"{side}_{joint}" for joint in joints])
@@ -341,7 +341,7 @@ def biomechanics(angles, events):
             value = angles[contact].get(angle_name)
             if metric in ("hipRotationDeg", "shoulderRotationDeg"):
                 base = angles[stance].get(angle_name)
-                value = round(value - base, 2) if value is not None and base is not None else None
+                value = round((value - base + 180) % 360 - 180, 2) if value is not None and base is not None else None
             if value is not None:
                 result[metric] = {"measurementStatus": "measured", "value": value, "frameIndex": contact}
     return result

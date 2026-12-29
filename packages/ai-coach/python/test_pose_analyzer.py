@@ -40,6 +40,24 @@ class SamplingRateTest(unittest.TestCase):
 
 
 class AdrContractTest(unittest.TestCase):
+    def test_rotation_crosses_camera_axis_and_wraps(self):
+        pose_analyzer.np = np
+        for start, end, expected in ((-30, 30, 60), (30, -30, -60), (170, -170, 20)):
+            with self.subTest(start=start, end=end):
+                angles = []
+                for yaw in (start, end):
+                    x, z = np.cos(np.deg2rad(yaw)), np.sin(np.deg2rad(yaw))
+                    world = {
+                        "left_hip": np.array([0, 0, 0]), "right_hip": np.array([x, 0, z]),
+                        "left_shoulder": np.array([0, -1, 0]), "right_shoulder": np.array([x, -1, z]),
+                    }
+                    frame = pose_analyzer.PoseFrame(0, {}, world, {})
+                    angles.append(pose_analyzer.measure_angles(frame, "right"))
+                    self.assertGreaterEqual(angles[-1]["hipTurnDeg"], 0)
+                measurements = pose_analyzer.biomechanics(angles, [{"frameIndex": 0}, {"frameIndex": 1}])
+                self.assertEqual(measurements["hipRotationDeg"]["value"], expected)
+                self.assertEqual(measurements["shoulderRotationDeg"]["value"], expected)
+
     def test_uses_fractional_presentation_times_and_rejects_frame_overflow(self):
         class Capture:
             def __init__(self, timestamps):

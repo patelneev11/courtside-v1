@@ -33,11 +33,11 @@ export const glass = {
     backdropBlur: 8,
   },
   night: {
-    surface: "rgba(26, 31, 30, 0.91)",
+    surface: "rgba(26, 31, 30, 0.72)",
     opaqueSurface: "#1A1F1E",
-    border: "rgba(244, 244, 242, 0.16)",
+    border: "rgba(244, 244, 242, 0.08)",
     highlight: "rgba(244, 244, 242, 0.26)",
-    backdropBlur: 12,
+    backdropBlur: 16,
   },
 } as const;
 

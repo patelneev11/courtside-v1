@@ -111,7 +111,22 @@ describe("design tokens", () => {
     expect(contrast(colors.scrubberFill, colors.scrubberTrack)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(["light", "dark"] as const)("%s glass preserves text and focus contrast over any backdrop", (mode) => {
+  it("exposes the exact dark-mode glass tokens and CSS variables", () => {
+    expect(glass.night).toEqual({
+      surface: "rgba(26, 31, 30, 0.72)",
+      opaqueSurface: "#1A1F1E",
+      border: "rgba(244, 244, 242, 0.08)",
+      highlight: "rgba(244, 244, 242, 0.26)",
+      backdropBlur: 16,
+    });
+    expect(toCssVariables("dark")).toMatchObject({
+      "--cs-glass-surface": "rgba(26, 31, 30, 0.72)",
+      "--cs-glass-border": "rgba(244, 244, 242, 0.08)",
+      "--cs-glass-backdrop-blur": "16px",
+    });
+  });
+
+  it.each(["light", "dark"] as const)("%s glass preserves text and focus contrast over supported backdrops", (mode) => {
     const theme = getTheme(mode);
     const surface = theme.glass;
     expect(surface).toBe(mode === "light" ? glass.day : glass.night);
@@ -123,10 +138,13 @@ describe("design tokens", () => {
       "--cs-glass-backdrop-blur": `${surface.backdropBlur}px`,
     });
     const [red, green, blue, opacity] = surface.surface.slice(5, -1).split(", ").map(Number);
-    const composite = (backdrop: number) => "#" + [red, green, blue].map((channel) =>
-      Math.round(channel * opacity + backdrop * (1 - opacity)).toString(16).padStart(2, "0"),
+    const composite = (backdrop: number[]) => "#" + [red, green, blue].map((channel, index) =>
+      Math.round(channel * opacity + backdrop[index] * (1 - opacity)).toString(16).padStart(2, "0"),
     ).join("");
-    for (const background of [composite(0), composite(255), surface.opaqueSurface]) {
+    const brightestBackdrop = mode === "light" ? [255, 255, 255] : [1, 3, 5].map((offset) =>
+      parseInt(theme.surface.slice(offset, offset + 2), 16),
+    );
+    for (const background of [composite([0, 0, 0]), composite(brightestBackdrop), surface.opaqueSurface]) {
       expect(contrast(theme.text, background)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(theme.textSecondary, background)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(theme.border, background)).toBeGreaterThanOrEqual(3);

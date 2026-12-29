@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FEEDBACK_TEMPLATES, type ClipProvider } from "@courtside/ai-coach";
 import { Pool } from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApiServer } from "../../src/app.js";
 import { createSandboxEnrollmentPayments } from "../../src/compete/enrollment-stripe.js";
 import { MemoryBookStore } from "../../src/db/book-store.js";
@@ -38,6 +38,32 @@ async function expectStatus(response: Response, expected: number) {
 }
 
 describe("CORS, no-fallback guards, and sandbox provider enforcement", () => {
+  it("requires persistent clip storage outside loopback only when AI Coach is configured", async () => {
+    const config = {
+      authUrl: "https://api.courtside.example",
+      authSecret: "test",
+      authDatabaseUrl: "postgres://localhost/test",
+      appDatabaseUrl: "postgres://localhost/test",
+      serviceDatabaseUrl: "postgres://localhost/test",
+    };
+    vi.stubEnv("CLIP_STORAGE_DIR", undefined);
+    try {
+      const api = createPostgresApiServer(config);
+      try {
+        expect(api.localSandbox).toBe(false);
+        expect(api.coachRunner).toBeUndefined();
+      } finally {
+        await api.close();
+      }
+      expect(() => createPostgresApiServer({ ...config, coachTermsFor: () => undefined }))
+        .toThrow("CLIP_STORAGE_DIR is required outside loopback");
+      expect(() => createPostgresApiServer({ ...config, coachRunnerOptions: {} }))
+        .toThrow("CLIP_STORAGE_DIR is required outside loopback");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("parses local dev and explicit CORS origins and rejects non-loopback HTTP", () => {
     const devIp = parseCorsOrigins(undefined, "http://127.0.0.1:3001", true);
     expect(devIp).toEqual(expect.arrayContaining([
@@ -758,7 +784,7 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       await expectStatus(await fetch(`${app1.base}/ai-coach/consent`, {
         method: "DELETE", headers: webHeaders({ "idempotency-key": randomUUID() }),
       }), 204);
-      await app1.coachRunner.purgeNow();
+      await app1.coachRunner!.purgeNow();
       expect(await storage.headObject(webUpload.id)).toBeNull();
       expect((await service.query("SELECT status, purged_at FROM app.clips WHERE id = $1", [webUpload.id])).rows[0])
         .toMatchObject({ status: "deleted", purged_at: expect.any(Date) });

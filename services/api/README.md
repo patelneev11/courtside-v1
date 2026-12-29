@@ -186,7 +186,7 @@ Feedback contains a short-lived signed URL for GET/HEAD and single byte ranges.
 Playback checks the clip and current consent on every request.
 
 The API streams playback through Integrations' local video storage adapter.
-Outside loopback, set `CLIP_STORAGE_DIR` to a private, persistent filesystem directory shared
+When AI Coach is enabled outside loopback, set `CLIP_STORAGE_DIR` to a private, persistent filesystem directory shared
 by API instances that serve the same database. The default is
 `courtside-ai-coach-clips` under the OS temp directory and is suitable for
 local development only. Set `AI_COACH_CV_WORKER_URL` to the approved worker's

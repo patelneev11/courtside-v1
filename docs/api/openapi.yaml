@@ -944,6 +944,7 @@ paths:
         Screened adult player only. Use Courtside matchmaking among opted-in adults who explicitly selected this park.
         Exclude the viewer, minors, unknown ages and blocks in either direction before scoring and pagination.
         Compare playstyles and like-for-like self-reported UTR or Courtside Elo where present.
+        Use and return a candidate's playstyle or ratings only when shared in their park matchmaking preferences.
         If runId is present, apply its matchmaking criteria only for a visible run in this facility.
         A run hidden by a block returns 404 PUBLIC_COURT_RUN_NOT_FOUND just like an absent run.
         Never use check-in history or player GPS to infer park interest; never return location history or contact details.
@@ -974,6 +975,64 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'PUBLIC_COURT_NOT_FOUND, PUBLIC_COURT_RUN_NOT_FOUND'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /public-courts/me/matchmaking-preferences:
+    get:
+      operationId: getPublicCourtMatchmakingPreferences
+      tags: [Public Courts]
+      summary: Read the current player's park matchmaking preferences
+      description: >-
+        Screened adult player only. Read only the caller's record under forced row-level security as courtside_app
+        with transaction-local app.current_user_id. With no saved preferences, return optedIn false, empty interestedCourtIds,
+        sharePlaystyle false and shareRating none.
+      responses:
+        '200':
+          description: The authenticated player's matchmaking preferences
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicCourtMatchmakingPreferences' }
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    put:
+      operationId: setPublicCourtMatchmakingPreferences
+      tags: [Public Courts]
+      summary: Replace the current player's park matchmaking preferences
+      description: >-
+        Screened adult player only. Replace only the caller's record under forced row-level security as courtside_app
+        with transaction-local app.current_user_id. Accept only directory court IDs in active cities.
+        Setting optedIn to false immediately removes the player from recommendations, regardless of saved interests
+        or sharing settings. Clearing interestedCourtIds removes all park interests. Omit preferredFormats for no format preference.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PublicCourtMatchmakingPreferences' }
+      responses:
+        '200':
+          description: The authenticated player's matchmaking preferences
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicCourtMatchmakingPreferences' }
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'FORBIDDEN, AGE_INELIGIBLE'
         '429':
           $ref: '#/components/responses/RateLimited'
   /classes:
@@ -2351,7 +2410,7 @@ paths:
         - $ref: '#/components/parameters/ChallengeId'
       responses:
         '200':
-          description: Challenge definition and rules
+          description: Challenge definition, rules and the current player's enrollment
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -2446,11 +2505,12 @@ paths:
     get:
       operationId: getChallengeLeaderboard
       tags: [Challenges]
-      summary: Read ranked entries and the current player's entry
+      summary: Read ranked entries and the current player's rank and enrollment
       description: >-
         Requires a player session. Rank positive scores only. On public, city, club and court boards, exclude minors under 18,
         unknown-age accounts, players not opted in via /leaderboards/me/visibility, and either-direction safety blocks
         before ranking and cursor pagination. Reapply these checks on every page, including myEntry.
+        Return the caller's own enrollment as myEnrollment independently of score, rank and leaderboard visibility.
         Never expose private session biometrics, raw activity location, home court or underlying activity records.
         Rank by score descending, achievedAt ascending, verifiedActivityCount descending, and canonical playerId lexicographically ascending.
         This board does not affect Courtside Elo.
@@ -4035,6 +4095,24 @@ components:
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/PublicCourtHittingPartner' } }
         nextCursor: { type: [string, 'null'], minLength: 1 }
+    PublicCourtMatchmakingPreferences:
+      type: object
+      additionalProperties: false
+      required: [optedIn, interestedCourtIds, sharePlaystyle, shareRating]
+      properties:
+        optedIn: { type: boolean }
+        interestedCourtIds:
+          type: array
+          maxItems: 25
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        sharePlaystyle: { type: boolean }
+        shareRating: { type: string, enum: [none, courtside_elo, self_reported_utr, both] }
+        preferredFormats:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, enum: [singles, doubles, hitting] }
     ClubPage:
       type: object
       required: [items, nextCursor]
@@ -4400,8 +4478,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/ChallengeSummary'
         - type: object
-          required: [scoringRule, tieBreakRule]
+          required: [scoringRule, tieBreakRule, myEnrollment]
           properties:
+            myEnrollment: { $ref: '#/components/schemas/ChallengeViewerEnrollment' }
             scoringRule:
               type: string
               minLength: 1
@@ -4432,10 +4511,16 @@ components:
         nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token bound to the current filters or null when exhausted. }
     ChallengeEnrollment:
       type: object
-      required: [challengeId, joinedAt]
+      required: [challengeId, joinedAt, status]
       properties:
         challengeId: { type: string, format: uuid }
         joinedAt: { type: string, format: date-time }
+        status: { type: string, const: enrolled }
+    ChallengeViewerEnrollment:
+      description: The caller's own enrollment or null if not enrolled, independent of score and leaderboard visibility.
+      oneOf:
+        - $ref: '#/components/schemas/ChallengeEnrollment'
+        - type: 'null'
     ChallengeLeaderboardEntry:
       type: object
       required: [rank, playerId, displayName, score, unit, achievedAt, verifiedActivityCount]
@@ -4452,8 +4537,9 @@ components:
         verifiedActivityCount: { type: integer, minimum: 0, description: Distinct provider-confirmed or Courtside-verified inputs qualifying for the challenge type. }
     ChallengeLeaderboardPage:
       type: object
-      required: [items, nextCursor, myEntry]
+      required: [items, nextCursor, myEntry, myEnrollment]
       properties:
+        myEnrollment: { $ref: '#/components/schemas/ChallengeViewerEnrollment' }
         items: { type: array, items: { $ref: '#/components/schemas/ChallengeLeaderboardEntry' } }
         nextCursor: { type: [string, 'null'], minLength: 1, description: Opaque token bound to the viewer and board or null when exhausted. }
         myEntry:
@@ -4567,7 +4653,9 @@ components:
     ClipPlaybackUrl:
       type: string
       format: uri
-      pattern: '^https://'
+      pattern: '^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#]|$)'
+      not:
+        pattern: '^https://[A-Za-z0-9.-]*\.[iI][nN][vV][aA][lL][iI][dD]\.?(?=[:/?#]|$)'
       description: Short-lived signed URL for real verified clip bytes on an approved HTTPS media host. Reserved placeholder hosts and demo media are prohibited.
     ClipAnalysisResult:
       type: object
@@ -4586,15 +4674,26 @@ components:
             playbackUrl: { $ref: '#/components/schemas/ClipPlaybackUrl' }
             playbackExpiresAt: { type: string, format: date-time }
     ClipHud:
+      description: ADR 0009 jobs return the cv_v1 variant. Legacy completed clips retain the original unversioned HUD shape.
+      oneOf:
+        - $ref: '#/components/schemas/LegacyClipHud'
+        - $ref: '#/components/schemas/CvClipHud'
+    LegacyClipHud:
       type: object
-      description: >-
-        All telemetry comes from the verified clip. Measurements must be finite and physically plausible.
-        Frame and phase timestamps are on the playback timeline and less than videoMetadata.durationMs.
-        Never substitute synthetic frames, phase events, or metrics for missing observations.
-        ADR 0009 CV pipeline jobs populate videoMetadata, poseFrames, strokePhases, and biomechanics, which remain optional here for backward compatibility with legacy completed clips.
       required: [durationMs, frames, markers]
+      not:
+        anyOf:
+          - required: [schemaVersion]
+          - required: [videoMetadata]
+          - required: [poseFrames]
+          - required: [strokePhases]
+          - required: [biomechanics]
+      allOf:
+        - $ref: '#/components/schemas/ClipHudCompatibilityFields'
+    ClipHudCompatibilityFields:
+      type: object
       properties:
-        durationMs: { type: integer, minimum: 1, deprecated: true, description: Matches videoMetadata.durationMs. }
+        durationMs: { type: integer, minimum: 1, deprecated: true, description: Matches videoMetadata.durationMs when CV telemetry is present. }
         frames:
           type: array
           deprecated: true
@@ -4607,6 +4706,17 @@ components:
           description: Legacy view of detected phase events, omitting trophy.
           maxItems: 256
           items: { $ref: '#/components/schemas/ClipStrokeMarker' }
+    CvClipHud:
+      type: object
+      description: >-
+        All telemetry comes from the verified clip. Measurements must be finite and physically plausible.
+        Frame and phase timestamps are on the playback timeline and less than videoMetadata.durationMs.
+        Never substitute synthetic frames, phase events, or metrics for missing observations.
+      allOf:
+        - $ref: '#/components/schemas/ClipHudCompatibilityFields'
+      required: [durationMs, frames, markers, schemaVersion, videoMetadata, poseFrames, strokePhases, biomechanics]
+      properties:
+        schemaVersion: { type: string, const: cv_v1 }
         videoMetadata: { $ref: '#/components/schemas/ClipVideoMetadata' }
         poseFrames:
           type: array

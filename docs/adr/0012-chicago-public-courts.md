@@ -29,4 +29,6 @@ Offer Courtside matchmaking in the park flow. Use the player's stated park inter
 
 Enable and force PostgreSQL RLS for private check-ins and notes, run memberships, and matchmaking preferences. Use `courtside_app` with transaction-local `app.current_user_id` for user-scoped access, and narrowly scoped `courtside_service` policies and grants for server-side aggregate recomputation and atomic waitlist promotion only.
 
+Screened adults use `GET` and `PUT /public-courts/me/matchmaking-preferences` to read and replace their own opt-in, park interests, playstyle and rating sharing, and optional preferred formats. Default to opted out and no sharing; opting out immediately removes the player from recommendations.
+
 **Founder gate:** Approve initial coverage, access labels and policy for each new city. **Security gate:** Approve consent, moderation and retention; verify age and block exclusions, concurrent caps/waitlists, stale and empty states, and no exposure of private player location.

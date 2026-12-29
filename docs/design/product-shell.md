@@ -8,11 +8,11 @@
 | Book | Courts, coaches and classes per [Book and Profile](book-and-profile.md). |
 | Play | Matchmaking, leagues, scheduling and results per [Play and Gauntlet](play-and-gauntlet.md). |
 | Chicago Public Courts | Public park directory, live court conditions and park sessions/matchmaking per [Chicago Public Courts](public-courts.md). Use **Courts** as the compact label; keep club reservations in Book. |
-| Challenges & Leaderboards | Challenge progress, activity with Kudos and scoped rankings per [Feed and Ratings](feed-and-ratings.md#challenges--leaderboards-tab). Use **Challenges** as the compact navigation label. |
+| Challenges & Leaderboards | Challenge scores, activity with Kudos and scoped Elo rankings per [Feed and Ratings](feed-and-ratings.md#challenges--leaderboards-tab). Use **Challenges** as the compact navigation label. |
 | AI Coach | Choose a clip or resume an owned analysis per [AI Coach and Classes](ai-coach-and-classes.md#jarvis-hud). |
 | Profile | Player card, rating history and private settings per [Book and Profile](book-and-profile.md). |
 
-This is the target signed-in player shell, not a change to phase gates, eligibility, existing routes or coach navigation. Use the existing Feed for Phase 4 until challenge data is supported. Keep [signed-out screens](foundation.md#flow) free of product navigation.
+This is the target signed-in player shell, not a change to phase gates, eligibility or coach navigation. [Marketing at `/`](marketing.md#routing) stays public and shows **Open App** to `/home` for signed-in visitors. Both clients validate allowlisted relative `next` destinations with a `/home` fallback; deep links still require sign-in for protected screens. Keep [signed-out product screens](foundation.md#flow) free of product navigation.
 
 ## Layout and hierarchy
 

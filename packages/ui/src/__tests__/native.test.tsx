@@ -106,12 +106,13 @@ it.each(["light", "dark"] as const)("renders %s native HUD readings and missing 
   const { hud } = getTheme(mode);
   render(<ThemeProvider mode={mode}>
     <HudCallout label="Knee angle" value={0} unit="°" status="Estimated" />
-    <HudCallout label="Racquet speed" /><HudCallout label="Hip rotation" status="Out of frame" />
+    <HudCallout label="Racquet speed" unit="m/s" /><HudCallout label="Hip rotation" status="Out of frame" />
   </ThemeProvider>);
   expect(screen.getByText("Knee angle").parentElement).toHaveStyle({ backgroundColor: hud.calloutBg });
   expect(screen.getByText("0 °")).toHaveStyle({ color: hud.calloutText, fontFamily: "JetBrains Mono" });
   expect(screen.getByText("Estimated")).toBeVisible();
   expect(screen.getByText("Not measured")).toBeVisible();
+  expect(screen.getByText("Racquet speed").parentElement).not.toHaveTextContent("m/s");
   expect(screen.getByText("Out of frame")).toBeVisible();
 });
 
@@ -129,10 +130,10 @@ it.each(["light", "dark"] as const)("renders %s native leaderboard rows with opt
     <LeaderboardRow rank={3} name="Jamie" metric={1500} delta="+20" badge="Established" isCurrentUser onPress={onPress} />
     <LeaderboardRow rank={4} name="Maya" metric={1400} />
   </ThemeProvider>);
-  const row = screen.getByRole("button", { name: "Rank 3, Jamie (You), 1500, +20, Established" });
+  const row = screen.getByRole("button", { name: "#3, Jamie (You), 1500, +20, Established" });
   expect(row).toHaveStyle({ minHeight: "44px", minWidth: "44px", backgroundColor: getTheme(mode).surface });
   expect(screen.getByText("1500")).toHaveStyle({ fontFamily: "JetBrains Mono" });
-  expect(screen.getByLabelText("Rank 4, Maya, 1400")).toBeVisible();
+  expect(screen.getByLabelText("#4, Maya, 1400")).toBeVisible();
   expect(screen.getAllByRole("button")).toHaveLength(1);
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   fireEvent.click(row);

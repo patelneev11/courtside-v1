@@ -102,7 +102,9 @@ export type ProgressProps = { label: string; value?: number };
 
 export type HudCalloutProps = {
   label: string;
+  /** Map unavailable measurements to undefined. */
   value?: number | string;
+  /** Displayed only when value is present. */
   unit?: string;
   status?: string;
 };

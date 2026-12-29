@@ -1,6 +1,6 @@
 # Feed and Ratings
 
-Phases 3–4, player app on web and mobile: text posts, private sessions, Courtside Elo, leaderboards and safety. Read the [shared conventions](README.md), [OpenAPI contract](../api/openapi.yaml) and [ADR 0007](../adr/0007-courtside-rating.md). No wearable setup, Strava connection or community challenges are in this contract.
+Player app on Web and mobile: Phase 3–4 posts, private sessions, Courtside Elo, leaderboards and safety, plus activity challenges per ADR 0010 and the [PR #73 contract](https://github.com/patelneev11/courtside-v1/pull/73). Read the [shared conventions](README.md), [Phase 3–4 OpenAPI contract](../api/openapi.yaml) and [ADR 0007](../adr/0007-courtside-rating.md). Challenges do not require a Strava integration or add wearable setup to this screen.
 
 ## Navigation
 
@@ -8,19 +8,21 @@ Add **Feed** when Phase 4 ships, using the [player navigation](book-and-profile.
 
 ### Challenges & Leaderboards tab
 
-The target [player shell](product-shell.md) keeps the prototype's challenge progress, activity and rankings together, without mixing private logs into community activity. Use three clearly labelled views: **Challenges**, **Activity**, **Leaderboards**. Keep the existing Feed and Leaderboards reachable in Phase 4; community challenge and streak data are not in the current API contract. Do not expose a challenge view with mock data, derive progress from private sessions or add Strava integration to this phase.
+The target [player shell](product-shell.md) puts **Challenges**, **Activity** and **Leaderboards** together without mixing private logs into community activity. Keep the existing Feed and Elo leaderboards reachable.
 
-- **Challenges:** show one card per eligible server-returned goal with its name, weekly or monthly period, deadline and labelled `Progress` bar with measured progress and goal units in text. Use a labelled streak count (optionally with the decorative `flame` icon); an unknown count is omitted, not zero. No fabricated participants, streaks or milestones. Keep progress private unless expressly returned as authorized community data.
+- **Challenges:** use `GET /api/v1/challenges` for discovery and `GET /api/v1/challenges/{challengeId}` for detail. Show the returned name, status, scope, window and scoring rule. All windows are UTC and half-open: weekly from ISO Monday to the next Monday, monthly from the first of the month to the first of the next, or custom `[startsAt, endsAt)`. The five types are `court_time_minutes` (whole minutes), `sessions_count` (distinct qualifying sessions of at least 15 minutes), `verified_wins` (distinct played, verified singles or doubles wins), `streak_days` (longest consecutive UTC run of qualifying days), and `club_hours` (qualifying time at the challenge club, rounded once to two decimals).
+- **Enrollment and scores:** eligible screened adults join upcoming or active challenges with `POST /api/v1/challenges/{challengeId}/enrollments` and leave with `DELETE /api/v1/challenges/{challengeId}/enrollments/me`. Leaving removes the entry before ranking and paging, even after the window ends. The server scores qualifying, deduplicated activity within the window, scope and enrollment. Use `GET /api/v1/challenges/{challengeId}/leaderboard` for positive scores: highest score, earliest `achievedAt`, highest `verifiedActivityCount`, then lexicographically smallest canonical `playerId`. Render server ordering without re-ranking. `myEntry` is the viewer's eligible ranked score (with its unit, including days for a streak), or null when unranked; it is not an enrollment indicator or goal-progress field. Don't render a goal percentage or substitute zero for null.
+- **Challenge privacy:** before ranking and paging, exclude minors, unscreened or unknown-age accounts, non-opted-in players and either-direction blocks; recheck on every page and for `myEntry`. Reuse the separate leaderboard visibility control below. Show aggregate scores, not underlying activity, location or biometrics.
 - **Activity:** use [Feed](#1-feed) cards for authorized posts with a labelled `heart` Kudos action when eligible. Keep private session logging separate. Use relative or formatted dates in normal text; don't surface private session readings or home locations.
 - **Leaderboards:** use the [scoped ranking and visibility contract](#4-leaderboards). Put City, Club and Court selectors above the result list. Render rank, initials or authorized avatar, name and rating in `LeaderboardRow`; on wider Web use aligned column labels. Show delta/badge or “You” only when the response authorizes the data and identifies the current user unambiguously; current entries don't include actor identity, delta or badge. Don't make a row actionable without an authorized destination.
 - **Web:** use keyboard-operable labelled tabs and responsive result lists. **iOS:** keep scope controls inside safe areas; support Dynamic Type, VoiceOver, 44 × 44 pt and swipe Back. **Android:** respect system insets, TalkBack, font scaling, 44 × 44 dp minimum and system Back. Keep stacked controls and rows readable at large text sizes and announce scope changes without moving focus. Honor reduced motion on all platforms.
 
 | State | Behavior |
 | --- | --- |
-| Empty | For a supported challenge view with no goals: "No active challenges." Use each section's own empty copy for activity and rankings. Don't insert sample data. |
+| Empty | "No active challenges." For a null `myEntry`, "You're not ranked in this challenge." Use each section's own empty copy for activity and rankings. Don't insert sample data. |
 | Loading | Keep selection visible. Announce "Loading challenges…", "Loading activity…" or "Loading rankings…" once; don't show fake completion percentages. |
 | Error | Keep the current scope and offer "Try again" for transient read errors. Use the private age, scope and eligibility handling below, not a retry loop. |
-| Success | Show authorized goals/progress, posts and rankings in their respective views; announce refreshed content once. |
+| Success | Show authorized challenges, scores, posts and rankings in their respective views; announce refreshed content once. |
 | Locked by tier | N/A in the current contract. Unreleased challenge data stays hidden, not tier-locked. |
 
 ## 1. Feed
@@ -68,7 +70,7 @@ The target [player shell](product-shell.md) keeps the prototype's challenge prog
 
 ## 4. Leaderboards
 
-`GET /api/v1/leaderboards` returns `LeaderboardPage` of `LeaderboardEntry`: `rank`, `displayName` and Courtside Elo (`metric`). Use labelled scope selectors: **City** (`city` + `state`), **Club** (`clubId`), or **Court** (`clubId` + `courtName`). Rankings use verified play at attributed venues, not the player's home city. Use headings and row labels on mobile and table headers on wide web. Do not derive ranks, ties, local totals or a viewer row from names.
+`GET /api/v1/leaderboards` returns `LeaderboardPage` of `LeaderboardEntry`: `rank`, `displayName` and Courtside Singles Elo (`metric`). This is the skill board, not a challenge scoreboard; no challenge score or rank changes Elo. Use labelled scope selectors: **City** (`city` + `state`), **Club** (`clubId`), or **Court** (`clubId` + `courtName`). Rankings use verified play at attributed venues, not the player's home city. Use headings and row labels on mobile and table headers on wide Web. Do not derive ranks, ties, local totals or a viewer row from names.
 
 `GET /api/v1/leaderboards/me/visibility` reads the private setting and `PUT /api/v1/leaderboards/me/visibility` takes `LeaderboardVisibilityInput` (`{visible}`). Hidden by default. Only screened adults can opt in, separately from posting; show a labelled "Show me on leaderboards" control to eligible players. Opting out takes effect before ranking/paging and preserves private rating history. Exclude minors, unscreened accounts and blocks in either direction before ranking and pagination.
 
@@ -111,6 +113,6 @@ Follow [WCAG 2.1 AA conventions](README.md#accessibility-wcag-21-aa). Use labell
 - [ ] Publish a default-private post and an adult community post. Check text bounds, post deletion, one kudos per viewer, withdrawal after lost add eligibility, comment order and scoped unavailable views.
 - [ ] Save and reopen a private session as a minor or unscreened player. Validate time order, optional distance/calories, and no public post or rating change.
 - [ ] Verify provisional, fifth rated match, correction and empty/unavailable history. Check city, club and court filters, separate opt-in/out and no minor, unscreened or blocked rows.
-- [ ] Verify the tab does not show sample cards or calculate streaks from private logs; when challenge data is enabled, test weekly/monthly progress, unknown streaks and independent empty/error states.
+- [ ] Verify all five challenge types, UTC weekly/monthly/custom boundaries, ordered ties, nullable `myEntry`, visibility and blocks on each page, and removal on leave even after closing. Verify no client-calculated goal progress or Elo changes from challenges.
 - [ ] Repeat a block, unblock with a reverse block still active, and report eligible context after blocking without fetching the resource, showing its ID, restoring access or causing a forfeit. Reject reports without the required authorized context.
 - [ ] Verify light/dark, 320 px reflow, keyboard, 44 × 44 targets, reduced motion, VoiceOver and TalkBack.

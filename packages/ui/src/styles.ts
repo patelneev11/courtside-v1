@@ -47,7 +47,7 @@ export function hudValue(value: HudCalloutProps["value"]) {
 }
 
 export function leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge }: LeaderboardRowProps) {
-  return [`Rank ${rank}`, isCurrentUser ? `${name} (You)` : name, metric, delta, badge].filter((item) => item != null).join(", ");
+  return [`#${rank}`, isCurrentUser ? `${name} (You)` : name, metric, delta, badge].filter((item) => item != null).join(", ");
 }
 
 export function avatarInitials(name: string) {

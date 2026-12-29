@@ -15,6 +15,8 @@ These rules apply to every spec in this folder.
 
 Sources: [product spec](../spec/courtside.md), [architecture](../architecture.md), [ADRs](../adr/README.md). Use the [OpenAPI contract](../api/openapi.yaml) and [competition, activity and coaching API notes](../api/phase-3-5-design.md) from [PR #24](https://github.com/patelneev11/courtside-v1/pull/24), alongside the auth contract from [PR #11](https://github.com/patelneev11/courtside-v1/pull/11). Shared UI follows [`packages/ui`](../../packages/ui/README.md): primitives from [PR #5](https://github.com/patelneev11/courtside-v1/pull/5), and `Logo`, `Icon`, [typography and motion tokens](../../packages/ui/src/tokens/index.ts) from [PR #37](https://github.com/patelneev11/courtside-v1/pull/37).
 
+For the new flows, follow [PR #73's OpenAPI update](https://github.com/patelneev11/courtside-v1/pull/73) and its ADRs 0009 (AI Coach CV HUD), 0010 (Leaderboards and Challenges), 0011 (Marketing to Product Routing) and 0012 (Chicago Public Courts).
+
 ## Components and tokens
 
 Use these from `@courtside/ui/web` (Next.js) and `@courtside/ui/native` (Expo): `ThemeProvider`, `useTheme`, `ScreenContainer`, `Card`, `Text`, `Button`, `Input`, `Badge`, `Alert`, `Modal`, `Sheet`, `Tabs`, `RatingBadge`, `Pill`, `Avatar`, `EmptyState`, `Logo`, `Icon`, `Progress`, `HudCallout`, `LeaderboardRow`. Use `Modal` for dialog patterns and `Sheet` for bottom sheets.

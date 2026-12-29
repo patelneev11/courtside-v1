@@ -4,21 +4,14 @@ import type { Server } from "node:http";
 import { Pool } from "pg";
 import { expect, it } from "vitest";
 import { createApiServer } from "../../src/app.js";
-import { MemoryCompeteStore } from "../../src/compete/memory-store.js";
-import { MemoryActivityStore } from "../../src/db/activity-store.js";
-import { MemoryBookStore } from "../../src/db/book-store.js";
+import { MemoryChallengeStore, type Challenge } from "../../src/db/challenge-store.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
 import { phaseAsUser } from "../../src/db/postgres-phase-transaction.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import type { AuthStore } from "../../src/db/types.js";
-import { createBookingClubFixture, createInstantBookingFixture } from "../../src/integrations/booking-fixture.js";
 import { createPostgresApiServer } from "../../src/postgres-server.js";
 
 const hour = 3_600_000;
-const closed = { startsAt: "2020-01-01T00:00:00Z", endsAt: "2020-02-01T00:00:00Z" };
-const log = { startsAt: "2020-01-02T00:00:00Z", endsAt: "2020-01-02T01:30:00Z" };
-const input = { title: "On court", metric: "skill_score", target: 60, cadence: "weekly",
-  startsAt: "2019-12-31T00:00:00Z", endsAt: "2099-01-01T00:00:00Z" };
 type Actor = { id: string; token: string };
 type Request = ReturnType<typeof client>;
 
@@ -31,10 +24,10 @@ async function actor(store: AuthStore, name: string, screening: "adult" | "minor
 }
 
 function client(base: string) {
-  return async (who: Actor, path: string, status = 200, method = "GET", body?: unknown, key = randomUUID().toString()) => {
+  return async (who: Actor, path: string, status = 200, method = "GET", body?: unknown, key: string | null = randomUUID(), origin?: string) => {
     const res = await fetch(base + path, {
       method, body: body === undefined ? undefined : JSON.stringify(body),
-      headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json", "idempotency-key": key },
+      headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json", ...(key === null ? {} : { "idempotency-key": key }), ...(origin ? { origin } : {}) },
     });
     if (res.status !== status) throw new Error(`${method} ${path}: expected ${status}, got ${res.status}: ${await res.text()}`);
     return status === 204 ? undefined : await res.json();
@@ -56,84 +49,113 @@ async function serve(server: Server, run: (request: Request) => Promise<void>) {
 const empty = { items: [], nextCursor: null };
 const error = (code: string) => ({ error: { code } });
 
-it("creates, filters, joins and leaves published challenges with validation and idempotency", async () => {
+const boardEmpty = { ...empty, myEntry: null };
+const active = () => ({
+  startsAt: new Date(Date.now() - 86_400_000).toISOString(), endsAt: new Date(Date.now() + 86_400_000).toISOString(),
+});
+
+it("exposes only contracted challenge definitions and repeatable enrollments", async () => {
   const auth = new MemoryAuthStore();
-  const [alice, bob, minor, unknown] = await Promise.all([
-    actor(auth, "Alice"), actor(auth, "Bob"), actor(auth, "Minor", "minor"), actor(auth, "Unknown", "unknown"),
+  const [alice, minor, unknown] = await Promise.all([
+    actor(auth, "Alice"), actor(auth, "Minor", "minor"), actor(auth, "Unknown", "unknown"),
   ]);
-  const server = createApiServer({ store: auth, origin: "https://challenges.example.test", authSecret: randomUUID() });
+  const base: Challenge = { id: randomUUID(), name: "Court time", scope: "city", city: "Austin", state: "TX",
+    type: "court_time_minutes", window: "custom", ...active() };
+  const ended = { ...base, id: randomUUID(), startsAt: "2020-01-01T00:00:00Z", endsAt: "2020-02-01T00:00:00Z" };
+  const upcoming = { ...base, id: randomUUID(), startsAt: "2098-01-01T00:00:00Z", endsAt: "2098-02-01T00:00:00Z" };
+  const server = createApiServer({ store: auth, challenges: new MemoryChallengeStore([base, ended, upcoming]),
+    origin: "https://challenges.example.test", authSecret: randomUUID() });
   await serve(server, async (request) => {
-    expect(await request(alice, "/challenges")).toEqual(empty);
-    expect(await request(alice, "/challenges?city=Austin", 400)).toMatchObject(error("VALIDATION_ERROR"));
-    expect(await request(minor, "/challenges", 403, "POST", input)).toMatchObject(error("MINOR_CHALLENGE_RESTRICTED"));
-    expect(await request(unknown, "/challenges", 403, "POST", input)).toMatchObject(error("MINOR_CHALLENGE_RESTRICTED"));
-    expect(await request(alice, "/challenges", 400, "POST", { ...input, target: 0.001 })).toMatchObject(error("VALIDATION_ERROR"));
-    const payload = { ...input, city: "Austin", state: "TX" };
-    const created = await request(alice, "/challenges", 201, "POST", payload, "create");
-    expect(created).toMatchObject({ isPublished: true, participantCount: 0, viewerJoined: false, viewerProgress: 0, viewerCompletedAt: null });
-    expect(await request(alice, "/challenges", 201, "POST", payload, "create")).toEqual(created);
-    expect(await request(alice, "/challenges", 409, "POST", { ...payload, target: 200 }, "create")).toMatchObject(error("IDEMPOTENCY_CONFLICT"));
-    const path = `/challenges/${created.id}`;
-    const draft = await request(alice, "/challenges", 201, "POST", { ...payload, isPublished: false });
-    expect(await request(alice, `/challenges/${draft.id}`, 404)).toMatchObject(error("CHALLENGE_NOT_FOUND"));
-    expect(await request(alice, `/challenges/${draft.id}/join`, 404, "POST")).toMatchObject(error("CHALLENGE_NOT_FOUND"));
-    const ended = await request(alice, "/challenges", 201, "POST", { ...input, ...closed });
-    expect(await request(alice, `/challenges/${ended.id}/join`, 409, "POST")).toMatchObject(error("CHALLENGE_ENDED"));
-    const upcoming = await request(alice, "/challenges", 201, "POST", { ...input, startsAt: "2098-01-01T00:00:00Z" });
-    await request(bob, `/challenges/${upcoming.id}/join`, 204, "POST");
-    expect(await request(bob, `/challenges/${upcoming.id}/leaderboard`)).toEqual(empty);
+    const path = `/challenges/${base.id}`;
+    const enrollment = path + "/enrollments";
+    const summary = { ...base, unit: "minutes", status: "active" };
+    expect(await request(alice, "/challenges?scope=city&type=court_time_minutes&window=custom&status=active"))
+      .toEqual({ items: [summary], nextCursor: null });
+    expect(await request(alice, "/challenges?scope=court")).toEqual(empty);
+    expect(await request(alice, "/challenges?metric=court_hours", 400)).toMatchObject(error("VALIDATION_ERROR"));
+    expect(await request(alice, path)).toEqual({ ...summary, scoringRule: expect.stringContaining("divided by 60"),
+      tieBreakRule: ["score_desc", "achievedAt_asc", "verifiedActivityCount_desc", "playerId_asc"] });
     const first = await request(alice, "/challenges?limit=1");
-    expect(first.items).toMatchObject([{ id: upcoming.id }]);
-    expect((await request(alice, `/challenges?limit=1&cursor=${first.nextCursor}`)).items).toMatchObject([{ id: ended.id }]);
-    expect(await request(alice, path)).toEqual(created);
-    expect(await request(bob, path + "/join", 409, "DELETE")).toMatchObject(error("CHALLENGE_NOT_JOINED"));
-    for (const who of [minor, unknown]) {
-      expect(await request(who, path + "/join", 403, "POST")).toMatchObject(error("MINOR_CHALLENGE_RESTRICTED"));
+    expect(first.items[0].id).toBe(upcoming.id);
+    expect((await request(alice, `/challenges?limit=1&cursor=${first.nextCursor}`)).items).toEqual([summary]);
+    await request(alice, "/challenges", 404, "POST", {});
+    await request(alice, path + "/join", 404, "POST");
+    await request(alice, "/leaderboards/scoring", 404);
+    await request(alice, "/leaderboards?city=Austin&state=TX&metric=court_hours", 400);
+    await request(alice, "/leaderboards?city=Austin&state=TX&window=week", 400);
+    expect(await request(alice, enrollment, 400, "POST", undefined, null)).toMatchObject(error("VALIDATION_ERROR"));
+    expect(await request(alice, enrollment, 403, "POST", undefined, randomUUID(), "https://foreign.example.test"))
+      .toMatchObject(error("FORBIDDEN"));
+    expect(await request(minor, enrollment, 403, "POST")).toMatchObject(error("MINOR_LEADERBOARD_RESTRICTED"));
+    expect(await request(unknown, enrollment, 403, "POST")).toMatchObject(error("AGE_INELIGIBLE"));
+    expect(await request(alice, `/challenges/${ended.id}/enrollments`, 409, "POST")).toMatchObject(error("CHALLENGE_ENROLLMENT_CLOSED"));
+    await request(alice, `/challenges/${upcoming.id}/enrollments`, 200, "POST");
+    expect(await request(alice, `/challenges/${upcoming.id}/leaderboard`)).toEqual(boardEmpty);
+    expect(await request(alice, `/challenges/${randomUUID()}/enrollments/me`, 404, "DELETE", undefined, null))
+      .toMatchObject(error("CHALLENGE_NOT_FOUND"));
+    await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
+    const joined = await request(alice, enrollment, 200, "POST", undefined, "join");
+    expect(joined).toEqual({ challengeId: base.id, joinedAt: expect.any(String) });
+    expect(await request(alice, enrollment, 200, "POST", undefined, "join")).toEqual(joined);
+    expect(await request(alice, enrollment, 200, "POST")).toEqual(joined);
+    await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
+    await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
+    expect(Date.parse((await request(alice, enrollment, 200, "POST")).joinedAt)).toBeGreaterThan(Date.parse(joined.joinedAt));
+  });
+});
+
+it("bounds session writes, rejects overlaps and rate-limits sessions and visibility", async () => {
+  const auth = new MemoryAuthStore();
+  const player = await actor(auth, "Player");
+  const server = createApiServer({ store: auth, origin: "https://challenges.example.test", authSecret: randomUUID(),
+    activityRateLimit: { perActor: 4, windowMs: 60_000 } });
+  await serve(server, async (request) => {
+    const log = { startsAt: "2020-01-01T01:00:00Z", endsAt: "2020-01-01T02:00:00Z" };
+    for (const invalid of [{ startsAt: "2099-01-01T01:00:00Z", endsAt: "2099-01-01T02:00:00Z" },
+      { ...log, endsAt: "2020-01-01T13:00:01Z" }]) {
+      expect(await request(player, "/sessions", 400, "POST", invalid)).toMatchObject(error("VALIDATION_ERROR"));
     }
-    await request(bob, path + "/join", 204, "POST", undefined, "join");
-    await request(bob, path + "/join", 204, "POST", undefined, "join");
-    expect(await request(bob, path + "/join", 409, "POST")).toMatchObject(error("CHALLENGE_ALREADY_JOINED"));
-    expect(await request(bob, "/challenges?status=active&city=Austin&state=TX&cadence=weekly&metric=skill_score&joined=true"))
-      .toMatchObject({ items: [{ id: created.id, participantCount: 1, viewerJoined: true, viewerProgress: 0 }] });
-    expect(await request(alice, path)).toMatchObject({ participantCount: 1, viewerJoined: false });
-    await request(bob, path + "/join", 204, "DELETE", undefined, "leave");
-    await request(bob, path + "/join", 204, "DELETE", undefined, "leave");
-    expect(await request(bob, path)).toMatchObject({ participantCount: 0, viewerJoined: false, viewerProgress: 0 });
+    const key = "log";
+    const saved = await request(player, "/sessions", 201, "POST", log, key);
+    expect(await request(player, "/sessions", 201, "POST", log, key)).toEqual(saved);
+    expect(await request(player, "/sessions", 409, "POST", log)).toMatchObject(error("SESSION_CONFLICT"));
+    await request(player, "/leaderboards/me/visibility", 200, "PUT", { visible: true });
+    await request(player, "/leaderboards/me/visibility", 200, "PUT", { visible: false });
+    await request(player, "/leaderboards/me/visibility", 429, "PUT", { visible: true });
+    await request(player, "/sessions", 429, "POST", { startsAt: log.endsAt, endsAt: "2020-01-01T03:00:00Z" });
   });
 });
 
 const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL, TEST_COMPETE_SETUP_DATABASE_URL } = process.env;
 const postgres = !!(TEST_AUTH_DATABASE_URL && TEST_APP_DATABASE_URL && TEST_SERVICE_DATABASE_URL && TEST_COMPETE_SETUP_DATABASE_URL);
 
-it.skipIf(!postgres)("scores actual PostgreSQL sessions and doubles wins, with durable membership and idempotency across restarts", async () => {
+it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activity in PostgreSQL", async () => {
   const auth = new Pool({ connectionString: TEST_AUTH_DATABASE_URL });
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL });
   const service = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL });
   const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL });
   const store = new PostgresAuthStore(auth, app, service);
   const clubId = randomUUID(), courtId = randomUUID(), slotId = randomUUID(), bookingId = randomUUID();
-  const matchId = randomUUID(), users: string[] = [];
-  const challengeIds: string[] = [];
-  let challengeId: string | undefined, pointsId: string | undefined;
-  const authSecret = randomUUID();
+  const challengeId = randomUUID(), winsId = randomUUID(), matchId = randomUUID();
+  const users: string[] = [];
+  const config = { authUrl: "https://challenges.example.test", authSecret: randomUUID(),
+    authDatabaseUrl: TEST_AUTH_DATABASE_URL!, appDatabaseUrl: TEST_APP_DATABASE_URL!, serviceDatabaseUrl: TEST_SERVICE_DATABASE_URL! };
   async function boot(run: (request: Request) => Promise<void>) {
-    const api = createPostgresApiServer({ authUrl: "https://challenges.example.test", authSecret,
-      authDatabaseUrl: TEST_AUTH_DATABASE_URL!, appDatabaseUrl: TEST_APP_DATABASE_URL!, serviceDatabaseUrl: TEST_SERVICE_DATABASE_URL! });
-    try {
-      await serve(api.server, run);
-    } finally {
-      await api.close();
-    }
+    const api = createPostgresApiServer(config);
+    try { await serve(api.server, run); } finally { await api.close(); }
   }
   try {
-    const [alice, bob, partner, minor, unknown] = await Promise.all([
-      actor(store, "Alice"), actor(store, "Bob"), actor(store, "Partner"), actor(store, "Minor", "minor"), actor(store, "Unknown", "unknown"),
+    const [alice, bob, minor, unknown] = await Promise.all([
+      actor(store, "Alice"), actor(store, "Bob"), actor(store, "Minor", "minor"), actor(store, "Unknown", "unknown"),
     ]);
-    users.push(alice.id, bob.id, partner.id, minor.id, unknown.id);
-    const ledger = (await setup.query<{ present: boolean }>(
-      "SELECT to_regclass('app.leaderboard_point_ledger') IS NOT NULL AS present",
-    )).rows[0].present;
-    await setup.query("UPDATE app.users SET age_screened_at = NULL WHERE id = $1", [unknown.id]);
+    users.push(alice.id, bob.id, minor.id, unknown.id);
+    const { rows: [schema] } = await setup.query<{ ledger: boolean; canonical: boolean }>(
+      `SELECT to_regclass('app.leaderboard_point_ledger') IS NOT NULL AS ledger,
+        EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'app.challenges'::regclass AND conname = 'challenges_metric_check'
+          AND pg_get_constraintdef(oid) LIKE '%verified_wins%') AS canonical`);
+    const bounds = { startsAt: "2020-01-01T00:00:00.000Z", endsAt: "2099-01-01T00:00:00.000Z" };
+    const log = { startsAt: "2020-01-02T00:00:00Z", endsAt: "2020-01-02T01:30:00Z" };
+    const qualified = "2020-01-03T00:00:00.000Z";
     await setup.query(`INSERT INTO app.clubs (id, name, address, city, state, zip, timezone, is_public)
       VALUES ($1,'Ranking Club','1 Test Way',$2,'TX','00000','UTC',true)`, [clubId, clubId]);
     await setup.query("INSERT INTO app.courts (id,club_id,name,surface) VALUES ($1,$2,'Center Court','hard')", [courtId, clubId]);
@@ -141,99 +163,75 @@ it.skipIf(!postgres)("scores actual PostgreSQL sessions and doubles wins, with d
       VALUES ($1,$2,$3,$4,$5,0)`, [slotId, clubId, courtId, log.startsAt, log.endsAt]);
     await setup.query(`INSERT INTO app.court_bookings (id,club_id,court_id,availability_id,player_id,starts_at,ends_at,status)
       VALUES ($1,$2,$3,$4,$5,$6,$7,'confirmed')`, [bookingId, clubId, courtId, slotId, alice.id, log.startsAt, log.endsAt]);
-    const confirmed = "2020-01-02T02:00:00.000Z";
-    const payload = { ...input, clubId };
-    const board = `/leaderboards?clubId=${clubId}&courtName=Center%20Court&metric=activity_score`;
+    await setup.query(`INSERT INTO app.challenges (id,title,metric,target,cadence,club_id,starts_at,ends_at,is_published)
+      VALUES ($1,$2,$3,1,'weekly',$4,$5,$6,true)`, [challengeId, "On court", schema.canonical ? "club_hours" : "court_hours", clubId, bounds.startsAt, bounds.endsAt]);
+    if (schema.ledger) await setup.query(`INSERT INTO app.challenges (id,title,metric,target,cadence,club_id,starts_at,ends_at,is_published)
+      VALUES ($1,'Wins',$2,1,'weekly',$3,$4,$5,true)`, [winsId, schema.canonical ? "verified_wins" : "matches_won", clubId, bounds.startsAt, bounds.endsAt]);
+    const path = `/challenges/${challengeId}`, enrollment = path + "/enrollments";
+    let joined: { challengeId: string; joinedAt: string };
     await boot(async (request) => {
-      expect(await request(alice, board)).toEqual(empty);
-      const created = await request(alice, "/challenges", 201, "POST", payload, "create");
-      challengeId = created.id;
-      challengeIds.push(created.id);
-      const extended = { ...payload, metric: "points", target: 50, description: "Earn 50 points", badgeLabel: "50 Points" };
-      if (ledger) {
-        const points = await request(alice, "/challenges", 201, "POST", extended);
-        pointsId = points.id;
-        challengeIds.push(points.id);
-        expect(points).toMatchObject({ metric: "points", description: extended.description, badgeLabel: extended.badgeLabel });
-        await request(alice, `/challenges/${pointsId}/join`, 204, "POST");
-      } else {
-        expect(await request(alice, "/challenges", 503, "POST", extended)).toMatchObject(error("CHALLENGE_SCHEMA_UNAVAILABLE"));
-      }
-      await request(alice, `/challenges/${challengeId}/join`, 204, "POST", undefined, "join");
-      await request(partner, `/challenges/${challengeId}/join`, 204, "POST");
+      expect(await request(alice, path)).toEqual({ id: challengeId, name: "On court", scope: "club", clubId, type: "club_hours",
+        unit: "hours", window: "custom", status: "active", ...bounds, scoringRule: expect.any(String), tieBreakRule: expect.any(Array) });
+      expect(await request(alice, path + "/leaderboard")).toEqual(boardEmpty);
+      joined = await request(alice, enrollment, 200, "POST", undefined, "join");
+      expect(await request(alice, enrollment, 200, "POST")).toEqual(joined);
       const session = { ...log, bookingId };
-      const key = "booked-session";
-      if (ledger) {
+      if (schema.ledger) {
         const constraint = `reject_session_${alice.id.replaceAll("-", "")}`;
         await setup.query(`ALTER TABLE app.leaderboard_point_ledger ADD CONSTRAINT ${constraint}
           CHECK (player_id <> '${alice.id}' OR source_type <> 'session_logged') NOT VALID`);
         try {
-          expect(await request(alice, "/sessions", 500, "POST", session, key)).toMatchObject(error("INTERNAL_ERROR"));
+          expect(await request(alice, "/sessions", 500, "POST", session, "booked")).toMatchObject(error("INTERNAL_ERROR"));
           expect(await request(alice, "/sessions")).toEqual(empty);
         } finally {
           await setup.query(`ALTER TABLE app.leaderboard_point_ledger DROP CONSTRAINT ${constraint}`);
         }
       }
-      const saved = await request(alice, "/sessions", 201, "POST", session, key);
-      expect(await request(alice, "/sessions", 201, "POST", session, key)).toEqual(saved);
+      const saved = await request(alice, "/sessions", 201, "POST", session, "booked");
+      expect(await request(alice, "/sessions", 201, "POST", session, "booked")).toEqual(saved);
       expect((await request(alice, "/sessions")).items).toHaveLength(1);
-      await request(alice, "/sessions", 201, "POST", log);
-      for (const who of [alice, bob, partner]) await request(who, "/leaderboards/me/visibility", 200, "PUT", { visible: true });
+      expect(await request(alice, "/sessions", 409, "POST", { ...session, startsAt: "2020-01-02T01:00:00Z" }))
+        .toMatchObject(error("SESSION_CONFLICT"));
+      await request(alice, "/sessions", 201, "POST", { startsAt: log.endsAt, endsAt: "2020-01-02T02:30:00Z" });
+      for (const who of [alice, bob]) await request(who, "/leaderboards/me/visibility", 200, "PUT", { visible: true });
+      expect(await request(alice, path + "/leaderboard")).toEqual(boardEmpty);
     });
-    await setup.query(`INSERT INTO app.matches (id,source,player_a_id,player_b_id,partner_a_id,status,confirmed_at,winner_id,court_booking_id)
-      VALUES ($1,'casual',$2,$3,$4,'confirmed',$5,$2,$6)`, [matchId, alice.id, bob.id, partner.id, confirmed, bookingId]);
-    if (ledger) {
-      expect((await service.query("SELECT points, club_id FROM app.leaderboard_point_ledger WHERE player_id=$1 AND source_type='session_logged' ORDER BY club_id NULLS LAST",
-        [alice.id])).rows).toEqual([{ points: 5, club_id: clubId }, { points: 5, club_id: null }]);
-      await service.query(`INSERT INTO app.leaderboard_point_ledger (player_id,source_type,source_id,points,club_id,occurred_at)
-        VALUES ($1,'match_win',$2,30,$3,$4), ($1,'challenge_completed',$5,5,$3,$4)`, [alice.id, matchId, clubId, confirmed, randomUUID()]);
+    if (schema.ledger) expect((await service.query(
+      "SELECT points, club_id FROM app.leaderboard_point_ledger WHERE player_id=$1 AND source_type='session_logged'", [alice.id],
+    )).rows).toEqual([{ points: 5, club_id: clubId }]);
+    await setup.query("UPDATE app.session_logs SET created_at=$2 WHERE player_id=$1 AND booking_id=$3", [alice.id, qualified, bookingId]);
+    await setup.query("UPDATE app.challenge_participants SET created_at=$2 WHERE challenge_id=$1", [challengeId, bounds.startsAt]);
+    if (schema.ledger) {
+      await setup.query(`INSERT INTO app.matches (id,source,player_a_id,player_b_id,partner_a_id,status,confirmed_at,winner_id,court_booking_id)
+        VALUES ($1,'casual',$2,$3,$4,'confirmed',$5,$2,$6)`, [matchId, alice.id, unknown.id, bob.id, qualified, bookingId]);
+      await setup.query(`INSERT INTO app.challenge_participants (challenge_id,player_id,created_at)
+        SELECT $1, id, $3 FROM unnest($2::uuid[]) id`, [winsId, users, bounds.startsAt]);
+      await setup.query("INSERT INTO app.leaderboard_settings (player_id,is_visible) VALUES ($1,true),($2,true)", [minor.id, unknown.id]);
     }
-    await setup.query(`INSERT INTO app.session_logs (player_id,session_type,starts_at,ends_at,booking_id,is_flagged)
-      VALUES ($1,'practice',$2,$3,$4,true), ($5,'practice',$2,$3,$4,false), ($6,'practice',$2,$3,$4,false)`,
-    [alice.id, log.startsAt, log.endsAt, bookingId, minor.id, unknown.id]);
-    await setup.query("INSERT INTO app.leaderboard_settings (player_id,is_visible) VALUES ($1,true),($2,true)", [minor.id, unknown.id]);
-    await setup.query("INSERT INTO app.challenge_participants (challenge_id,player_id) VALUES ($1,$2),($1,$3)",
-      [challengeId, minor.id, unknown.id]);
+    await setup.query("UPDATE app.users SET age_screened_at=NULL WHERE id=$1", [unknown.id]);
     await boot(async (request) => {
-      const path = `/challenges/${challengeId}`;
-      expect(await request(alice, "/challenges", 201, "POST", payload, "create")).toMatchObject({ id: challengeId });
-      await request(alice, path + "/join", 204, "POST", undefined, "join");
-      expect(await request(alice, path + "/join", 409, "POST")).toMatchObject(error("CHALLENGE_ALREADY_JOINED"));
-      expect(await request(alice, "/challenges?joined=true&status=active&metric=skill_score&clubId=" + clubId))
-        .toMatchObject({ items: [{ id: challengeId, participantCount: 4, viewerJoined: true, viewerProgress: 60, viewerCompletedAt: confirmed }] });
-      expect((await request(alice, board)).items).toMatchObject([
-        { displayName: "Alice", rank: 1, score: 60, sessionsCount: 1, confirmedWins: 1 },
-        { displayName: "Partner", rank: 2, score: 40, confirmedWins: 1 },
-        { displayName: "Bob", rank: 3, score: 15, confirmedWins: 0 },
-      ]);
-      expect((await request(alice, path + "/leaderboard")).items).toMatchObject([
-        { displayName: "Alice", score: 60, completedAt: confirmed }, { displayName: "Partner", score: 40, completedAt: null },
-      ]);
-      if (pointsId) {
-        const pointPath = `/challenges/${pointsId}`;
-        expect(await request(alice, pointPath)).toMatchObject({
-          description: "Earn 50 points", badgeLabel: "50 Points", viewerProgress: 55, viewerCompletedAt: confirmed,
-        });
-        expect((await request(alice, pointPath + "/leaderboard")).items).toMatchObject([{ displayName: "Alice", score: 55 }]);
-        const rally = await request(alice, "/challenges", 201, "POST", { ...payload, metric: "rally_streak" });
-        challengeIds.push(rally.id);
-        await request(alice, `/challenges/${rally.id}/join`, 204, "POST");
-        expect(await request(alice, `/challenges/${rally.id}`)).toMatchObject({ viewerProgress: 0, viewerCompletedAt: null });
-        expect(await request(alice, `/challenges/${rally.id}/leaderboard`)).toEqual(empty);
-        const wins = await request(alice, "/challenges", 201, "POST", { ...payload, metric: "matches_won", target: 1 });
-        challengeIds.push(wins.id);
-        await request(alice, `/challenges/${wins.id}/join`, 204, "POST");
-        expect(await request(alice, `/challenges/${wins.id}`)).toMatchObject({ viewerProgress: 1, viewerCompletedAt: confirmed });
+      expect(await request(alice, enrollment, 200, "POST", undefined, "join")).toEqual(joined);
+      expect(await request(alice, path + "/leaderboard")).toEqual({
+        items: [{ rank: 1, playerId: alice.id, displayName: "Alice", score: 1.5, unit: "hours", achievedAt: qualified, verifiedActivityCount: 0 }],
+        nextCursor: null, myEntry: { rank: 1, playerId: alice.id, displayName: "Alice", score: 1.5, unit: "hours", achievedAt: qualified, verifiedActivityCount: 0 },
+      });
+      if (schema.ledger) {
+        const winBoard = `/challenges/${winsId}/leaderboard`;
+        const first = await request(alice, winBoard + "?limit=1");
+        expect(first.items[0]).toMatchObject({ score: 1, unit: "wins", achievedAt: qualified, verifiedActivityCount: 1 });
+        const second = await request(alice, winBoard + `?limit=1&cursor=${first.nextCursor}`);
+        expect(new Set([first.items[0].playerId, second.items[0].playerId])).toEqual(new Set([alice.id, bob.id]));
+        expect(first.myEntry).toMatchObject({ playerId: alice.id });
+        expect(second.myEntry).toEqual(first.myEntry);
+        await phaseAsUser(app, bob.id, (db) => db.query("INSERT INTO app.blocks (blocker_id,blocked_id) VALUES ($1,$2)", [bob.id, alice.id]));
+        expect((await request(alice, winBoard)).items).toMatchObject([{ playerId: alice.id, rank: 1 }]);
       }
-      await phaseAsUser(app, partner.id, (db) => db.query("INSERT INTO app.blocks (blocker_id,blocked_id) VALUES ($1,$2)", [partner.id, alice.id]));
-      expect((await request(alice, path + "/leaderboard")).items).toMatchObject([{ displayName: "Alice", rank: 1 }]);
-      expect(await request(bob, path + "/join", 409, "DELETE")).toMatchObject(error("CHALLENGE_NOT_JOINED"));
-      await request(alice, path + "/join", 204, "DELETE", undefined, "leave");
-      await request(alice, path + "/join", 204, "DELETE", undefined, "leave");
-      expect(await request(alice, path)).toMatchObject({ viewerJoined: false, participantCount: 3, viewerProgress: 0 });
+      await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
+      await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
+      expect(await request(alice, path + "/leaderboard")).toEqual(boardEmpty);
     });
   } finally {
-    await setup.query("DELETE FROM app.challenges WHERE id=ANY($1::uuid[])", [challengeIds]);
+    await setup.query("DELETE FROM app.challenges WHERE id=ANY($1::uuid[])", [[challengeId, winsId]]);
     await setup.query("DELETE FROM app.matches WHERE id=$1", [matchId]);
     await setup.query("DELETE FROM app.users WHERE id=ANY($1::uuid[])", [users]);
     await setup.query("DELETE FROM app.court_availability WHERE id=$1", [slotId]);
@@ -241,78 +239,4 @@ it.skipIf(!postgres)("scores actual PostgreSQL sessions and doubles wins, with d
     await setup.query("DELETE FROM app.clubs WHERE id=$1", [clubId]);
     await Promise.all([auth.end(), app.end(), service.end(), setup.end()]);
   }
-});
-
-it("ranks actual logs and confirmed matches, then applies visibility, age, blocks and cursor binding", async () => {
-  const auth = new MemoryAuthStore(), activity = new MemoryActivityStore();
-  const [alice, bob, minor, unknown] = await Promise.all([
-    actor(auth, "Alice"), actor(auth, "Bob"), actor(auth, "Minor", "minor"), actor(auth, "Unknown", "unknown"),
-  ]);
-  const confirmedAt = new Date("2020-01-02T02:00:00Z");
-  const match = { id: randomUUID(), source: "gauntlet", divisionId: null, playerAId: alice.id, playerBId: bob.id,
-    status: "confirmed", scheduledStartsAt: null, scheduledEndsAt: null, courtBookingId: null,
-    winnerId: alice.id, confirmedAt, windowStartsAt: null, windowEndsAt: null } as const;
-  const compete = new MemoryCompeteStore({ matches: [match, { ...match, id: randomUUID(), status: "forfeited" }] });
-  const clubId = randomUUID(), slotRef = "court-slot", bookingId = randomUUID();
-  const book = new MemoryBookStore({ clubs: [{
-    id: clubId, name: "Court Club", city: "Austin", state: "TX", timezone: "UTC", approved: true,
-    courtNames: { [slotRef]: "Center Court" }, courtIds: { [slotRef]: randomUUID() },
-    adapter: createBookingClubFixture({ clubId, slots: [] }),
-  }] });
-  book.save({ ownerId: alice.id, inventoryBlocked: true, resourceConfirmed: true, booking: {
-    id: bookingId, item: { kind: "court", clubId, slotRef }, status: "confirmed", ...log, timezone: "UTC",
-    pricing: { currency: "USD", totalCents: 0, subtotalCents: 0, feeCents: 0 }, paymentState: "not_required",
-    retryable: false, failureReason: null, paymentAction: null, createdAt: log.startsAt, updatedAt: log.startsAt,
-  } });
-  const server = createApiServer({ store: auth, activity, compete, booking: { store: book, stripe: createInstantBookingFixture() },
-    origin: "https://challenges.example.test", authSecret: randomUUID() });
-  await serve(server, async (request) => {
-    expect(await request(alice, "/leaderboards/scoring")).toMatchObject({
-      version: "v1", weights: { courtHours: 10, sessionsCount: 5, confirmedMatches: 15, confirmedWins: 25 },
-    });
-    const board = `/leaderboards?clubId=${clubId}&courtName=Center%20Court&metric=activity_score`;
-    expect(await request(alice, board)).toEqual(empty);
-    expect(await request(bob, "/sessions", 404, "POST", { ...log, bookingId })).toMatchObject(error("BOOKING_NOT_FOUND"));
-    await request(alice, "/sessions", 201, "POST", { ...log, bookingId });
-    await request(alice, "/sessions", 201, "POST", log);
-    expect(await request(alice, board)).toEqual(empty);
-    await request(alice, "/leaderboards/me/visibility", 200, "PUT", { visible: true });
-    await request(bob, "/leaderboards/me/visibility", 200, "PUT", { visible: true });
-    expect(await request(alice, board)).toEqual({ items: [{
-      displayName: "Alice", rank: 1, score: 20, courtHours: 1.5, sessionsCount: 1, confirmedMatches: 0, confirmedWins: 0,
-    }], nextCursor: null });
-    expect(await request(alice, board + "&window=week")).toEqual(empty);
-    expect(await request(alice, board + "&window=month")).toEqual(empty);
-    expect(await request(alice, board + "&window=decade", 400)).toMatchObject(error("VALIDATION_ERROR"));
-    expect(await request(alice, "/leaderboards?city=Austin&state=TX&metric=sessions")).toMatchObject({ items: [{ score: 1 }] });
-
-    const { id } = await request(alice, "/challenges", 201, "POST", input);
-    const path = `/challenges/${id}`;
-    const ranking = path + "/leaderboard";
-    for (const who of [alice, bob]) await request(who, path + "/join", 204, "POST");
-    await request(bob, "/sessions", 201, "POST", { startsAt: "2018-01-01T00:00:00Z", endsAt: "2018-01-01T03:00:00Z" });
-    expect(await request(alice, path)).toMatchObject({ viewerProgress: 80, viewerCompletedAt: confirmedAt.toISOString() });
-    const first = await request(alice, ranking + "?limit=1");
-    expect(first.items).toEqual([{
-      displayName: "Alice", rank: 1, score: 80, progress: 80, completedAt: confirmedAt.toISOString(),
-      courtHours: 3, sessionsCount: 2, confirmedMatches: 1, confirmedWins: 1,
-    }]);
-    expect((await request(alice, ranking + `?limit=1&cursor=${first.nextCursor}`)).items)
-      .toMatchObject([{ displayName: "Bob", rank: 2, score: 15, completedAt: null }]);
-    expect(await request(bob, ranking + `?cursor=${first.nextCursor}`, 400)).toMatchObject(error("VALIDATION_ERROR"));
-    for (const [from, to] of [[alice, bob], [bob, alice]]) {
-      activity.setBlock(from.id, to.id, true);
-      expect((await request(bob, ranking)).items).toMatchObject([{ displayName: "Bob", rank: 1 }]);
-      expect((await request(bob, board)).items).toHaveLength(0);
-      activity.setBlock(from.id, to.id, false);
-    }
-    await request(alice, "/leaderboards/me/visibility", 200, "PUT", { visible: false });
-    expect((await request(bob, ranking)).items).toMatchObject([{ displayName: "Bob", rank: 1 }]);
-    expect(await request(alice, path)).toMatchObject({ viewerProgress: 80 });
-    for (const who of [minor, unknown]) {
-      await request(who, "/sessions", 201, "POST", log);
-      activity.setVisible(who.id, true);
-    }
-    expect((await request(bob, ranking)).items).toHaveLength(1);
-  });
 });

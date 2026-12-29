@@ -504,8 +504,9 @@ export function createApiServer({
         const { user, session } = await requireSession(request, adapter);
         const actor = await getAccount(user.id);
         requireRole(actor.roles, "player");
-        if (method !== "GET" && request.headers.authorization === undefined) {
-          requireCsrf(request, sessionCsrfToken(session.sessionToken));
+        if (method !== "GET") {
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          else rejectForeignOrigin(request);
         }
         const result = await route.run({ request, response, url, actor, readJson: () => readJson(request) }, match[1] ?? "");
         if (result.location) response.setHeader("Location", result.location);

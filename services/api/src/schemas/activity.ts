@@ -1,12 +1,14 @@
 import { z } from "zod";
-import { activityWindows, leaderboardMetrics } from "../scoring.js";
 
 export const uuid = z.uuid();
 const timestamp = z.iso.datetime({ offset: true });
 const metric = z.number().int().nonnegative().nullish();
 export const sessionInput = z.strictObject({
   startsAt: timestamp, endsAt: timestamp, distanceMeters: metric, caloriesBurned: metric, bookingId: uuid.optional(),
-}).refine(({ startsAt, endsAt }) => Date.parse(endsAt) > Date.parse(startsAt));
+}).refine(({ startsAt, endsAt }) => {
+  const end = Date.parse(endsAt), duration = end - Date.parse(startsAt);
+  return duration > 0 && duration <= 43_200_000 && end <= Date.now();
+});
 export const postInput = z.strictObject({
   text: z.string().min(1).max(2000), visibility: z.enum(["private", "community"]).default("private"),
 });
@@ -22,7 +24,6 @@ export const pageQuery = z.strictObject({
 const scopeName = z.string().min(1);
 export const leaderboardQuery = pageQuery.extend({
   city: scopeName.optional(), state: scopeName.optional(), clubId: uuid.optional(), courtName: scopeName.optional(),
-  metric: z.enum(leaderboardMetrics).default("elo"), window: z.enum(activityWindows).default("all_time"),
 }).refine(({ city, state, clubId, courtName }) =>
   clubId ? city === undefined && state === undefined : !!city && !!state && courtName === undefined,
 );

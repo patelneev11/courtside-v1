@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ActivityLog, ActivityStore, Comment, Post, Scope } from "./db/activity-store.js";
 import type { AccountRecord } from "./db/types.js";
-import { displayName, scoringLeaderboard } from "./leaderboard-ranking.js";
+import { displayName } from "./leaderboard-ranking.js";
 import { created, noContent, ok, parse, query, requireAdult, route, screenedAdult, type Mutate, type Paginate } from "./phase-http.js";
 import { commentInput, leaderboardQuery, pageQuery, postInput, sessionInput, uuid, visibilityInput } from "./schemas/activity.js";
 import { ApiError } from "./schemas/auth.js";
-import { activityWindow, SCORING_ALGORITHM_DOC } from "./scoring.js";
 
 function logView({ id, startsAt, endsAt, distanceMeters, caloriesBurned, createdAt }: ActivityLog) {
   return { id, startsAt, endsAt, distanceMeters, caloriesBurned, createdAt };
@@ -14,7 +13,6 @@ const dateKey = (row: { id: string; createdAt: string }): [number, string] => [D
 
 export function activityRoutes(store: ActivityStore, getAccount: (id: string) => Promise<AccountRecord | null>, mutate: Mutate, page: Paginate) {
   const socialAdult = (actor: AccountRecord) => requireAdult(actor, "MINOR_SOCIAL_RESTRICTED");
-  const scored = scoringLeaderboard(store, getAccount, page);
 
   async function visibleIdentity(actor: AccountRecord, id: string) {
     if (await store.blocked(actor.id, id)) return null;
@@ -76,7 +74,7 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
         };
         const saved = await store.createLog(log, input.bookingId?.toLowerCase());
         return created(logView(saved), `/api/v1/sessions/${saved.id}`);
-      }, { referenceOnly: true, restore: async (receipt) => {
+      }, { limited: true, referenceOnly: true, restore: async (receipt) => {
         const log = await store.log(receipt.location!.split("/").at(-1)!, ctx.actor.id);
         if (!log) throw new ApiError("SESSION_NOT_FOUND");
         return { ...receipt, body: logView(log) };
@@ -155,16 +153,10 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
         socialAdult(ctx.actor);
       } });
     }),
-    route("GET", "/leaderboards/scoring", () => ok(SCORING_ALGORITHM_DOC)),
     route("GET", "/leaderboards", async ({ actor, url }) => {
       const filters = parse(leaderboardQuery, query(url));
       const scope: Scope = filters.clubId ? { clubId: filters.clubId.toLowerCase(), courtName: filters.courtName }
         : { city: filters.city!, state: filters.state! };
-      if (filters.metric !== "elo") {
-        const window = activityWindow(filters.window, new Date());
-        return ok(await scored(actor, window, filters.metric, scope,
-          ["activity leaderboard", scope, filters.metric, filters.window, window.start.toISOString()], filters));
-      }
       const ratings = await store.ranked(scope, actor.id);
       if (!ratings) throw new ApiError("LEADERBOARD_SCOPE_NOT_FOUND");
       const eligible = await Promise.all(ratings.map(async (entry) => {
@@ -185,7 +177,7 @@ export function activityRoutes(store: ActivityStore, getAccount: (id: string) =>
       return mutate(ctx, input, async () => {
         await store.setVisible(ctx.actor.id, input.visible);
         return ok(input);
-      }, { authorize: () => {
+      }, { limited: true, authorize: () => {
         if (input.visible) requireAdult(ctx.actor, "MINOR_LEADERBOARD_RESTRICTED");
       } });
     }),

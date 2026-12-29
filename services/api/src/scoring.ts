@@ -1,103 +1,66 @@
-export const activityWindows = ["week", "month", "all_time"] as const;
-export const challengeMetrics = ["court_hours", "sessions", "skill_score", "points", "matches_won", "rally_streak"] as const;
-export const legacyChallengeMetrics = ["court_hours", "sessions", "skill_score"] as const;
-export const leaderboardMetrics = ["elo", "activity_score", "court_hours", "sessions", "confirmed_wins"] as const;
-export type ChallengeMetric = typeof challengeMetrics[number];
-export type ActivityMetric = Exclude<typeof leaderboardMetrics[number], "elo">;
+export const challengeTypes = ["court_time_minutes", "sessions_count", "verified_wins", "streak_days", "club_hours"] as const;
+export type ChallengeType = typeof challengeTypes[number];
+
+const eligibility = "Only distinct eligible activity completed during the UTC challenge window, in scope and while enrolled counts.";
+export const scoringRules = {
+  court_time_minutes: { unit: "minutes", rule: eligibility + " Floor the sum of qualifying on-court seconds divided by 60." },
+  sessions_count: { unit: "sessions", rule: eligibility + " Count tennis sessions lasting at least 900 seconds." },
+  verified_wins: { unit: "wins", rule: eligibility + " Count played, verified singles and doubles wins, once per match per winning player." },
+  streak_days: { unit: "days", rule: eligibility + " Count the longest run of consecutive UTC dates with a qualifying tennis session." },
+  club_hours: { unit: "hours", rule: eligibility + " Sum qualifying on-court seconds linked to the challenge club, divide by 3600, then round half up to two decimals." },
+} as const;
+export const tieBreakRule = ["score_desc", "achievedAt_asc", "verifiedActivityCount_desc", "playerId_asc"] as const;
+
 export type ScoreWindow = { start: Date; end: Date };
-export type ScoringEvent =
-  | { playerId: string; kind: "session"; startsAt: Date; at: Date; points?: number }
-  | { playerId: string; kind: "match"; won: boolean; at: Date; points?: number }
-  | { playerId: string; kind: "points"; at: Date; points: number };
+type Input = { id: string; playerId: string; at: Date; qualifiedAt: Date };
+export type ScoringEvent = Input & ({ kind: "session"; startsAt: Date; verified: boolean; link?: string | null }
+  | { kind: "match" });
 
-export const SCORING_ALGORITHM_DOC = {
-  version: "v1",
-  weights: { courtHours: 10, sessionsCount: 5, confirmedMatches: 15, confirmedWins: 25 },
-  windows: {
-    week: "Monday 00:00 UTC through now",
-    month: "First day of the current month 00:00 UTC through now",
-    all_time: "Unix epoch through now",
-    challenge: "Starts at startsAt and ends at the earlier of now and endsAt",
-    boundaries: "Inclusive. A session must be entirely inside the window; matches count at confirmation.",
-  },
-  tieBreakers: ["score DESC", "confirmedWins DESC", "courtHours DESC", "sessionsCount DESC", "completedAt ASC NULLS LAST", "playerId ASC"],
-  privacyGates: ["Screened adult players only", "Leaderboard visibility opt-in", "No block in either direction"],
-  challengeMetrics: { court_hours: "courtHours", sessions: "sessionsCount", skill_score: "activityScore",
-    points: "points", matches_won: "confirmedWins", rally_streak: "No verified rally data available yet" },
-  activityScore: "round2(courtHours * 10 + sessionsCount * 5 + confirmedMatches * 15 + confirmedWins * 25)",
-  pointLedger: {
-    session_logged: 5, match_played: 15, match_win: 25,
-    challenge_completed: "Existing ledger awards only",
-    gauntlet_win: "Existing ledger awards only; a Gauntlet match also counts as an ordinary confirmed match",
-    courtHours: "Calculated from exact session durations; not stored as integer ledger points",
-    note: "The points challenge metric uses ledger point values when present and base weights for qualifying sessions/matches without entries. Ledger awards do not change activityScore.",
-  },
-};
+const dayMs = 86_400_000;
 
-export function activityWindow(window: typeof activityWindows[number], now: Date): ScoreWindow {
-  const start = new Date(0);
-  if (window === "month") start.setUTCFullYear(now.getUTCFullYear(), now.getUTCMonth(), 1);
-  if (window === "week") {
-    start.setUTCFullYear(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (now.getUTCDay() + 6) % 7);
+export function scoreActivity(events: ScoringEvent[], type: ChallengeType, window: ScoreWindow, joinedAt: Date, now: Date) {
+  const start = Math.max(+window.start, +joinedAt);
+  const inputs = new Map<string, ScoringEvent>();
+  for (const event of events) {
+    if (+event.at < start || event.at >= window.end || event.at > now || event.qualifiedAt > now) continue;
+    if (event.kind === "match" ? type !== "verified_wins" : type === "verified_wins" || event.startsAt >= event.at
+        || (type === "sessions_count" && +event.at - +event.startsAt < 900_000)) continue;
+    const key = event.kind === "match" ? `match:${event.id}` : event.link ?? `session:${event.id}`;
+    const previous = inputs.get(key);
+    const verified = event.kind === "match" || event.verified;
+    const previousVerified = previous && (previous.kind === "match" || previous.verified);
+    if (!previous || (verified && !previousVerified) || (verified === previousVerified &&
+        (+event.qualifiedAt < +previous.qualifiedAt || (+event.qualifiedAt === +previous.qualifiedAt && event.id < previous.id)))) {
+      inputs.set(key, event);
+    }
   }
-  return { start, end: now };
-}
 
-export function challengeWindow(challenge: { startsAt: string; endsAt: string }, now: Date): ScoreWindow {
-  return { start: new Date(challenge.startsAt), end: new Date(Math.min(now.getTime(), Date.parse(challenge.endsAt))) };
-}
-
-const round2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
-function metrics(durationMs: number, sessionsCount: number, confirmedMatches: number, confirmedWins: number) {
-  const courtHours = Math.round(durationMs / 36_000) / 100;
-  const weights = SCORING_ALGORITHM_DOC.weights;
-  const activityScore = round2(courtHours * weights.courtHours + sessionsCount * weights.sessionsCount
-    + confirmedMatches * weights.confirmedMatches + confirmedWins * weights.confirmedWins);
-  return { courtHours, sessionsCount, confirmedMatches, confirmedWins, activityScore };
-}
-
-export function metricValue(metric: ActivityMetric | ChallengeMetric, score: ReturnType<typeof metrics> & { points: number }) {
-  switch (metric) {
-    case "court_hours": return score.courtHours;
-    case "sessions": return score.sessionsCount;
-    case "confirmed_wins":
-    case "matches_won": return score.confirmedWins;
-    case "points": return score.points;
-    case "rally_streak": return 0;
-    case "activity_score":
-    case "skill_score": return score.activityScore;
-  }
-}
-
-export function scoreActivity(events: ScoringEvent[], window: ScoreWindow, goal?: { metric: ChallengeMetric; target: number }) {
-  let durationMs = 0, sessionsCount = 0, confirmedMatches = 0, confirmedWins = 0, points = 0;
-  const weights = SCORING_ALGORITHM_DOC.weights;
-  let completedAt: string | null = null;
-  for (const event of [...events].sort((a, b) => a.at.getTime() - b.at.getTime())) {
-    if (event.at < window.start || event.at > window.end) continue;
-    if (event.kind === "session") {
-      if (event.startsAt < window.start || event.startsAt >= event.at) continue;
-      durationMs += event.at.getTime() - event.startsAt.getTime();
-      sessionsCount++;
-      points += event.points ?? weights.sessionsCount;
-    } else if (event.kind === "match") {
-      confirmedMatches++;
-      if (event.won) confirmedWins++;
-      points += event.points ?? (weights.confirmedMatches + (event.won ? weights.confirmedWins : 0));
+  let score = 0, durationMs = 0, verifiedActivityCount = 0, achievedAt: string | null = null;
+  const streakEdges = new Map<number, number>();
+  for (const event of [...inputs.values()].sort((a, b) => +a.qualifiedAt - +b.qualifiedAt)) {
+    let next = score;
+    if (event.kind === "match" || event.verified) verifiedActivityCount++;
+    if (event.kind === "match" || type === "sessions_count") {
+      next++;
+    } else if (type === "streak_days") {
+      const day = Math.floor(+event.at / dayMs);
+      if (!streakEdges.has(day)) {
+        const left = streakEdges.get(day - 1) ?? 0, right = streakEdges.get(day + 1) ?? 0;
+        const length = left + 1 + right;
+        streakEdges.set(day, length).set(day - left, length).set(day + right, length);
+        next = Math.max(score, length);
+      }
     } else {
-      points += event.points;
+      durationMs += +event.at - +event.startsAt;
+      next = type === "club_hours" ? Math.round(durationMs / 36_000) / 100 : Math.floor(durationMs / 60_000);
     }
-    if (goal && completedAt === null
-      && metricValue(goal.metric, { ...metrics(durationMs, sessionsCount, confirmedMatches, confirmedWins), points }) >= goal.target) {
-      completedAt = event.at.toISOString();
-    }
+    if (next > score) achievedAt = event.qualifiedAt.toISOString();
+    score = next;
   }
-  return { ...metrics(durationMs, sessionsCount, confirmedMatches, confirmedWins), points, completedAt };
+  return { score, achievedAt, verifiedActivityCount };
 }
 
-export type RankKey = [number, number, number, number, string | null, string];
+export type RankKey = [number, number, number, string];
 export function compareRank(a: RankKey, b: RankKey) {
-  return b[0] - a[0] || b[1] - a[1] || b[2] - a[2] || b[3] - a[3]
-    || (a[4] === b[4] ? 0 : a[4] === null ? 1 : b[4] === null ? -1 : Date.parse(a[4]) - Date.parse(b[4]))
-    || a[5].localeCompare(b[5]);
+  return b[0] - a[0] || a[1] - b[1] || b[2] - a[2] || (a[3] < b[3] ? -1 : a[3] > b[3] ? 1 : 0);
 }

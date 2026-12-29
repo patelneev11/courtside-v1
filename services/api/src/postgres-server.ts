@@ -94,7 +94,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
   const store = new PostgresAuthStore(auth, app, service);
   const bookStore = new PostgresBookStore(app, service, localSandbox);
   const compete = new PostgresCompeteStore(app, service, enrollmentPayments);
-  const activity = new PostgresActivityStore(app, service);
+  const activity = new PostgresActivityStore(app, service, auth);
   const challenges = new PostgresChallengeStore(app, service);
   const phaseReceipts = new PostgresPhaseReceipts(service);
   const coachStore = new PostgresCoachStore(

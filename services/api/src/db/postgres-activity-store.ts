@@ -1,8 +1,8 @@
 import type { Pool } from "pg";
-import { SCORING_ALGORITHM_DOC, type ScoreWindow, type ScoringEvent } from "../scoring.js";
+import type { ChallengeType, ScoreWindow, ScoringEvent } from "../scoring.js";
 import { ApiError } from "../schemas/auth.js";
 import type { ActivityLog, ActivityStore, Comment, Post, Scope, ScoringVenue, VerifiedRating } from "./activity-store.js";
-import { hasPointLedger } from "./leaderboard-point-ledger.js";
+import { hasPointLedger, pointAwards } from "./leaderboard-point-ledger.js";
 import { phaseAsUser } from "./postgres-phase-transaction.js";
 import { serviceConnection } from "./service-transaction.js";
 
@@ -21,7 +21,17 @@ const toLog = (row: LogRow): ActivityLog => ({
 });
 
 export class PostgresActivityStore implements ActivityStore {
-  constructor(private readonly appPool: Pool, private readonly servicePool: Pool) {}
+  readonly scoringNames?: (playerIds: string[]) => Promise<Map<string, string | null>>;
+
+  constructor(private readonly appPool: Pool, private readonly servicePool: Pool, authPool?: Pool) {
+    if (authPool) this.scoringNames = async (playerIds) => {
+      if (!playerIds.length) return new Map();
+      const { rows } = await authPool.query<{ id: string; name: string | null }>(
+        "SELECT id, name FROM app.users WHERE id = ANY($1::uuid[])", [playerIds],
+      );
+      return new Map(rows.map(({ id, name }) => [id, name]));
+    };
+  }
 
   hasActivityHealthConsent(actor: string) {
     return phaseAsUser(this.appPool, actor, async (db) => (await db.query(
@@ -57,8 +67,15 @@ export class PostgresActivityStore implements ActivityStore {
   async createLog(log: ActivityLog, bookingId?: string) {
     try {
       const service = serviceConnection(this.servicePool);
-      const writePoints = await hasPointLedger(service);
+      const writePoints = bookingId && await hasPointLedger(service);
       return await phaseAsUser(this.appPool, log.ownerId, async (db) => {
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`activity-session:${log.ownerId}`]);
+        const { rowCount } = await db.query(
+          `SELECT FROM app.session_logs WHERE player_id = $1 AND (
+            booking_id = $4 OR (starts_at < $3 AND ends_at > $2)) LIMIT 1`,
+          [log.ownerId, log.startsAt, log.endsAt, bookingId ?? null],
+        );
+        if (rowCount) throw new ApiError("SESSION_CONFLICT");
         const { rows: [row] } = await db.query<{ id: string; created_at: Date; starts_at: Date; ends_at: Date }>(
           `INSERT INTO app.session_logs (player_id, session_type, starts_at, ends_at, booking_id)
             SELECT $1, 'practice', $2, $3, $4 WHERE $4::uuid IS NULL OR EXISTS (
@@ -78,7 +95,7 @@ export class PostgresActivityStore implements ActivityStore {
             LEFT JOIN app.court_bookings b ON b.id = link.id
             LEFT JOIN app.clubs c ON c.id = b.club_id
             ON CONFLICT (player_id, source_type, source_id) DO NOTHING`,
-          [log.ownerId, row.id, SCORING_ALGORITHM_DOC.pointLedger.session_logged, row.ends_at, bookingId ?? null]);
+          [log.ownerId, row.id, pointAwards.session_logged, row.ends_at, bookingId]);
         }
         return { ...log, id: row.id, createdAt: row.created_at.toISOString(),
           startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() };
@@ -187,55 +204,54 @@ export class PostgresActivityStore implements ActivityStore {
     return rows;
   }
 
-  async scoringEvents(window: ScoreWindow, venues?: ScoringVenue[], playerIds?: string[], includeLedger = false) {
-    if (window.start > window.end || venues?.length === 0 || playerIds?.length === 0) return [];
+  async scoringEvents(window: ScoreWindow, type: ChallengeType, venues: ScoringVenue[] | undefined, playerIds: string[], viewerId: string) {
+    if (!playerIds.length || venues?.length === 0) return [];
     const db = serviceConnection(this.servicePool);
-    const ledger = includeLedger && await hasPointLedger(db);
-    const values = [window.start, window.end, playerIds ?? null, venues?.map((v) => v.clubId) ?? null,
+    const values = [window.start, window.end, playerIds, viewerId, venues?.map((v) => v.clubId) ?? null,
       venues?.[0]?.courtId ? venues.map((v) => v.courtId) : null];
     const { rows } = await db.query<ScoringEvent>(
-      `WITH events AS (
-        SELECT s.id AS source_id, s.player_id AS "playerId", 'session' AS kind, s.starts_at AS "startsAt", s.ends_at AS at, NULL AS won
-        FROM app.session_logs s
-        LEFT JOIN app.matches m ON m.id = s.match_id
-        LEFT JOIN app.court_bookings b ON b.id = COALESCE(s.booking_id, m.court_booking_id) AND b.status = 'confirmed'
-        LEFT JOIN app.coach_lessons l ON l.id = s.lesson_id AND l.status = 'confirmed'
-        WHERE NOT s.is_flagged AND s.starts_at >= $1 AND s.ends_at <= $2
-          AND ($3::uuid[] IS NULL OR s.player_id = ANY($3))
-          AND ($4::uuid[] IS NULL OR COALESCE(b.club_id, l.club_id) = ANY($4))
-          AND ($5::uuid[] IS NULL OR COALESCE(b.court_id, l.court_id) = ANY($5))
-        UNION ALL
-        SELECT m.id, p.id AS "playerId", 'match', NULL, m.confirmed_at, coalesce(bool_or(m.winner_id = p.captain), false)
-        FROM app.matches m
-        CROSS JOIN LATERAL (VALUES (m.player_a_id, m.player_a_id),
-          (m.partner_a_id, m.player_a_id), (m.player_b_id, m.player_b_id),
-          (m.partner_b_id, m.player_b_id)) AS p(id, captain)
-        LEFT JOIN app.court_bookings b ON b.id = m.court_booking_id AND b.status = 'confirmed'
-        WHERE m.status = 'confirmed' AND m.confirmed_at BETWEEN $1 AND $2 AND p.id IS NOT NULL
-          AND ($3::uuid[] IS NULL OR p.id = ANY($3))
-          AND ($4::uuid[] IS NULL OR b.club_id = ANY($4))
-          AND ($5::uuid[] IS NULL OR b.court_id = ANY($5))
-        GROUP BY m.id, p.id
+      `WITH eligible AS MATERIALIZED (
+        SELECT p.id FROM unnest($3::uuid[]) p(id)
+        JOIN app.users u ON u.id = p.id
+        JOIN app.leaderboard_settings settings ON settings.player_id = p.id AND settings.is_visible
+        WHERE NOT u.is_minor AND u.age_screened_at IS NOT NULL
+          AND EXISTS (SELECT FROM app.user_roles WHERE user_id = p.id AND role = 'player')
+          AND NOT EXISTS (SELECT FROM app.blocks
+            WHERE (blocker_id = $4 AND blocked_id = p.id) OR (blocker_id = p.id AND blocked_id = $4))
       )
-      SELECT e."playerId", e.kind, e."startsAt", e.at, e.won
-        ${ledger ? `, CASE WHEN e.kind = 'session' THEN coalesce(points.session, $6)
-          ELSE coalesce(points.played, $7) + CASE WHEN e.won THEN coalesce(points.win, $8) ELSE 0 END END AS points` : ""}
-      FROM events e
-      ${ledger ? `LEFT JOIN LATERAL (
-        SELECT max(l.points) FILTER (WHERE l.source_type = 'session_logged') AS session,
-          max(l.points) FILTER (WHERE l.source_type = 'match_played') AS played,
-          max(l.points) FILTER (WHERE l.source_type = 'match_win') AS win
-        FROM app.leaderboard_point_ledger l WHERE l.player_id = e."playerId" AND l.source_id = e.source_id
-          AND l.occurred_at BETWEEN $1 AND $2
-      ) points ON true
-      UNION ALL
-      SELECT l.player_id, 'points', NULL, l.occurred_at, NULL, l.points
-      FROM app.leaderboard_point_ledger l
-      WHERE l.source_type IN ('challenge_completed', 'gauntlet_win') AND l.occurred_at BETWEEN $1 AND $2
-        AND ($3::uuid[] IS NULL OR l.player_id = ANY($3)) AND ($4::uuid[] IS NULL OR l.club_id = ANY($4))
-        AND $5::uuid[] IS NULL` : ""}`,
-      ledger ? [...values, SCORING_ALGORITHM_DOC.pointLedger.session_logged, SCORING_ALGORITHM_DOC.pointLedger.match_played,
-        SCORING_ALGORITHM_DOC.pointLedger.match_win] : values,
+      ${type === "verified_wins" ? `
+      SELECT m.id, p.id AS "playerId", 'match' AS kind,
+        COALESCE(m.scheduled_ends_at, m.confirmed_at) AS at, m.confirmed_at AS "qualifiedAt"
+      FROM app.matches m
+      JOIN eligible p ON p.id = m.winner_id OR p.id = CASE WHEN m.winner_id = m.player_a_id THEN m.partner_a_id ELSE m.partner_b_id END
+      LEFT JOIN app.court_bookings b ON b.id = m.court_booking_id AND b.status = 'confirmed'
+      WHERE m.status = 'confirmed' AND COALESCE(m.scheduled_ends_at, m.confirmed_at) >= $1
+        AND COALESCE(m.scheduled_ends_at, m.confirmed_at) < $2
+        AND ($5::uuid[] IS NULL OR b.club_id = ANY($5))
+        AND ($6::uuid[] IS NULL OR b.court_id = ANY($6))` : `
+      SELECT s.id, s.player_id AS "playerId", 'session' AS kind, s.starts_at AS "startsAt", s.ends_at AS at,
+        greatest(s.created_at, s.ends_at, coalesce(m.confirmed_at, s.ends_at)) AS "qualifiedAt",
+        s.source IN ('apple_health', 'health_connect') OR m.id IS NOT NULL AS verified,
+        CASE WHEN b.id IS NOT NULL THEN 'booking:' || b.id WHEN l.id IS NOT NULL THEN 'lesson:' || l.id
+          WHEN m.id IS NOT NULL THEN 'match-session:' || m.id END AS link
+      FROM eligible p JOIN app.session_logs s ON s.player_id = p.id
+      LEFT JOIN app.matches m ON m.id = s.match_id AND m.status = 'confirmed'
+        AND s.player_id IN (m.player_a_id, m.player_b_id, m.partner_a_id, m.partner_b_id)
+      LEFT JOIN app.court_bookings b ON b.id = COALESCE(s.booking_id, m.court_booking_id) AND b.status = 'confirmed'
+        AND (b.player_id = s.player_id OR b.id = m.court_booking_id)
+        AND b.starts_at <= s.starts_at AND b.ends_at >= s.ends_at
+      LEFT JOIN app.coach_lessons l ON l.id = s.lesson_id AND l.status IN ('confirmed', 'completed')
+        AND l.player_id = s.player_id AND l.starts_at <= s.starts_at AND l.ends_at >= s.ends_at
+      WHERE NOT s.is_flagged AND s.session_type <> 'fitness' AND s.ends_at >= $1 AND s.ends_at < $2
+        AND s.ends_at <= s.starts_at + interval '12 hours'
+        AND (s.match_id IS NULL OR m.id IS NOT NULL)
+        AND CASE WHEN s.source IN ('apple_health', 'health_connect')
+          THEN s.external_id IS NOT NULL AND EXISTS (SELECT FROM app.consent_records
+            WHERE user_id = s.player_id AND purpose = 'health_data' AND revoked_at IS NULL)
+          ELSE b.id IS NOT NULL OR l.id IS NOT NULL OR m.id IS NOT NULL END
+        AND ($5::uuid[] IS NULL OR COALESCE(b.club_id, l.club_id) = ANY($5))
+        AND ($6::uuid[] IS NULL OR COALESCE(b.court_id, l.court_id) = ANY($6))`}`,
+      values,
     );
     return rows;
   }

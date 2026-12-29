@@ -1,9 +1,8 @@
 import { algorithmVersion, roundRobin, standingDelta } from "@courtside/competition";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-import { hasPointLedger } from "../db/leaderboard-point-ledger.js";
+import { hasPointLedger, pointAwards } from "../db/leaderboard-point-ledger.js";
 import type { AccountRecord } from "../db/types.js";
 import { ApiError } from "../schemas/auth.js";
-import { SCORING_ALGORITHM_DOC } from "../scoring.js";
 import {
   authorizeReplay, dispatch, eligible, pendingEnrollmentStatus, type Block, type CompeteTransaction, type Division,
   type Enrollment, type League, type Match, type Player, type Proposal, type RatedMatch, type Run,
@@ -276,7 +275,7 @@ export class PostgresCompeteStore implements CompeteStore {
           WHERE m.id = $1 AND m.status = 'confirmed' AND p.player_id IS NOT NULL
             AND (award.kind = 'match_played' OR m.winner_id = p.captain)
           ON CONFLICT (player_id, source_type, source_id) DO NOTHING`, row.id,
-        SCORING_ALGORITHM_DOC.pointLedger.match_played, SCORING_ALGORITHM_DOC.pointLedger.match_win);
+        pointAwards.match_played, pointAwards.match_win);
       },
       proposal: async (matchId, forAcceptance) => {
         if (stagedProposals.has(matchId)) return stagedProposals.get(matchId)!;

@@ -1,72 +1,73 @@
-import type { ChallengeFilters, ChallengeInput } from "../schemas/challenges.js";
+import type { ChallengeFilters } from "../schemas/challenges.js";
 import { ApiError } from "../schemas/auth.js";
+import { challengeTypes, scoringRules, type ChallengeType } from "../scoring.js";
 
-export type Challenge = Omit<ChallengeInput, "clubId" | "city" | "state" | "description" | "badgeLabel"> & {
-  id: string; clubId: string | null; city: string | null; state: string | null; createdAt: string;
-  description: string | null; badgeLabel: string | null;
-};
-export type ChallengeSummary = Challenge & { participantCount: number; viewerJoined: boolean };
+export type Challenge = {
+  id: string; name: string; type: ChallengeType; window: "weekly" | "monthly" | "custom";
+  startsAt: string; endsAt: string;
+} & ({ scope: "public" } | { scope: "city"; city: string; state: string }
+  | { scope: "club"; clubId: string } | { scope: "court"; clubId: string; courtName: string });
+export type Enrollment = { challengeId: string; joinedAt: string };
 type Stored<T> = T | Promise<T>;
 
-export function challengeStatus(challenge: Challenge, now: Date) {
-  return now.getTime() >= Date.parse(challenge.endsAt) ? "ended" : now.getTime() < Date.parse(challenge.startsAt) ? "upcoming" : "active";
+export function challengeView(challenge: Challenge, now: Date) {
+  return { ...challenge, unit: scoringRules[challenge.type].unit,
+    status: now.getTime() >= Date.parse(challenge.endsAt) ? "ended"
+      : now.getTime() < Date.parse(challenge.startsAt) ? "upcoming" : "active" };
+}
+
+export function challengeType(metric: string, clubId: string | null): ChallengeType | undefined {
+  if (metric === "court_hours") return clubId ? "club_hours" : "court_time_minutes";
+  if (metric === "sessions") return "sessions_count";
+  if (metric === "matches_won") return "verified_wins";
+  return challengeTypes.find((type) => type === metric && (type !== "club_hours" || clubId !== null));
+}
+
+export function matchesChallenge(challenge: Challenge, filters: ChallengeFilters, now: Date) {
+  return (!filters.scope || challenge.scope === filters.scope) && (!filters.type || challenge.type === filters.type)
+    && (!filters.window || challenge.window === filters.window)
+    && (!filters.status || challengeView(challenge, now).status === filters.status);
 }
 
 export interface ChallengeStore {
-  list(actor: string, filters: ChallengeFilters, now: Date): Stored<ChallengeSummary[]>;
-  get(id: string, actor: string): Stored<ChallengeSummary | undefined>;
-  create(challenge: Challenge): Stored<Challenge>;
-  join(id: string, actor: string, now: Date): Stored<void>;
+  list(filters: ChallengeFilters, now: Date): Stored<Challenge[]>;
+  get(id: string): Stored<Challenge | undefined>;
+  join(id: string, actor: string, now: Date): Stored<Enrollment>;
   leave(id: string, actor: string): Stored<void>;
-  participants(id: string): Stored<string[]>;
+  participants(id: string): Stored<{ playerId: string; joinedAt: Date }[]>;
 }
 
 export class MemoryChallengeStore implements ChallengeStore {
-  private readonly challenges = new Map<string, Challenge>();
-  private readonly members = new Map<string, Set<string>>();
+  private readonly challenges: Map<string, Challenge>;
+  private readonly members = new Map<string, Map<string, Date>>();
 
-  private summary(challenge: Challenge, actor: string): ChallengeSummary {
-    const players = this.members.get(challenge.id);
-    return { ...challenge, participantCount: players?.size ?? 0, viewerJoined: players?.has(actor) ?? false };
+  constructor(challenges: Challenge[] = []) {
+    this.challenges = new Map(challenges.map((row) => [row.id, row]));
   }
 
-  list(actor: string, filters: ChallengeFilters, now: Date) {
-    return [...this.challenges.values()].filter((row) => row.isPublished
-      && (filters.clubId === undefined || row.clubId === filters.clubId)
-      && (filters.city === undefined || (row.city === filters.city && row.state === filters.state))
-      && (filters.metric === undefined || row.metric === filters.metric)
-      && (filters.cadence === undefined || row.cadence === filters.cadence)
-      && (filters.status === "all" || challengeStatus(row, now) === filters.status))
-      .map((row) => this.summary(row, actor))
-      .filter((row) => filters.joined === undefined || filters.joined === row.viewerJoined);
+  list(filters: ChallengeFilters, now: Date) {
+    return [...this.challenges.values()].filter((row) => matchesChallenge(row, filters, now));
   }
 
-  get(id: string, actor: string) {
-    const row = this.challenges.get(id);
-    return row?.isPublished ? this.summary(row, actor) : undefined;
-  }
-
-  create(challenge: Challenge) {
-    this.challenges.set(challenge.id, challenge);
-    return challenge;
-  }
+  get(id: string) { return this.challenges.get(id); }
 
   join(id: string, actor: string, now: Date) {
-    const challenge = this.get(id, actor);
+    const challenge = this.get(id);
     if (!challenge) throw new ApiError("CHALLENGE_NOT_FOUND");
-    if (challengeStatus(challenge, now) === "ended") throw new ApiError("CHALLENGE_ENDED");
-    if (challenge.viewerJoined) throw new ApiError("CHALLENGE_ALREADY_JOINED");
-    const players = this.members.get(id) ?? new Set<string>();
-    players.add(actor);
+    if (challengeView(challenge, now).status === "ended") throw new ApiError("CHALLENGE_ENROLLMENT_CLOSED");
+    const players = this.members.get(id) ?? new Map<string, Date>();
+    const joinedAt = players.get(actor) ?? now;
+    players.set(actor, joinedAt);
     this.members.set(id, players);
+    return { challengeId: id, joinedAt: joinedAt.toISOString() };
   }
 
   leave(id: string, actor: string) {
-    if (!this.get(id, actor)) throw new ApiError("CHALLENGE_NOT_FOUND");
-    if (!this.members.get(id)?.delete(actor)) throw new ApiError("CHALLENGE_NOT_JOINED");
+    if (!this.get(id)) throw new ApiError("CHALLENGE_NOT_FOUND");
+    this.members.get(id)?.delete(actor);
   }
 
   participants(id: string) {
-    return [...(this.members.get(id) ?? [])];
+    return [...(this.members.get(id) ?? [])].map(([playerId, joinedAt]) => ({ playerId, joinedAt }));
   }
 }

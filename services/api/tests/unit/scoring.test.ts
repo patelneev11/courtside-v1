@@ -1,73 +1,63 @@
 import { describe, expect, it } from "vitest";
-import { activityWindow, challengeWindow, compareRank, metricValue, scoreActivity, type RankKey, type ScoringEvent } from "../../src/scoring.js";
+import { compareRank, scoreActivity, type RankKey, type ScoringEvent } from "../../src/scoring.js";
 
-const now = new Date("2026-01-01T16:00:00Z");
+const date = (value: string) => new Date(value);
+const window = { start: date("2026-01-01Z"), end: date("2026-02-01Z") };
+const joined = date("2026-01-02Z"), now = date("2026-02-02Z");
+const session = (id: string, completed: string, seconds: number, qualified: string, verified = false, link?: string): ScoringEvent =>
+  ({ id, kind: "session", playerId: "a", at: date(completed), startsAt: new Date(+date(completed) - seconds * 1000),
+    qualifiedAt: date(qualified), verified, link });
 
-describe("activity scoring", () => {
-  it("uses UTC calendar windows and caps the challenge window at now or the end", () => {
-    expect(activityWindow("week", now)).toEqual({ start: new Date("2025-12-29Z"), end: now });
-    expect(activityWindow("week", new Date("2026-01-04T23:59:59Z")).start).toEqual(new Date("2025-12-29Z"));
-    expect(activityWindow("month", now)).toEqual({ start: new Date("2026-01-01Z"), end: now });
-    expect(activityWindow("all_time", now)).toEqual({ start: new Date(0), end: now });
-    const challenge = { startsAt: "2025-12-30T00:00:00Z", endsAt: "2026-01-02T00:00:00Z" };
-    const window = challengeWindow(challenge, now);
-    expect(window).toEqual({ start: new Date(challenge.startsAt), end: now });
-    expect(challengeWindow(challenge, new Date("2026-01-03Z")).end).toEqual(new Date(challenge.endsAt));
-    expect(scoreActivity([], challengeWindow(challenge, new Date("2025-12-28Z"))).completedAt).toBeNull();
-  });
-
-  it("credits completed sessions and confirmed matches on inclusive boundaries and rounds total hours", () => {
-    const window = activityWindow("month", now);
-    const session = (startsAt: Date, at: Date): ScoringEvent => ({ playerId: "a", kind: "session", startsAt, at });
-    const match = (at: Date, won: boolean): ScoringEvent => ({ playerId: "a", kind: "match", at, won });
+describe("challenge scoring", () => {
+  it("uses completion in the half-open window and current enrollment, and rejects future qualification", () => {
     const events = [
-      match(now, true), session(window.start, new Date("2026-01-01T01:20Z")), match(window.start, false),
-      session(new Date("2025-12-31T23:59Z"), now), match(new Date(+now + 1), true),
-      session(window.start, new Date(+now + 1)),
+      session("a", "2026-01-01T23:59:59Z", 900, "2026-01-03Z"),
+      session("b", "2026-01-02Z", 900, "2026-01-03Z"),
+      session("c", "2026-01-31T23:59:59.999Z", 900, "2026-02-01Z", true),
+      session("d", "2026-02-01Z", 900, "2026-02-01Z"),
+      session("e", "2026-01-04Z", 900, "2026-02-03Z"),
     ];
-    const scored = scoreActivity(events, window, { metric: "skill_score", target: 30 });
-    expect(scored).toEqual({
-      courtHours: 1.33, sessionsCount: 1, confirmedMatches: 2, confirmedWins: 1,
-      activityScore: 73.3, points: 60, completedAt: "2026-01-01T01:20:00.000Z",
+    expect(scoreActivity(events, "sessions_count", window, joined, now)).toEqual({
+      score: 2, achievedAt: "2026-02-01T00:00:00.000Z", verifiedActivityCount: 1,
     });
-    expect(metricValue("court_hours", scored)).toBe(1.33);
-    expect(metricValue("sessions", scored)).toBe(1);
-    expect(metricValue("skill_score", scored)).toBe(73.3);
-    expect(metricValue("matches_won", scored)).toBe(1);
-    expect(metricValue("rally_streak", scored)).toBe(0);
-    const bonus = { kind: "points", playerId: "a", at: now, points: 10 } as const;
-    expect(scoreActivity([...events, bonus], window, { metric: "points", target: 65 }))
-      .toMatchObject({ points: 70, activityScore: 73.3, completedAt: now.toISOString() });
-    expect(scoreActivity(events, window, { metric: "sessions", target: 2 }).completedAt).toBeNull();
-    expect(scoreActivity([], window)).toEqual({
-      courtHours: 0, sessionsCount: 0, confirmedMatches: 0, confirmedWins: 0, activityScore: 0, points: 0, completedAt: null,
+    expect(scoreActivity([], "verified_wins", window, joined, now))
+      .toEqual({ score: 0, achievedAt: null, verifiedActivityCount: 0 });
+  });
+
+  it("counts distinct qualifying sessions, floors summed minutes and rounds club hours half up", () => {
+    const events = [
+      session("a", "2026-01-02T20:00Z", 900, "2026-01-05Z", true, "booking:a"),
+      session("duplicate", "2026-01-02T20:00Z", 900, "2026-01-04Z", false, "booking:a"),
+      session("b", "2026-01-03T20:00Z", 899, "2026-01-06Z"),
+      session("c", "2026-01-04T20:00Z", 1, "2026-01-07Z"),
+    ];
+    expect(scoreActivity(events, "sessions_count", window, joined, now)).toEqual({
+      score: 1, achievedAt: "2026-01-05T00:00:00.000Z", verifiedActivityCount: 1,
+    });
+    expect(scoreActivity(events, "court_time_minutes", window, joined, now).score).toBe(30);
+    const long = session("long", "2026-01-04T20:00Z", 7686, "2026-01-05Z");
+    expect(scoreActivity([long], "club_hours", window, joined, now).score).toBe(2.14);
+  });
+
+  it("replays completed UTC dates by server qualification and counts verified activity outside the longest streak", () => {
+    const events = [
+      session("a", "2026-01-05T01:00Z", 900, "2026-01-05T02:00Z", true),
+      session("b", "2026-01-07T01:00Z", 900, "2026-01-07T02:00Z"),
+      session("c", "2026-01-06T01:00Z", 900, "2026-01-08T02:00Z", true),
+      session("d", "2026-01-12T01:00Z", 900, "2026-01-12T02:00Z", true),
+      session("e", "2026-01-06T03:00Z", 900, "2026-01-13T02:00Z"),
+    ];
+    expect(scoreActivity(events, "streak_days", window, joined, now)).toEqual({
+      score: 3, achievedAt: "2026-01-08T02:00:00.000Z", verifiedActivityCount: 3,
     });
   });
 
-  it("rounds an exact half-hundredth of a court hour up and completes the target", () => {
-    const window = activityWindow("month", now);
-    const startsAt = window.start;
-    const at = new Date("2026-01-01T02:08:06Z");
-    const event = { kind: "session", playerId: "a", startsAt, at } as const;
-    const goal = { metric: "court_hours", target: 2.14 } as const;
-    expect(scoreActivity([{ ...event, at: new Date(+at - 1) }], window, goal))
-      .toMatchObject({ courtHours: 2.13, completedAt: null });
-    expect(scoreActivity([event], window, goal))
-      .toMatchObject({ courtHours: 2.14, completedAt: at.toISOString() });
-  });
-
-  it("uses each tie-breaker in order and places null completion last", () => {
-    const early = "2026-01-01T00:00:00.000Z", late = "2026-01-01T00:00:01.000Z";
-    const keys: RankKey[] = [
-      [6, 0, 0, 0, null, "z"],
-      [5, 2, 0, 0, null, "z"],
-      [5, 1, 2, 0, null, "z"],
-      [5, 1, 1, 2, null, "z"],
-      [5, 1, 1, 1, early, "a"],
-      [5, 1, 1, 1, early, "b"],
-      [5, 1, 1, 1, late, "a"],
-      [5, 1, 1, 1, null, "a"],
-    ];
+  it("counts verified wins once, and compares score, qualification time, verified count and canonical ID in order", () => {
+    const match = { id: "match", playerId: "a", kind: "match", at: date("2026-01-03Z"), qualifiedAt: date("2026-01-04Z") } as const;
+    expect(scoreActivity([match, match], "verified_wins", window, joined, now)).toEqual({
+      score: 1, achievedAt: "2026-01-04T00:00:00.000Z", verifiedActivityCount: 1,
+    });
+    const keys: RankKey[] = [[3, 9, 0, "z"], [2, 1, 0, "z"], [2, 2, 2, "a"], [2, 2, 2, "b"], [2, 2, 1, "a"]];
     expect([...keys].reverse().sort(compareRank)).toEqual(keys);
   });
 });

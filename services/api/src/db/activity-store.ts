@@ -1,4 +1,4 @@
-import type { ScoreWindow, ScoringEvent } from "../scoring.js";
+import type { ChallengeType, ScoreWindow, ScoringEvent } from "../scoring.js";
 import { ApiError } from "../schemas/auth.js";
 import type { BookStore } from "./book-store.js";
 
@@ -33,7 +33,8 @@ export interface ActivityStore {
   createComment(postId: string, comment: Comment): Stored<Comment>;
   ranked(scope: Scope, actorId: string): Stored<VerifiedRating[] | undefined>;
   scoringVenues(scope: Scope, actorId: string): Stored<ScoringVenue[]>;
-  scoringEvents(window: ScoreWindow, venues?: ScoringVenue[], playerIds?: string[], includeLedger?: boolean): Stored<ScoringEvent[]>;
+  scoringEvents(window: ScoreWindow, type: ChallengeType, venues: ScoringVenue[] | undefined, playerIds: string[], viewerId: string): Stored<ScoringEvent[]>;
+  scoringNames?(playerIds: string[]): Stored<Map<string, string | null>>;
   visible(userId: string): Stored<boolean>;
   setVisible(userId: string, visible: boolean): Stored<void>;
 }
@@ -92,6 +93,10 @@ export class MemoryActivityStore implements ActivityStore {
         throw new ApiError("BOOKING_NOT_FOUND");
       }
     }
+    if (this.logs(log.ownerId).some((prior) => (bookingId && this.sessionBookings.get(prior.id) === bookingId)
+      || (Date.parse(prior.startsAt) < Date.parse(log.endsAt) && Date.parse(prior.endsAt) > Date.parse(log.startsAt)))) {
+      throw new ApiError("SESSION_CONFLICT");
+    }
     this.sessions.set(log.id, log);
     if (bookingId) this.sessionBookings.set(log.id, bookingId);
     return log;
@@ -142,9 +147,9 @@ export class MemoryActivityStore implements ActivityStore {
     });
   }
 
-  async scoringEvents(window: ScoreWindow, venues?: ScoringVenue[], playerIds?: string[]): Promise<ScoringEvent[]> {
-    if (window.start > window.end || venues?.length === 0 || playerIds?.length === 0) return [];
-    const players = playerIds && new Set(playerIds);
+  async scoringEvents(window: ScoreWindow, type: ChallengeType, venues: ScoringVenue[] | undefined, playerIds: string[], viewerId: string): Promise<ScoringEvent[]> {
+    if (venues?.length === 0 || !playerIds.length) return [];
+    const players = new Set(playerIds.filter((id) => this.visible(id) && !this.blocked(viewerId, id)));
     const events: ScoringEvent[] = [];
     const scoped = async (bookingId: string | undefined | null, owners: string[]) => {
       if (!venues) return true;
@@ -159,25 +164,28 @@ export class MemoryActivityStore implements ActivityStore {
       }
       return false;
     };
-    for (const log of this.sessions.values()) {
-      if (players && !players.has(log.ownerId)) continue;
-      const startsAt = new Date(log.startsAt), at = new Date(log.endsAt);
-      if (startsAt >= window.start && at <= window.end && await scoped(this.sessionBookings.get(log.id), [log.ownerId])) {
-        events.push({ playerId: log.ownerId, kind: "session", startsAt, at });
+    if (type !== "verified_wins") {
+      for (const log of this.sessions.values()) {
+        if (!players.has(log.ownerId)) continue;
+        const startsAt = new Date(log.startsAt), at = new Date(log.endsAt);
+        const bookingId = this.sessionBookings.get(log.id);
+        if (bookingId && at >= window.start && at < window.end && await scoped(bookingId, [log.ownerId])) {
+          events.push({ id: log.id, playerId: log.ownerId, kind: "session", startsAt, at,
+            qualifiedAt: new Date(Math.max(+at, Date.parse(log.createdAt))), verified: false,
+            link: `booking:${bookingId}` });
+        }
       }
+      return events;
     }
     for (const match of this.scoringSources?.matches?.() ?? []) {
-      const { confirmedAt: at, winnerId, playerAId, playerBId } = match;
-      if (match.status !== "confirmed" || !at || at < window.start || at > window.end || !winnerId) continue;
-      const participants = new Map<string, boolean>();
-      for (const [captain, partner] of [[playerAId, match.partnerAId], [playerBId, match.partnerBId]]) {
-        for (const id of [captain, partner]) if (id) participants.set(id, winnerId === captain || participants.get(id) === true);
-      }
-      if ((!players || [...participants.keys()].some((id) => players.has(id)))
-          && await scoped(match.courtBookingId, [...participants.keys()])) {
-        for (const [playerId, won] of participants) {
-          if (!players || players.has(playerId)) events.push({ kind: "match", playerId, at, won });
-        }
+      const { confirmedAt: qualifiedAt, winnerId, playerAId, playerBId } = match;
+      const at = match.scheduledEndsAt ?? qualifiedAt;
+      if (match.status !== "confirmed" || !qualifiedAt || !at || at < window.start || at >= window.end || !winnerId) continue;
+      const winners = [...new Set([winnerId, winnerId === playerAId ? match.partnerAId : match.partnerBId])]
+        .filter((id): id is string => !!id && players.has(id));
+      if (winners.length && await scoped(match.courtBookingId, [playerAId, playerBId, match.partnerAId, match.partnerBId]
+        .filter((id): id is string => !!id))) {
+        for (const playerId of winners) events.push({ id: match.id, kind: "match", playerId, at, qualifiedAt });
       }
     }
     return events;
@@ -224,6 +232,7 @@ export class MemoryActivityStore implements ActivityStore {
 }
 
 type ScoringMatch = {
-  status: string; playerAId: string | null; playerBId: string | null; partnerAId?: string | null; partnerBId?: string | null;
+  id: string; status: string; playerAId: string | null; playerBId: string | null; partnerAId?: string | null; partnerBId?: string | null;
+  scheduledEndsAt: Date | null;
   confirmedAt: Date | null; winnerId: string | null; courtBookingId: string | null;
 };

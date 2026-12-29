@@ -115,6 +115,14 @@ it.each(["light", "dark"] as const)("renders %s native HUD readings and missing 
   expect(screen.getByText("Out of frame")).toBeVisible();
 });
 
+it("does not display non-finite native HUD readings or their units", () => {
+  render(<><HudCallout label="Angle" value={NaN} unit="°" />
+    <HudCallout label="Speed" value={Infinity} unit="m/s" status="Out of frame" /></>);
+  expect(screen.getByText("Not measured")).toBeVisible();
+  expect(screen.getByText("Out of frame")).toBeVisible();
+  expect(screen.queryByText(/NaN|Infinity|°|m\/s/)).not.toBeInTheDocument();
+});
+
 it.each(["light", "dark"] as const)("renders %s native leaderboard rows with optional interaction", (mode) => {
   const onPress = vi.fn();
   render(<ThemeProvider mode={mode}>

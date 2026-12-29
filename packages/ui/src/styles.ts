@@ -1,6 +1,6 @@
 import { fonts, typeScale } from "./tokens/index.js";
 import type { Theme } from "./tokens/index.js";
-import type { AlertProps, BadgeProps, ButtonProps, LeaderboardRowProps, TextProps } from "./types.js";
+import type { AlertProps, BadgeProps, ButtonProps, HudCalloutProps, LeaderboardRowProps, TextProps } from "./types.js";
 
 export function typography(variant: NonNullable<TextProps["variant"]>) {
   const scale = typeScale[variant];
@@ -40,6 +40,10 @@ export const avatarSizes = { sm: 32, md: 44, lg: 64 } as const;
 
 export function progressValue(value?: number) {
   return value === undefined || !Number.isFinite(value) ? undefined : Math.min(100, Math.max(0, value));
+}
+
+export function hudValue(value: HudCalloutProps["value"]) {
+  return typeof value === "number" && !Number.isFinite(value) ? undefined : value;
 }
 
 export function leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge }: LeaderboardRowProps) {

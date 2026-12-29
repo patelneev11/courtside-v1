@@ -38,6 +38,14 @@ it.each(["light", "dark"] as const)("renders %s HUD measurements and unavailable
   expect(screen.getByText("Out of frame")).toBeVisible();
 });
 
+it("does not display non-finite HUD readings or their units", () => {
+  render(<><HudCallout label="Angle" value={NaN} unit="°" />
+    <HudCallout label="Speed" value={Infinity} unit="m/s" status="Out of frame" /></>);
+  expect(screen.getByText("Not measured")).toBeVisible();
+  expect(screen.getByText("Out of frame")).toBeVisible();
+  expect(screen.queryByText(/NaN|Infinity|°|m\/s/)).not.toBeInTheDocument();
+});
+
 it.each(["light", "dark"] as const)("renders %s leaderboard rows with optional interaction", (mode) => {
   const onPress = vi.fn();
   render(<ThemeProvider mode={mode}>
@@ -46,6 +54,8 @@ it.each(["light", "dark"] as const)("renders %s leaderboard rows with optional i
   </ThemeProvider>);
   const row = screen.getByRole("button", { name: "Rank 3, Jamie (You), 1500, +20, Established" });
   expect(row).toHaveStyle({ minHeight: "44px", minWidth: "44px", backgroundColor: getTheme(mode).surface });
+  expect(row).toHaveAttribute("data-courtside-leaderboard-row");
+  expect(document.body.textContent).toContain("[data-courtside-leaderboard-row]):focus-visible { outline: 2px solid currentColor");
   expect(screen.getByText("1500").style.fontFamily).toContain("JetBrains Mono");
   expect(screen.getByText("Maya")).toBeVisible();
   expect(screen.getAllByRole("button")).toHaveLength(1);

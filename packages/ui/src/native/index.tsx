@@ -8,7 +8,7 @@ import { fonts, getTheme, maxWidth, minTouchTarget, radii, spacing } from "../to
 import type { Theme } from "../tokens/index.js";
 import { iconNames, iconPaths, iconSizes } from "../tokens/icons.js";
 import { logoSizes } from "../logo.js";
-import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, leaderboardRowLabel, progressValue, selectionColors, typography } from "../styles.js";
+import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, hudValue, leaderboardRowLabel, progressValue, selectionColors, typography } from "../styles.js";
 import type {
   AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, IconProps, InputProps, LogoProps, ModalProps,
   HudCalloutProps, LeaderboardRowProps, PillProps, ProgressProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
@@ -426,6 +426,7 @@ export function Progress({ label, value }: ProgressProps) {
 
 export function HudCallout({ label, value, unit, status }: HudCalloutProps) {
   const { hud } = useTheme();
+  const reading = hudValue(value);
   return (
     <View accessible style={{
       alignSelf: "flex-start", flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: spacing.xs,
@@ -433,10 +434,10 @@ export function HudCallout({ label, value, unit, status }: HudCalloutProps) {
       borderColor: hud.calloutBorder, borderWidth: 1, borderRadius: radii.control,
     }}>
       <NativeText style={{ ...textStyle("label"), color: hud.calloutText, flexShrink: 1 }}>{label}</NativeText>
-      {value !== undefined && <NativeText style={{ ...textStyle("metric"), color: hud.calloutText, flexShrink: 1 }}>
-        {value}{unit && ` ${unit}`}
+      {reading !== undefined && <NativeText style={{ ...textStyle("metric"), color: hud.calloutText, flexShrink: 1 }}>
+        {reading}{unit && ` ${unit}`}
       </NativeText>}
-      {(status || value === undefined) && <NativeText style={{ ...textStyle("caption"), color: hud.calloutText, flexShrink: 1 }}>
+      {(status || reading === undefined) && <NativeText style={{ ...textStyle("caption"), color: hud.calloutText, flexShrink: 1 }}>
         {status ?? "Not measured"}
       </NativeText>}
     </View>

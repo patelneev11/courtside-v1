@@ -6,7 +6,7 @@ import { fonts, getTheme, maxWidth, minTouchTarget, motion, radii, spacing, toCs
 import type { Theme } from "../tokens/index.js";
 import { iconPaths, iconSizes } from "../tokens/icons.js";
 import { emblemPath, logoSizes } from "../logo.js";
-import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, leaderboardRowLabel, progressValue, selectionColors, typography } from "../styles.js";
+import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, hudValue, leaderboardRowLabel, progressValue, selectionColors, typography } from "../styles.js";
 import type {
   AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, IconProps, InputProps, LogoProps, ModalProps,
   HudCalloutProps, LeaderboardRowProps, PillProps, ProgressProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
@@ -43,6 +43,7 @@ export function ThemeProvider({ mode, children }: ThemeProviderProps) {
   return (
     <ThemeContext.Provider value={getTheme(mode)}>
       <style>{":where([data-courtside-input])::placeholder { color: var(--cs-placeholder-color); opacity: 1; }"}</style>
+      <style>{":where([data-courtside-leaderboard-row]):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }"}</style>
       <style>{motionStyles}</style>
       {children}
     </ThemeContext.Provider>
@@ -418,6 +419,7 @@ export function Progress({ label, value }: ProgressProps) {
 
 export function HudCallout({ label, value, unit, status }: HudCalloutProps) {
   const { hud } = useTheme();
+  const reading = hudValue(value);
   return (
     <span style={{
       display: "inline-flex", alignItems: "baseline", flexWrap: "wrap", gap: spacing.xs, maxWidth: "100%",
@@ -425,9 +427,9 @@ export function HudCallout({ label, value, unit, status }: HudCalloutProps) {
       backgroundColor: hud.calloutBg, color: hud.calloutText, border: `1px solid ${hud.calloutBorder}`, borderRadius: radii.control,
     }}>
       <span style={textStyle("label")}>{label}</span>
-      {value === undefined
+      {reading === undefined
         ? <span style={textStyle("caption")}>{status ?? "Not measured"}</span>
-        : <><span style={textStyle("metric")}>{value}{unit && ` ${unit}`}</span>
+        : <><span style={textStyle("metric")}>{reading}{unit && ` ${unit}`}</span>
           {status && <span style={textStyle("caption")}>{status}</span>}</>}
     </span>
   );
@@ -452,7 +454,7 @@ export function LeaderboardRow({ rank, name, avatarSrc, metric, delta, badge, is
     {badge && <Badge variant="neutral">{badge}</Badge>}
   </>;
   return onPress
-    ? <button type="button" onClick={onPress} aria-label={leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge })}
+    ? <button type="button" data-courtside-leaderboard-row="" onClick={onPress} aria-label={leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge })}
       style={{ ...style, cursor: "pointer" }}>{content}</button>
     : <div style={style}>{content}</div>;
 }

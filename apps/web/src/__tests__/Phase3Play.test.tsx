@@ -87,13 +87,18 @@ async function openMatch(match: SinglesMatch, routes: Routes = {}) {
   return fetch;
 }
 
-it("links Play alongside Feed and AI Coach and opens the real Play page", async () => {
+it("opens Challenges with an honest unavailable state and links to live rankings", async () => {
   backend();
   render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getByRole("link", { name: "Play" }).getAttribute("aria-current")).toBe("page");
+  expect(within(nav).getByRole("link", { name: "Challenges" }).getAttribute("aria-current")).toBe("page");
   expect(within(nav).getByRole("link", { name: "AI Coach" }).getAttribute("href")).toBe("/ai-coach");
   expect(within(nav).getByRole("link", { name: "Feed" }).getAttribute("href")).toBe("/feed");
+  expect(screen.getByRole("tab", { name: "Challenges", selected: true })).toBeTruthy();
+  expect(screen.getByText("Challenge listings and joining or leaving challenges aren’t available yet.")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Browse live leaderboards" }));
+  expect(screen.getByRole("tab", { name: "Leaderboards", selected: true })).toBe(document.activeElement);
+  expect(screen.getByText(/Players are ranked by Courtside Singles Elo/)).toBeTruthy();
   expect(await screen.findByText("No matches yet.")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Find a league" }));
   expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Leagues" }));

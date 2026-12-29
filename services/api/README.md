@@ -14,14 +14,15 @@ npm start
 ```
 
 The in-memory tests use a loopback HTTP server and need no database. To also run
-the PostgreSQL tests against the combined schema, apply migrations `0001`–`0005`
+the PostgreSQL tests against the combined schema, apply migrations `0001`–`0006`
 from `packages/db/migrations/` (`0001_core_schema.up.sql`,
 `0002_book_and_profile.up.sql`, `0003_compete_social_ai.up.sql`,
-`0004_phase4_5_store_fixes.up.sql`, and `0005_widen_elo_columns.up.sql`) to a
+`0004_phase4_5_store_fixes.up.sql`, `0005_widen_elo_columns.up.sql`, and
+`0006_leaderboards_and_ai_video.up.sql`) to a
 disposable PostgreSQL 16 database and set `TEST_AUTH_DATABASE_URL` and
 `TEST_APP_DATABASE_URL` to its separate login credentials, and set
 `TEST_SERVICE_DATABASE_URL` to a third login inheriting `courtside_service`.
-PostgreSQL mode requires all five migrations and never falls back to in-memory
+PostgreSQL mode requires all six migrations and never falls back to in-memory
 stores when any PostgreSQL URL is configured (combining `BOOKING_SANDBOX=true`
 with any PostgreSQL URL fails at startup). Runtime configuration:
 
@@ -65,7 +66,7 @@ runner backed by the deterministic mock provider.
 
 ## Phase 3 competition
 
-Apply migrations `0001`–`0005` before starting the standalone server. Competition uses
+Apply migrations `0001`–`0006` before starting the standalone server. Competition uses
 the existing separate app and service logins. Actor-owned reads and permitted writes
 use the app login with a transaction-local actor ID; operations not granted to the app
 login use the service login. Application locks serialize competition mutations
@@ -170,19 +171,27 @@ activity `health_data` consent. The AI Coach consent grant records separate
 `video_analysis` and `ai_coach_health_data` rows; users with only an earlier
 video grant must grant again.
 
-Job admission enforces the monthly quota and per-user and global spend caps in
-one transaction and leaves the job in the outbox. In local sandbox mode
-(loopback `AUTH_URL`), `createPostgresApiServer` starts `PostgresCoachRunner`
-with `PostgresCoachJobStore` and the deterministic mock provider (zero live
-keys): admitted jobs are published from the outbox, processed through
-`queued -> running -> succeeded` with mock coaching feedback and HUD data, and
-deleted clips/jobs are purged via `app.purge_ai_coach_job` / `app.purge_clip`.
-`PostgresCoachStore.completeUpload` (and the local-sandbox-only
-`PUT /api/v1/ai-coach/clips/uploads/:id?grant=<token>` route) mark sandbox
-uploads ready with measured metadata for local dev and E2E harnesses; the HTTP
-upload-completion route is disabled outside local sandbox mode. Outside local
-sandbox mode, the server fails closed without explicit `coachTermsFor`
-configuration and does not start the mock runner.
+Job admission requires stored clip bytes and enforces the monthly quota and
+per-user and global spend caps. PostgreSQL publishes admitted jobs through its
+outbox, records HUD frames in `app.clip_analysis_frames`, and purges deleted
+jobs and expired or deleted clips, including video.
+Outside local sandbox mode the API still requires explicit server-owned
+`coachTermsFor` configuration.
+
+`PUT /api/v1/ai-coach/clips/uploads/:id?grant=<token>` takes raw MP4,
+QuickTime or WebM bytes matching the requested type and size (up to 50 MiB).
+Feedback contains a short-lived signed URL for GET/HEAD and single byte ranges.
+Playback checks the clip and current consent on every request.
+
+The API streams playback through Integrations' local video storage adapter.
+Set `CLIP_STORAGE_DIR` to a private, persistent filesystem directory shared
+by API instances that serve the same database. The default is
+`courtside-ai-coach-clips` under the OS temp directory and is suitable for
+local development only. Set `AI_COACH_CV_WORKER_URL` to the approved worker's
+base URL and optionally set `AI_COACH_CV_WORKER_TOKEN`. The API posts the clip
+and metadata to `/analyze` as multipart form data, and expects JSON containing
+`result` and `usage`. Without a configured worker, analysis fails rather than
+returning sample feedback.
 
 The process-local sandbox remains the default for direct `createApiServer`
 callers. Tests can inject a `MemoryActivityStore` to supply activity-health
@@ -192,7 +201,5 @@ age screening record. AI Coach consent does not grant activity-health consent.
 To enable sandbox clip analysis, supply `coach.termsFor` with server-owned
 entitlement and quota/spend limits, and configure the approved sandbox policy
 version through `coach.policyVersion`. The server fails closed without
-entitlement configuration. The sandbox provider returns canned coaching, and
-upload/playback URLs are intentionally non-fetchable. The injected
-`SandboxCoachStore` exposes `completeUpload` and `canPlay` for tests; neither
-is a public API route.
+entitlement configuration. Tests can inject an explicit provider or use a local
+HTTP worker; there is no implicit mock provider.

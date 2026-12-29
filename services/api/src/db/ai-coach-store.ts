@@ -7,7 +7,6 @@ type Grant = { id: string; policyVersion: string; grantedAt: number; revokedAt?:
 type Owned = { ownerId: string; grant: Grant; deletedAt?: number };
 export type ClipRecord = Owned & { id: string; expiresAt: number };
 export type JobRecord = Owned & { id: string; uploadId: string };
-type Playback = { job: JobRecord; expiresAt: number };
 type Measurement = Parameters<InMemoryClipUploads["complete"]>[1];
 
 export interface CoachLifecycleStore {
@@ -88,7 +87,6 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly uploadJobs = new Map<string, JobRecord>();
   private readonly clipDurations = new Map<string, number>();
-  private readonly playback = new Map<string, Playback>();
   private readonly uploads = new InMemoryClipUploads(MAX_UPLOAD_GRANT_TTL_MS);
   readonly pipeline: FencedJobs;
 
@@ -167,9 +165,12 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   async presign(ownerId: string, grant: Grant, input: Parameters<InMemoryClipUploads["presign"]>[1], now: number) {
     const issued = await this.uploads.presign(ownerId, input, now);
     this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt, grantUrl: issued.url });
-    if (!this.uploadBaseUrl) return issued;
-    const token = URL.parse(issued.url)?.searchParams.get("grant");
-    return token ? { ...issued, url: `${this.uploadBaseUrl}/${issued.uploadId}?grant=${token}` } : issued;
+    return issued;
+  }
+
+  uploadUrl(issued: Awaited<ReturnType<InMemoryClipUploads["presign"]>>) {
+    if (!this.uploadBaseUrl) return issued.url;
+    return `${this.uploadBaseUrl}/${issued.uploadId}${new URL(issued.url).search}`;
   }
 
   upload(id: string) { return this.uploads.upload(id); }
@@ -211,19 +212,5 @@ export class SandboxCoachStore implements CoachLifecycleStore {
     if (!job || job.deletedAt !== undefined) return;
     job.deletedAt = Date.now();
     void this.pipeline.cancel(id);
-  }
-
-  playbackFor(job: JobRecord) {
-    const now = Date.now();
-    for (const [url, grant] of this.playback) if (grant.expiresAt <= now) this.playback.delete(url);
-    const url = `https://sandbox-playback.invalid/clips/${job.uploadId}?grant=${randomUUID()}`;
-    const expiresAt = now + MAX_UPLOAD_GRANT_TTL_MS;
-    this.playback.set(url, { job, expiresAt });
-    return { playbackUrl: url, playbackExpiresAt: new Date(expiresAt).toISOString() };
-  }
-
-  canPlay(url: string, now = Date.now()) {
-    const playback = this.playback.get(url);
-    return !!playback && playback.expiresAt > now && this.activeJob(playback.job);
   }
 }

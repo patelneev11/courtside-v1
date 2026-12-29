@@ -8,6 +8,7 @@ import { sessionCookieName, sessionCsrfToken } from "../../src/auth/session.js";
 import { MemoryActivityStore } from "../../src/db/activity-store.js";
 import { SandboxCoachStore } from "../../src/db/ai-coach-store.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
+import { coachProviderFixture } from "../coach-provider-fixture.js";
 
 const origin = "https://activity.example.test";
 const policyVersion = "version-2";
@@ -36,7 +37,7 @@ async function actor(name: string, screening: "adult" | "minor" | "unknown" = "a
   return { id, token };
 }
 
-async function start(provider?: ClipProvider, perActor = 30, maxReceipts?: number) {
+async function start(provider: ClipProvider = coachProviderFixture(), perActor = 30, maxReceipts?: number) {
   if (maxReceipts !== undefined) activity = new MemoryActivityStore(maxReceipts);
   server = createApiServer({
     store: auth, activity, coach: { store: coach, termsFor: () => terms, provider }, origin,
@@ -342,9 +343,9 @@ describe("AI Coach sandbox", () => {
     const feedback = await json(request("GET", job + "/feedback", player), 200);
     expect(feedback).toMatchObject({ summary: expect.any(String), recommendations: [expect.any(String)], hud: { durationMs: 2000 } });
     expect(feedback.hud.frames.map((frame: { offsetMs: number }) => frame.offsetMs)).toEqual([200, 700, 1100]);
-    expect(coach.canPlay(feedback.playbackUrl)).toBe(true);
+    expect(feedback.playbackUrl).toMatch(`${origin}/api/v1/ai-coach/clips/${clip.id}/playback?grant=`);
     await response(request("DELETE", grantPath, player), 204);
-    expect(coach.canPlay(feedback.playbackUrl)).toBe(false);
+    await error(request("GET", job + "/feedback", player), 403, "CONSENT_REQUIRED");
     await grant(player);
     await error(request("GET", job + "/feedback", player), 403, "CONSENT_REQUIRED");
     await error(request("POST", jobsPath, player, { uploadId: clip.id }, "job"), 403, "CONSENT_REQUIRED");

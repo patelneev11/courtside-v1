@@ -1,12 +1,15 @@
 import {
-  InMemoryQueue, MockClipProvider, ProviderError, admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema,
-  runWorker, publishOutbox, providerResultSchema, queueMessageSchema, validateClipUploadGrant,
+  InMemoryQueue, ProviderError, admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema,
+  runWorker, publishOutbox, queueMessageSchema, validateClipUploadGrant,
   type AdmissionTerms, type ClipProvider, type RejectionReason, type WorkerDeps,
 } from "@courtside/ai-coach";
 import { hud } from "./ai-coach-hud.js";
+import type { IssueClipPlayback } from "./clip-playback.js";
 import type { Reply } from "./db/activity-store.js";
 import { SandboxCoachStore, type ClipRecord, type JobRecord } from "./db/ai-coach-store.js";
+import type { ClipVideoStorage } from "./db/clip-video-storage.js";
 import type { AccountRecord } from "./db/types.js";
+import { unconfiguredCvWorker } from "./integrations/cv-worker-provider.js";
 import { created, noContent, ok, parse, requireAdult, route, screenedAdult, type Mutate } from "./phase-http.js";
 import { consentInput, uuid } from "./schemas/activity.js";
 import { ApiError } from "./schemas/auth.js";
@@ -49,34 +52,16 @@ function ownedJob(store: SandboxCoachStore, ownerId: string, id: string, replay?
   return job;
 }
 
-export function sandboxProvider(): ClipProvider {
-  const provider = new MockClipProvider({
-    usage: { inputTokens: 0, outputTokens: 0, modelCostMicroUsd: 0, videoCostMicroUsd: 0 },
-  });
-  return { mode: provider.mode, async analyze(input) {
-    const response = await provider.analyze(input);
-    if (input.clip.durationMs > 1100) return response;
-    const result = providerResultSchema.parse(JSON.parse(response.result));
-    const last = input.clip.durationMs - 1;
-    const offsets = [0, Math.floor(last / 2), last];
-    for (const stroke of result.strokes) {
-      stroke.phases.forEach((phase, i) => { phase.atMs = offsets[i]; });
-      stroke.swingPath.forEach((point, i) => { point.atMs = offsets[i]; });
-    }
-    return { ...response, result: JSON.stringify(result) };
-  } };
-}
-
 export function coachRoutes(
   getAccount: (id: string) => Promise<AccountRecord | null>, mutate: Mutate,
-  limitWithdrawal: (actor: string) => number, options: CoachOptions = {},
+  limitWithdrawal: (actor: string) => number, issuePlayback: IssueClipPlayback, options: CoachOptions = {}, clipVideo?: ClipVideoStorage,
 ) {
   const store = options.store ?? new SandboxCoachStore(options.policyVersion ?? "v1");
   store.setEligibilityCheck(async (id) => {
     const account = await getAccount(id);
     return !!account && screenedAdult(account);
   });
-  const provider = options.provider ?? sandboxProvider();
+  const provider = options.provider ?? unconfiguredCvWorker;
   const queue = new class extends InMemoryQueue {
     override async send(body: string) {
       const { jobId } = queueMessageSchema.parse(JSON.parse(body));
@@ -159,7 +144,7 @@ export function coachRoutes(
           if (!validated) throw new ApiError("CLIP_UPLOAD_UNAVAILABLE");
           return {
             ...created({
-              id: issued.uploadId, uploadUrl: issued.url, contentType: input.contentType,
+              id: issued.uploadId, uploadUrl: store.uploadUrl(validated), contentType: input.contentType,
               expiresAt: new Date(issued.expiresAt).toISOString(),
             }), expiresAt: issued.expiresAt,
           };
@@ -171,8 +156,9 @@ export function coachRoutes(
       }),
       route("DELETE", "/ai-coach/clips/:id", (ctx, id) => {
         const uploadId = parse(uuid, id).toLowerCase();
-        return mutate(ctx, null, () => {
+        return mutate(ctx, null, async () => {
           store.deleteClip(uploadId);
+          await clipVideo?.hardDelete(uploadId);
           return noContent;
         }, { authorize: (replay) => { ownedClip(store, ctx.actor.id, uploadId, replay); } });
       }),
@@ -211,9 +197,10 @@ export function coachRoutes(
           }
           dispatch();
           return { status: 202, body: { jobId }, location: `/api/v1/ai-coach/jobs/${jobId}` };
-        }, { limited: true, authorize: (replay) => {
+        }, { limited: true, authorize: async (replay) => {
           clip = ownedClip(store, ctx.actor.id, uploadId);
           if (!store.active(clip)) throw new ApiError("CONSENT_REQUIRED");
+          if (clipVideo && !await clipVideo.headObject(uploadId)) throw new ApiError("CLIP_UPLOAD_INCOMPLETE");
           if (replay) ownedJob(store, ctx.actor.id, (replay.body as { jobId: string }).jobId);
         } });
       }),
@@ -246,9 +233,10 @@ export function coachRoutes(
         const job = await readable(row);
         if (!store.activeJob(row)) throw new ApiError("CONSENT_REQUIRED");
         if (job.status !== "succeeded" || !job.result) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
+        if (clipVideo && !await clipVideo.headObject(row.uploadId)) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
         return ok({
           jobId: job.id, summary: job.result.feedback[0], recommendations: job.result.feedback.slice(0, 8),
-          ...store.playbackFor(row), hud: hud(job.clip.durationMs, job.result),
+          ...issuePlayback(row.uploadId, actor.id), hud: hud(job.clip.durationMs, job.result),
         });
       }),
     ],

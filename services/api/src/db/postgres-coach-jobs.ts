@@ -167,7 +167,7 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
     return transaction(this.servicePool, async (db) => {
       await db.query("SELECT 1 FROM app.ai_coach_jobs WHERE id = $1 FOR UPDATE", [jobId]);
       const { rows: [row] } = await db.query<Row & { usable: boolean }>(
-        `SELECT j.*, k.size_bytes, k.duration_ms, k.updated_at AS uploaded_at, ${usable("$2")} AS usable
+        `SELECT j.*, k.size_bytes, k.duration_ms, COALESCE(k.upload_completed_at, k.updated_at) AS uploaded_at, ${usable("$2")} AS usable
           FROM app.ai_coach_jobs j LEFT JOIN app.clips k ON k.id = j.clip_id
           WHERE j.id = $1 AND j.kind = 'clip_analysis'`, [jobId, this.scopedPolicy],
       );
@@ -297,11 +297,27 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
         )) await fail(db, jobId, "invalid_result", now);
         else {
           const { feedback } = outcome.result;
-          await db.query(`INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, recommendations, hud)
-            VALUES ($1, $2, $3, $4, $5, $6)`, [
+          const overlay = hud(duration, outcome.result);
+          const { rows: [analysis] } = await db.query<{ id: string }>(
+            `INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, recommendations, hud)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [
             jobId, row.clip_id, row.user_id, feedback[0], JSON.stringify(feedback.slice(0, 8)),
-            JSON.stringify(hud(duration, outcome.result)),
+            JSON.stringify(overlay),
           ]);
+          const phases = new Map(overlay.markers.map(({ offsetMs, phase }) => [offsetMs, phase]));
+          const frames = overlay.frames.map(({ offsetMs, points, angles, racketHeadSpeedMps }, index) => ({
+            frame_index: index, timestamp_ms: offsetMs, stroke_phase: phases.get(offsetMs) ?? null,
+            landmarks: points.map(({ landmark, x, y }) => ({ joint: landmark, x, y })),
+            kinematics: { angles, racket_speed_m_s: racketHeadSpeedMps },
+          }));
+          await db.query(
+            `INSERT INTO app.clip_analysis_frames
+              (analysis_id, clip_id, user_id, frame_index, timestamp_ms, stroke_phase, landmarks, kinematics)
+             SELECT $1, $2, $3, frame_index, timestamp_ms, stroke_phase, landmarks, kinematics
+             FROM jsonb_to_recordset($4::jsonb) AS frames
+              (frame_index int, timestamp_ms int, stroke_phase text, landmarks jsonb, kinematics jsonb)`,
+            [analysis.id, row.clip_id, row.user_id, JSON.stringify(frames)],
+          );
           await end(db, jobId, "succeeded", null, now);
         }
       }

@@ -3,8 +3,10 @@ import {
   type AdmissionTerms, type ClipProvider, type CoachEvent, type JobStore, type WorkerDeps,
 } from "@courtside/ai-coach";
 import type { Pool } from "pg";
-import { sandboxProvider } from "../ai-coach-routes.js";
+import { unconfiguredCvWorker } from "../integrations/cv-worker-provider.js";
+import type { ClipVideoStorage } from "./clip-video-storage.js";
 import { PostgresCoachJobStore, type CoachWorkerStore } from "./postgres-coach-jobs.js";
+import { phaseTransaction } from "./postgres-phase-transaction.js";
 
 export const SANDBOX_COACH_TOKEN_LIMITS = { maxInputTokens: 4_000, maxOutputTokens: 2_000 } as const;
 
@@ -24,6 +26,7 @@ export type PostgresCoachRunnerOptions = {
   policyVersion?: string;
   tokenLimits?: { maxInputTokens: number; maxOutputTokens: number };
   provider?: ClipProvider;
+  clipVideo?: ClipVideoStorage;
   workerId?: string;
   pollIntervalMs?: number;
   purgeIntervalMs?: number;
@@ -31,16 +34,13 @@ export type PostgresCoachRunnerOptions = {
   onEvent?: (event: CoachEvent) => void;
 };
 
-/**
- * Standalone Postgres AI Coach outbox publisher, mock-provider worker, and purge runner.
- * Enforces sandbox/mock providers only (zero live provider keys or outbound calls).
- */
 export class PostgresCoachRunner {
   readonly jobStore: PostgresCoachJobStore;
   private readonly queue = new InMemoryQueue({ maxReceiveCount: 5, visibilityTimeoutSeconds: 5 });
   private readonly workerDeps: WorkerDeps;
   private readonly pollIntervalMs: number;
   private readonly purgeIntervalMs: number;
+  private readonly clipVideo?: ClipVideoStorage;
   private readonly controller = new AbortController();
   private started = false;
   private stopped = false;
@@ -53,7 +53,8 @@ export class PostgresCoachRunner {
   });
 
   constructor(private readonly servicePool: Pool, options: PostgresCoachRunnerOptions = {}) {
-    const provider = options.provider ?? sandboxProvider();
+    const provider = options.provider ?? unconfiguredCvWorker;
+    this.clipVideo = options.clipVideo;
     assertSandboxProvider(provider);
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
     this.purgeIntervalMs = options.purgeIntervalMs ?? 5_000;
@@ -170,8 +171,17 @@ export class PostgresCoachRunner {
     for (const { id } of expiredOrDeletedClips) {
       if (this.stopped) break;
       try {
-        await this.servicePool.query("SELECT app.purge_clip($1)", [id]);
-        purgedClips += 1;
+        const purged = await phaseTransaction(this.servicePool, async (db) => {
+          const candidate = await db.query(
+            `SELECT id FROM app.clips WHERE id = $1 AND purged_at IS NULL
+              AND (status = 'deleted' OR (status = 'uploading' AND expires_at <= clock_timestamp())) FOR UPDATE`, [id],
+          );
+          if (!candidate.rowCount) return false;
+          await this.clipVideo?.hardDelete(id);
+          await db.query("SELECT app.purge_clip($1)", [id]);
+          return true;
+        });
+        if (purged) purgedClips += 1;
       } catch {
         // Ignore concurrent purge races; next sweep retries any remaining rows.
       }

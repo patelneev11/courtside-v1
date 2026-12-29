@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { admissionTermsSchema, clipUploadRequestSchema, createClipJobInputSchema } from "@courtside/ai-coach";
 import { z } from "zod";
 import { admissionErrors, secondsToNextUtcMonth, type CoachOptions } from "./ai-coach-routes.js";
+import type { IssueClipPlayback } from "./clip-playback.js";
+import type { ClipVideoStorage } from "./db/clip-video-storage.js";
 import type { PostgresCoachRunner } from "./db/postgres-coach-runner.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import type { AccountRecord } from "./db/types.js";
@@ -29,7 +30,8 @@ const storedFeedback = z.object({
 });
 
 export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, limitWithdrawal: (actor: string) => number,
-  termsFor: CoachOptions["termsFor"], runner?: Pick<PostgresCoachRunner, "dispatch" | "schedulePurge">) {
+  issuePlayback: IssueClipPlayback, termsFor: CoachOptions["termsFor"],
+  runner?: Pick<PostgresCoachRunner, "dispatch" | "schedulePurge">, clipVideo?: ClipVideoStorage) {
   function terms(actor: AccountRecord) {
     requireAdult(actor, "MINOR_AI_COACH_RESTRICTED");
     const configured = termsFor?.(actor);
@@ -96,8 +98,12 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
       }, { limited: true, authorize: async (replay) => {
         await store.lock(ctx.actor.id);
         const grant = await store.requireConsent(ctx.actor.id);
-        if (replay) {
+        if (clipVideo) {
           await store.ownedClip(ctx.actor.id, uploadId, grant);
+          if (!await clipVideo.headObject(uploadId)) throw new ApiError("CLIP_UPLOAD_INCOMPLETE");
+        }
+        if (replay) {
+          if (!clipVideo) await store.ownedClip(ctx.actor.id, uploadId, grant);
           await store.job(ctx.actor.id, (replay.body as { jobId: string }).jobId);
         }
       } });
@@ -107,6 +113,7 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
       return mutate(ctx, null, async () => {
         await store.lock(ctx.actor.id);
         await store.drop(ctx.actor.id, id, target);
+        if (target === "clip") await clipVideo?.hardDelete(id);
         runner?.schedulePurge();
         return noContent;
       });
@@ -132,11 +139,11 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
       const grant = await store.requireConsent(actor.id);
       const clip = await store.ownedClip(actor.id, job.clip_id, grant);
       if (job.status !== "succeeded") throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
+      if (clipVideo && !await clipVideo.headObject(job.clip_id)) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
       const feedback = storedFeedback.safeParse(await store.feedback(actor.id, job.id));
       if (!feedback.success || feedback.data.hud.durationMs !== clip.duration_ms) throw new ApiError("AI_COACH_FEEDBACK_UNAVAILABLE");
       return ok({
-        ...feedback.data, jobId: job.id, playbackExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-        playbackUrl: `https://sandbox-playback.invalid/clips/${job.clip_id}?grant=${randomUUID()}`,
+        ...feedback.data, jobId: job.id, ...issuePlayback(job.clip_id, actor.id),
       });
     }),
   ];

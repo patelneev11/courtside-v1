@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
-  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, clipUploadRequestSchema, type AdmissionTerms, type ClipUploadRequest,
+  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type AdmissionTerms, type ClipUploadRequest,
 } from "@courtside/ai-coach";
 import { ApiError } from "../schemas/auth.js";
 import { entityId } from "../schemas/book.js";
 import { admitClipJob, expireClipJobs } from "./postgres-coach-jobs.js";
-import { phaseAsUser } from "./postgres-phase-transaction.js";
+import { phaseAsUser, phaseTransaction } from "./postgres-phase-transaction.js";
 import { serviceConnection } from "./service-transaction.js";
 
 type Job = {
@@ -119,21 +119,33 @@ export class PostgresCoachStore {
     return Boolean(rowCount);
   }
 
-  /** Marks a pending sandbox upload ready with supplied fixture metadata. */
-  async completeUpload(
-    grantUrl: string, measured: { sizeBytes: number; durationMs: number; contentType?: string },
+  async completeVideoUpload(
+    grantUrl: string, measured: { sizeBytes: number; durationMs: number; contentType: string },
+    persist: () => Promise<void>, remove: () => Promise<unknown>,
   ) {
     const params = this.grantParams(grantUrl);
-    const contentType = clipUploadRequestSchema.shape.contentType.safeParse(measured.contentType);
-    if (!params || !Number.isSafeInteger(measured.sizeBytes) || measured.sizeBytes <= 0 ||
-      !Number.isSafeInteger(measured.durationMs) || measured.durationMs <= 0 || !contentType.success) return false;
-    const { rowCount } = await this.service.query(
-      `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5, expires_at = NULL
-        FROM app.consent_records v
-        WHERE ${pendingGrant} AND c.content_type = $6`,
-      [...params, measured.durationMs, measured.sizeBytes, contentType.data],
-    ).catch(() => ({ rowCount: 0 }));
-    return (rowCount ?? 0) > 0;
+    if (!params) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+    await phaseTransaction(this.servicePool, async (db) => {
+      const { rows: [pending] } = await db.query<{ size_bytes: string; content_type: string }>(
+        `SELECT c.size_bytes, c.content_type FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+          WHERE ${pendingGrant} FOR UPDATE OF c`, params,
+      );
+      if (!pending) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+      if (Number(pending.size_bytes) !== measured.sizeBytes || pending.content_type !== measured.contentType) {
+        throw new ApiError("VALIDATION_ERROR");
+      }
+      await persist();
+      try {
+        const { rowCount } = await db.query(
+          `UPDATE app.clips c SET status = 'ready', duration_ms = $4, expires_at = NULL, upload_completed_at = clock_timestamp()
+            FROM app.consent_records v WHERE ${pendingGrant}`, [...params, measured.durationMs],
+        );
+        if (!rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+      } catch (error) {
+        await remove();
+        throw error;
+      }
+    });
   }
 
   async ownedClip(owner: string, clip: string, consent: string) {

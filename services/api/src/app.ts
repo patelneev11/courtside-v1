@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
-import type { StripeAdapter } from "@courtside/integrations";
+import { pipeline } from "node:stream/promises";
+import { IntegrationError, type StripeAdapter } from "@courtside/integrations";
 import { activityRoutes } from "./activity-routes.js";
 import { coachRoutes, type CoachOptions } from "./ai-coach-routes.js";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./auth/password.js";
@@ -11,11 +12,13 @@ import {
   sessionCookieName, sessionCsrfToken, sessionMaxAge,
 } from "./auth/session.js";
 import { BookingService } from "./booking.js";
+import { clipPlayback } from "./clip-playback.js";
 import { coachConnectRoutes, type CoachConnectService } from "./coach-connect-routes.js";
 import { identifyCompete, parseAction, type CompeteStore } from "./compete/routes.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import { MemoryActivityStore, type ActivityStore, type PhaseReceipts } from "./db/activity-store.js";
 import { SandboxCoachStore } from "./db/ai-coach-store.js";
+import { maxClipBytes, type ClipVideoStorage } from "./db/clip-video-storage.js";
 import type { PostgresCoachRunner } from "./db/postgres-coach-runner.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import { postgresCoachRoutes } from "./postgres-coach-routes.js";
@@ -42,7 +45,7 @@ type ApiOptions = {
   postgresCoach?: PostgresCoachStore;
   postgresCoachRunner?: PostgresCoachRunner;
   coachConnect?: CoachConnectService;
-  sandboxClipUpload?: boolean;
+  clipVideo?: ClipVideoStorage;
   booking?: {
     store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
     joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
@@ -80,7 +83,7 @@ async function readJson(request: IncomingMessage) {
 export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
   activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
-  sandboxClipUpload = false,
+  clipVideo,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
 }: ApiOptions) {
   if ((postgresCoach || !(activity instanceof MemoryActivityStore)) && !phaseReceipts) {
@@ -91,6 +94,7 @@ export function createApiServer({
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const limitClipUpload = createAuthRateLimiter(rateLimit);
+  const completingMemoryUploads = new Set<string>();
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
   const limitCompete = createAuthRateLimiter({ perIp: 60, perEmail: 60, windowMs: 60_000, ...rateLimit });
@@ -100,19 +104,20 @@ export function createApiServer({
   const limitActivity = createAuthRateLimiter(activityBudget);
   const limitWithdrawal = createAuthRateLimiter(activityBudget);
   const mutate = mutations(phaseReceipts ?? (activity as MemoryActivityStore), limitActivity);
+  const playback = clipPlayback(origin, authSecret);
   const memoryCoachStore = postgresCoach
     ? undefined
     : (coach?.store ?? new SandboxCoachStore(
       coach?.policyVersion ?? "v1",
-      sandboxClipUpload ? `${origin}/api/v1/ai-coach/clips/uploads` : undefined,
+      clipVideo ? `${origin}/api/v1/ai-coach/clips/uploads` : undefined,
     ));
   postgresCoachRunner?.start();
   const coaching = postgresCoach
     ? {
-      routes: postgresCoachRoutes(postgresCoach, mutate, limitWithdrawal, coach?.termsFor, postgresCoachRunner),
+      routes: postgresCoachRoutes(postgresCoach, mutate, limitWithdrawal, playback.issue, coach?.termsFor, postgresCoachRunner, clipVideo),
       ...(postgresCoachRunner ? { stop: () => { void postgresCoachRunner.stop(); } } : {}),
     }
-    : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, { ...coach, store: memoryCoachStore });
+    : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, playback.issue, { ...coach, store: memoryCoachStore }, clipVideo);
   const connectRoutes = coachConnectRoutes(coachConnect, mutate, booking?.store);
   const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
@@ -169,8 +174,8 @@ export function createApiServer({
       }
       if (method === "OPTIONS") {
         if (!corsAllowed) throw new ApiError("FORBIDDEN");
-        response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-        response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, Idempotency-Key");
+        response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
+        response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, Idempotency-Key, Range");
         response.setHeader("Access-Control-Max-Age", "600");
         response.writeHead(204).end();
         return;
@@ -179,7 +184,7 @@ export function createApiServer({
       if (url.origin !== origin) throw new ApiError("NOT_FOUND");
       path = url.pathname;
 
-      if (sandboxClipUpload && method === "PUT") {
+      if (clipVideo && method === "PUT") {
         const uploadMatch = /^\/api\/v1\/ai-coach\/clips\/uploads\/([^/]+)$/.exec(path);
         if (uploadMatch) {
           rejectForeignOrigin(request);
@@ -190,42 +195,75 @@ export function createApiServer({
           const uploadStore = postgresCoach ?? memoryCoachStore;
           if (!await uploadStore?.hasPendingUpload(grantUrl)) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
           const contentTypeHeader = request.headers["content-type"]?.split(";")[0].trim().toLowerCase();
-          if (!contentTypeHeader) throw new ApiError("VALIDATION_ERROR");
-          let measured: { sizeBytes: number; durationMs: number; contentType?: string };
-          if (contentTypeHeader === "application/json") {
-            const payload = await readJson(request) as Record<string, unknown>;
-            if (typeof payload !== "object" || payload === null ||
-              typeof payload.sizeBytes !== "number" || typeof payload.durationMs !== "number") {
-              throw new ApiError("VALIDATION_ERROR");
+          if (contentTypeHeader !== "video/mp4" && contentTypeHeader !== "video/quicktime" &&
+            contentTypeHeader !== "video/webm") throw new ApiError("VALIDATION_ERROR");
+          const body = await readBody(request, maxClipBytes);
+          const durationMs = Number(url.searchParams.get("durationMs") ?? 3_000);
+          if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || !body.length) throw new ApiError("VALIDATION_ERROR");
+          const clipId = uploadMatch[1].toLowerCase();
+          const measured = { method: "PUT" as const, sizeBytes: body.length, durationMs, contentType: contentTypeHeader };
+          const persist = async () => {
+            try {
+              await clipVideo.writeUpload(clipId, body, { contentType: contentTypeHeader, maxBytes: maxClipBytes });
+            } catch (error) {
+              if (error instanceof IntegrationError && error.code === "invalid_video_format") throw new ApiError("VALIDATION_ERROR");
+              throw error;
             }
-            measured = {
-              sizeBytes: payload.sizeBytes,
-              durationMs: payload.durationMs,
-              ...(typeof payload.contentType === "string" ? { contentType: payload.contentType } : {}),
-            };
+          };
+          if (postgresCoach) {
+            await postgresCoach.completeVideoUpload(grantUrl, measured, persist, () => clipVideo.hardDelete(clipId));
           } else {
-            const body = await readBody(request, 50 * 1024 * 1024);
-            const rawDuration = url.searchParams.get("durationMs");
-            const durationMs = rawDuration === null ? 3_000 : Number(rawDuration);
-            if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || body.length <= 0) {
-              throw new ApiError("VALIDATION_ERROR");
+            if (!memoryCoachStore || completingMemoryUploads.has(clipId)) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+            completingMemoryUploads.add(clipId);
+            try {
+              if (!await memoryCoachStore.hasPendingUpload(grantUrl)) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+              await persist();
+              if (!memoryCoachStore.completeUpload(grantUrl, measured)) {
+                await clipVideo.hardDelete(clipId);
+                throw new ApiError("VALIDATION_ERROR");
+              }
+            } finally {
+              completingMemoryUploads.delete(clipId);
             }
-            measured = {
-              sizeBytes: body.length,
-              durationMs,
-              contentType: contentTypeHeader,
-            };
           }
-          const completed = postgresCoach
-            ? await postgresCoach.completeUpload(grantUrl, measured)
-            : Boolean(measured.contentType && memoryCoachStore?.completeUpload(grantUrl, {
-              method: "PUT",
-              sizeBytes: measured.sizeBytes,
-              durationMs: measured.durationMs,
-              contentType: measured.contentType,
-            }));
-          if (!completed) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
           return void response.writeHead(204).end();
+        }
+      }
+
+      if (clipVideo && (method === "GET" || method === "HEAD")) {
+        const playbackMatch = /^\/api\/v1\/ai-coach\/clips\/([^/]+)\/playback$/.exec(path);
+        if (playbackMatch) {
+          rejectForeignOrigin(request);
+          const id = playbackMatch[1];
+          const grant = playback.verify(url.searchParams.get("grant"), id);
+          if (!grant) throw new ApiError("NOT_FOUND");
+          if (postgresCoach) {
+            const consent = await postgresCoach.requireConsent(grant.userId);
+            const clip = await postgresCoach.ownedClip(grant.userId, id, consent);
+            if (clip.status !== "ready") throw new ApiError("NOT_FOUND");
+          } else {
+            const clip = memoryCoachStore?.clip(id);
+            if (!clip || clip.ownerId !== grant.userId || clip.deletedAt !== undefined) throw new ApiError("NOT_FOUND");
+            if (!memoryCoachStore?.active(clip)) throw new ApiError("CONSENT_REQUIRED");
+          }
+          if (corsAllowed) response.setHeader("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length");
+          response.setHeader("X-Content-Type-Options", "nosniff");
+          if (method === "HEAD") {
+            const media = await clipVideo.headObject(id);
+            if (!media) throw new ApiError("NOT_FOUND");
+            return void response.writeHead(200, {
+              "Accept-Ranges": "bytes", "Content-Type": media.contentType,
+              "Cache-Control": "private, no-store", "Content-Length": media.sizeBytes,
+            }).end();
+          }
+          const video = await clipVideo.openRangeStream(id, request.headers.range).catch((error: unknown) => {
+            if (error instanceof IntegrationError && error.code === "video_not_found") throw new ApiError("NOT_FOUND");
+            throw error;
+          });
+          response.writeHead(video.status, video.headers);
+          if (video.stream) await pipeline(video.stream, response).catch(() => response.destroy());
+          else response.end();
+          return;
         }
       }
 

@@ -4,6 +4,7 @@ import type { CoachOptions } from "./ai-coach-routes.js";
 import { createSandboxCoachConnectService } from "./coach-connect-routes.js";
 import { createSandboxEnrollmentPayments, createStripeEnrollmentPayments } from "./compete/enrollment-stripe.js";
 import { PostgresCompeteStore } from "./compete/postgres-store.js";
+import { createClipVideoStorage } from "./db/clip-video-storage.js";
 import { PostgresActivityStore } from "./db/postgres-activity-store.js";
 import { PostgresBookStore } from "./db/postgres-book-store.js";
 import {
@@ -14,6 +15,7 @@ import { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import { PostgresPhaseReceipts } from "./db/postgres-phase-receipts.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 import { createDelayedBookingFixture, createInstantBookingFixture } from "./integrations/booking-fixture.js";
+import { createCvWorkerProvider } from "./integrations/cv-worker-provider.js";
 import { ApiError } from "./schemas/auth.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -72,10 +74,6 @@ export type PostgresServerConfig = {
   coachRunnerOptions?: PostgresCoachRunnerOptions;
 };
 
-/**
- * Wires the standalone PostgreSQL API server with all Phase 1-5 stores (no in-memory fallback).
- * In local sandbox mode (loopback AUTH_URL), enables the mock-provider Postgres AI Coach runner.
- */
 export function createPostgresApiServer(config: PostgresServerConfig) {
   const origin = new URL(config.authUrl).origin;
   const localSandbox = isLoopbackOrigin(origin);
@@ -95,14 +93,19 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
   const compete = new PostgresCompeteStore(app, service, enrollmentPayments);
   const activity = new PostgresActivityStore(app, service);
   const phaseReceipts = new PostgresPhaseReceipts(service);
+  const clipVideo = config.coachRunnerOptions?.clipVideo ?? createClipVideoStorage(origin, config.authSecret);
+  const { AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN } = process.env;
+  const provider = AI_COACH_CV_WORKER_URL
+    ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN, clipVideo })
+    : undefined;
   const coachStore = new PostgresCoachStore(
     app,
     service,
     "v1",
-    localSandbox ? `${origin}/api/v1/ai-coach/clips/uploads` : undefined,
+    `${origin}/api/v1/ai-coach/clips/uploads`,
   );
-  const coachRunner = localSandbox
-    ? new PostgresCoachRunner(service, { tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, ...config.coachRunnerOptions })
+  const coachRunner = localSandbox || provider || config.coachTermsFor || config.coachRunnerOptions
+    ? new PostgresCoachRunner(service, { tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, provider, ...config.coachRunnerOptions, clipVideo })
     : undefined;
   const termsFor = config.coachTermsFor ?? (localSandbox ? () => SANDBOX_COACH_TERMS : undefined);
   const stripe = localSandbox && !config.stripeWebhookSecret
@@ -131,7 +134,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     postgresCoach: coachStore,
     postgresCoachRunner: coachRunner,
     coachConnect,
-    sandboxClipUpload: localSandbox,
+    clipVideo,
     coach: termsFor ? { termsFor } : undefined,
     booking: {
       store: bookStore,

@@ -4550,7 +4550,8 @@ components:
         All telemetry comes from the verified clip. Measurements must be finite and physically plausible.
         Frame and phase timestamps are on the playback timeline and less than videoMetadata.durationMs.
         Never substitute synthetic frames, phase events, or metrics for missing observations.
-      required: [durationMs, frames, markers, videoMetadata, poseFrames, strokePhases, biomechanics]
+        ADR 0009 CV pipeline jobs populate videoMetadata, poseFrames, strokePhases, and biomechanics, which remain optional here for backward compatibility with legacy completed clips.
+      required: [durationMs, frames, markers]
       properties:
         durationMs: { type: integer, minimum: 1, deprecated: true, description: Matches videoMetadata.durationMs. }
         frames:

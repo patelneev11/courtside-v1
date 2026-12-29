@@ -27,4 +27,6 @@ All windows are UTC and half-open: `weekly` is ISO Monday 00:00:00Z through Sund
 
 Reuse `/leaderboards/me/visibility`: default hidden; only screened adults who opt in can appear. Exclude under-18 and unknown-age accounts, and either-direction safety blocks, before ranking and pagination. Return no private session biometrics, raw location, or home court. Leaving removes the entry; changing visibility also removes it from others' results. Challenge ranks do not change [Courtside Elo](0007-courtside-rating.md); the existing `/leaderboards` remains the skill board. See the [OpenAPI contract](../api/openapi.yaml) for discovery, enrollment and ranks.
 
+Enable and force PostgreSQL row-level security (RLS) on challenge tables. Use `courtside_app` with transaction-local `app.current_user_id` for user-scoped reads and writes. Grant `courtside_service` only the policy and table access required for server-side score computation and rebuilds; never use it for client-scoped reads.
+
 **Founder gate:** Approve scoring, scope and tie-break rules before launch. **Security gate:** Approve enrollment visibility, consent and the aggregate fields shown; verify opt-out, age exclusion, blocking and removal on every page.

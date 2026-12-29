@@ -655,7 +655,9 @@ paths:
       description: >-
         Browse verified public courts for an active US city. Chicago is the default. A known non-active city returns an empty page;
         an unknown city returns 404. Supply lat, lng and radiusKm together for a distance filter.
-        Use a user-selected search point or expressly consented coarse location; do not retain or log that point.
+        Use a user-selected or expressly consented search point rounded on the client to two decimals; reject finer precision server-side.
+        Fetch results without browser navigation, and redact lat and lng at CDN, proxy and application layers before writing access logs, traces or analytics.
+        Do not retain, echo or include these coordinates in pagination links or tokens.
         hasOpenCourts only matches non-stale reports: true for an estimated open count above zero, false for an estimated zero.
         Unknown conditions are never treated as zero open courts.
       security: []
@@ -663,10 +665,10 @@ paths:
         - name: city
           in: query
           description: City slug from /public-courts/cities. Chicago is also accepted as an alias.
-          schema: { type: string, default: Chicago, minLength: 1 }
+          schema: { type: string, default: Chicago, minLength: 1, maxLength: 100 }
         - name: neighborhood
           in: query
-          schema: { type: string, minLength: 1 }
+          schema: { type: string, minLength: 1, maxLength: 120 }
         - name: surface
           in: query
           schema: { $ref: '#/components/schemas/PublicCourtSurface' }
@@ -681,10 +683,10 @@ paths:
           schema: { type: boolean }
         - name: lat
           in: query
-          schema: { type: number, minimum: -90, maximum: 90 }
+          schema: { $ref: '#/components/schemas/PublicCourtCoarseLatitude' }
         - name: lng
           in: query
-          schema: { type: number, minimum: -180, maximum: 180 }
+          schema: { $ref: '#/components/schemas/PublicCourtCoarseLongitude' }
         - name: radiusKm
           in: query
           schema: { type: number, exclusiveMinimum: 0, maximum: 50 }
@@ -742,7 +744,8 @@ paths:
       summary: Submit a current, firsthand park court observation
       description: >-
         Screened adult player only; reject minors and unknown ages. Require affirmative one-time location consent and
-        check that the coarse reported location is within 2 km of the facility. Do not persist, log or echo that location.
+        check that the reported location rounded to two decimals is within 2 km of the facility. Reject finer precision.
+        Do not persist, log or echo that location.
         Rate limit by account and court. Same-key retries must not create a second check-in.
         Use server receipt time; do not count flagged or moderated reports or fabricated or seeded observations.
         Count only the latest eligible report per player and facility in the current 60-minute window.
@@ -789,7 +792,10 @@ paths:
       operationId: listPublicCourtRuns
       tags: [Public Courts]
       summary: List upcoming or ongoing open-play runs with capacity and the viewer's membership
-      description: Screened adult player only. Run membership details are owner-only; return counts rather than a player roster.
+      description: >-
+        Screened adult player only. Exclude runs with an either-direction block between the viewer and the host or any
+        joined member before computing counts or paginating. Omitted runs are indistinguishable from absent runs.
+        Run membership details are owner-only; return counts rather than a player roster.
       parameters:
         - $ref: '#/components/parameters/PublicCourtId'
         - $ref: '#/components/parameters/CursorParam'
@@ -814,6 +820,8 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'PUBLIC_COURT_NOT_FOUND'
+        '429':
+          $ref: '#/components/responses/RateLimited'
     post:
       operationId: createPublicCourtRun
       tags: [Public Courts]
@@ -862,8 +870,10 @@ paths:
       tags: [Public Courts]
       summary: Join a run or enter its waitlist if full
       description: >-
-        Screened adult player only. Enforce maxPlayers, one membership per player/run, and check either-direction
-        blocks against joined players in the same transaction. Join immediately if space is available and no eligible
+        Screened adult player only. Enforce maxPlayers and one membership per player/run. Check either-direction
+        blocks against the host and joined members in the same transaction and before replaying a join result.
+        A blocked run returns the same 404 PUBLIC_COURT_RUN_NOT_FOUND as an absent run, without membership or capacity information.
+        Join immediately if space is available and no eligible
         player is ahead on the waitlist; otherwise waitlist the player. Return full and waitlisted when applicable, not an error.
         A retry does not duplicate membership or change queue order.
       parameters:
@@ -903,6 +913,7 @@ paths:
       description: >-
         Repeatable. Remove the viewer's membership. If a place opens on a nonterminal run, atomically promote the earliest
         eligible waiter by server enqueue time, then canonical player ID. Recheck age and blocks before promotion.
+        A viewer with no membership cannot distinguish a run hidden by a block from an absent run.
       parameters:
         - $ref: '#/components/parameters/PublicCourtId'
         - $ref: '#/components/parameters/PublicCourtRunId'
@@ -922,6 +933,8 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'PUBLIC_COURT_RUN_NOT_FOUND'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /public-courts/{courtId}/matchmaking:
     get:
       operationId: listPublicCourtHittingPartners
@@ -931,7 +944,8 @@ paths:
         Screened adult player only. Use Courtside matchmaking among opted-in adults who explicitly selected this park.
         Exclude the viewer, minors, unknown ages and blocks in either direction before scoring and pagination.
         Compare playstyles and like-for-like self-reported UTR or Courtside Elo where present.
-        If runId is present, apply that run's matchmaking criteria after verifying it belongs to this facility.
+        If runId is present, apply its matchmaking criteria only for a visible run in this facility.
+        A run hidden by a block returns 404 PUBLIC_COURT_RUN_NOT_FOUND just like an absent run.
         Never use check-in history or player GPS to infer park interest; never return location history or contact details.
       parameters:
         - $ref: '#/components/parameters/PublicCourtId'
@@ -2326,6 +2340,8 @@ paths:
         '403':
           $ref: '#/components/responses/Error'
           description: 'FORBIDDEN'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /challenges/{challengeId}:
     get:
       operationId: getChallenge
@@ -2355,6 +2371,8 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'CHALLENGE_NOT_FOUND'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /challenges/{challengeId}/enrollments:
     post:
       operationId: joinChallenge
@@ -2393,6 +2411,8 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
           description: 'CHALLENGE_ENROLLMENT_CLOSED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /challenges/{challengeId}/enrollments/me:
     delete:
       operationId: leaveChallenge
@@ -2420,6 +2440,8 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'CHALLENGE_NOT_FOUND'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /challenges/{challengeId}/leaderboard:
     get:
       operationId: getChallengeLeaderboard
@@ -2458,6 +2480,8 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
           description: 'CHALLENGE_NOT_FOUND'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /safety/blocks:
     get:
       operationId: listMySafetyBlocks
@@ -2647,7 +2671,7 @@ paths:
       tags: [AI Coach]
       summary: Revoke AI Coach clip analysis consent
       description: >-
-        Owner-only, even after age eligibility or entitlement changes. Atomically revoke current consent and fence grants, dispatch, retries, playback and result publication for jobs bound to it. Return success if no active grant remains. Revocation does not delete stored clips; use the clip or job deletion operation.
+        Owner-only, even after age eligibility or entitlement changes. Atomically revoke current consent, fence grants, dispatch, retries, playback and in-flight result writes for jobs bound to it, and enqueue a durable hard purge of the covered source and playback media, derived HUD and pose artifacts, and worker and provider copies. Return success if no active grant remains. Re-consent cannot restore access to revoked artifacts or allow old jobs to persist results.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2718,7 +2742,7 @@ paths:
       tags: [AI Coach]
       summary: Delete an owned AI Coach clip
       description: >-
-        Owner-only; allowed without active consent or entitlement. Immediately hide the clip and its jobs and invalidate upload and playback access. Atomically commit a deletion marker and durable purge of source media, associated inputs, jobs and feedback. Queued and in-flight work cannot restore deleted data.
+        Owner-only; allowed without active consent or entitlement. Immediately hide the clip and its jobs and invalidate upload and playback access. Atomically fence queued and in-flight writes and enqueue a durable hard purge of source and playback media, associated inputs, jobs, derived HUD and pose artifacts, and worker and provider copies. Queued and in-flight work cannot restore deleted data.
       parameters:
         - $ref: '#/components/parameters/UploadId'
         - $ref: '#/components/parameters/CsrfTokenHeader'
@@ -2754,10 +2778,11 @@ paths:
       summary: Renew private, seekable playback for a verified clip
       description: >-
         Owner-only; requires an eligible player, a succeeded job that has not been deleted, and current video and health consent covering the clip and job.
-        Issue a fresh short-lived signed HTTPS grant for the verified media bytes, not a placeholder.
+        Issue a fresh short-lived signed HTTPS grant only for verified media stripped server-side of EXIF, GPS and other nonessential container/stream metadata.
         At the returned URL, the media host authorizes every request, serves the full representation with HTTP 200,
         advertises Accept-Ranges: bytes and returns HTTP 206 Partial Content with Content-Range for a satisfiable single bytes range.
         An unsatisfiable byte range returns HTTP 416 with Content-Range indicating the total byte length.
+        Every signed media-host response, including 200 and 206, includes Cache-Control: private, no-store and X-Content-Type-Options: nosniff.
         Clients must not forward Courtside credentials to the media host. Grant expiry, clip or associated job deletion,
         or consent revocation prevents subsequent playback requests, including Range requests.
       parameters:
@@ -2798,7 +2823,7 @@ paths:
       tags: [AI Coach]
       summary: Admit an uploaded clip for analysis
       description: >-
-        Requires an eligible screened adult player, current server-recorded video and health consent, and a completed owned upload. Before admission, verify actual MIME type, byte size and duration, probe the video container and codecs against the allowlist, and pin the verified stored version. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. Recheck consent before dispatch, each retry and result publication. Revocation suppresses in-flight results even if consent is later granted again. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. A limit rejection admits no job and consumes no quota or spend reservation. After the indicated delay, retry with the same key and upload if still valid; if the upload expired, start over with a new upload and key.
+        Requires an eligible screened adult player, current server-recorded video and health consent, and a completed owned upload. Before admission, verify actual MIME type, byte size and duration, and probe the video container and codecs against the allowlist. Strip EXIF, GPS and other nonessential container/stream metadata server-side before writing playback storage or dispatching the CV/AI worker. Pin the sanitized object version for analysis and playback; never dispatch or serve the raw upload. Atomically record the job, idempotency outcome, tier quota and worst-case spend reservation, and enqueue outbox. Recheck consent before dispatch, each retry and result publication. Revocation suppresses in-flight results even if consent is later granted again. The same upload cannot start another job or charge quota twice; return its existing job to the eligible owner. A limit rejection admits no job and consumes no quota or spend reservation. After the indicated delay, retry with the same key and upload if still valid; if the upload expired, start over with a new upload and key.
       parameters:
         - $ref: '#/components/parameters/CsrfTokenHeader'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -3762,6 +3787,7 @@ components:
           description: Opaque token for the next page, or null when there are no more results.
     PublicCourtCitySlug:
       type: string
+      maxLength: 100
       pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
       description: Stable nationwide city slug, such as chicago, new-york-city or san-francisco.
     PublicCourtCityStatus:
@@ -3772,7 +3798,7 @@ components:
       required: [citySlug, city, state, cityStatus, timezone]
       properties:
         citySlug: { $ref: '#/components/schemas/PublicCourtCitySlug' }
-        city: { type: string, minLength: 1 }
+        city: { type: string, minLength: 1, maxLength: 100 }
         state: { type: string, pattern: '^[A-Z]{2}$', description: US postal abbreviation. }
         cityStatus: { $ref: '#/components/schemas/PublicCourtCityStatus' }
         timezone: { $ref: '#/components/schemas/Timezone' }
@@ -3797,17 +3823,27 @@ components:
     PublicCourtCrowdedness:
       type: string
       enum: [empty, light, moderate, busy, full]
+    PublicCourtCoarseLatitude:
+      type: number
+      minimum: -90
+      maximum: 90
+      multipleOf: 0.01
+    PublicCourtCoarseLongitude:
+      type: number
+      minimum: -180
+      maximum: 180
+      multipleOf: 0.01
     PublicCourt:
       type: object
       required: [id, parkName, city, citySlug, cityStatus, timezone, neighborhood, lat, lng, courtCount, surface, venueType, lit, lightsOffLocalTime, access, amenities, maxGroupRunPlayers, sourceUrl, verifiedAt, liveStatus]
       properties:
         id: { type: string, format: uuid }
         parkName: { type: string, minLength: 1 }
-        city: { type: string, minLength: 1 }
+        city: { type: string, minLength: 1, maxLength: 100 }
         citySlug: { $ref: '#/components/schemas/PublicCourtCitySlug' }
         cityStatus: { type: string, const: active }
         timezone: { $ref: '#/components/schemas/Timezone' }
-        neighborhood: { type: [string, 'null'], minLength: 1 }
+        neighborhood: { type: [string, 'null'], minLength: 1, maxLength: 120 }
         lat: { type: number, minimum: -90, maximum: 90, description: Public facility latitude only. }
         lng: { type: number, minimum: -180, maximum: 180, description: Public facility longitude only. }
         courtCount: { type: integer, minimum: 1 }
@@ -3833,7 +3869,7 @@ components:
             water: { type: [boolean, 'null'], description: Null if unknown. }
             practiceWall: { type: [boolean, 'null'], description: Null if unknown. }
             parking: { type: [boolean, 'null'], description: Null if unknown. }
-        maxGroupRunPlayers: { type: [integer, 'null'], minimum: 2, description: Configured group run ceiling; null when custom group runs are not enabled. }
+        maxGroupRunPlayers: { type: [integer, 'null'], minimum: 2, maximum: 32, description: Configured group run ceiling; null when custom group runs are not enabled. }
         sourceUrl: { type: string, format: uri, pattern: '^https://', description: Official public directory source. }
         verifiedAt: { type: string, format: date-time, description: Last directory verification time. }
         liveStatus: { $ref: '#/components/schemas/PublicCourtLiveStatusOrNone' }
@@ -3857,10 +3893,10 @@ components:
         least playable in the order unplayable, wet, damp, dry. Use the union of reported issues and the most frequent
         crowdedness, breaking ties toward the busiest level. These observations are estimates, not guaranteed availability.
       properties:
-        openCourts: { type: integer, minimum: 0, description: Estimated count, no greater than the facility's court count. }
-        waitMinutes: { type: integer, minimum: 0, description: Estimated wait in minutes. }
+        openCourts: { type: integer, minimum: 0, maximum: 100, description: Estimated count, no greater than the facility's court count. }
+        waitMinutes: { type: integer, minimum: 0, maximum: 240, description: Estimated wait in minutes. }
         surfaceCondition: { $ref: '#/components/schemas/PublicCourtSurfaceCondition' }
-        courtIssues: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/PublicCourtIssue' } }
+        courtIssues: { type: array, maxItems: 5, uniqueItems: true, items: { $ref: '#/components/schemas/PublicCourtIssue' } }
         crowdedness: { $ref: '#/components/schemas/PublicCourtCrowdedness' }
         checkInCountLast60m: { type: integer, minimum: 1, description: Number of distinct eligible reports used. }
         lastCheckInAt: { type: string, format: date-time, description: Newest eligible server receipt time rounded down to a 15-minute UTC bucket. }
@@ -3869,11 +3905,12 @@ components:
       type: object
       required: [openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness]
       properties:
-        openCourts: { type: integer, minimum: 0, description: Reported available courts, no greater than the facility's court count. }
-        waitMinutes: { type: integer, minimum: 0, description: Firsthand estimate in minutes. }
+        openCourts: { type: integer, minimum: 0, maximum: 100, description: Reported available courts, no greater than the facility's court count. }
+        waitMinutes: { type: integer, minimum: 0, maximum: 240, description: Firsthand estimate in minutes. }
         surfaceCondition: { $ref: '#/components/schemas/PublicCourtSurfaceCondition' }
         courtIssues:
           type: array
+          maxItems: 5
           uniqueItems: true
           description: Issues observed firsthand; pass an empty array if none were observed.
           items: { $ref: '#/components/schemas/PublicCourtIssue' }
@@ -3890,10 +3927,10 @@ components:
               type: object
               additionalProperties: false
               required: [lat, lng]
-              description: Round to two decimal places on device before submitting; never submit exact user location.
+              description: Round to two decimal places on device before submitting. The server rejects finer precision; never submit exact user location.
               properties:
-                lat: { type: number, minimum: -90, maximum: 90 }
-                lng: { type: number, minimum: -180, maximum: 180 }
+                lat: { $ref: '#/components/schemas/PublicCourtCoarseLatitude' }
+                lng: { $ref: '#/components/schemas/PublicCourtCoarseLongitude' }
       unevaluatedProperties: false
     PublicCourtCheckIn:
       allOf:
@@ -3919,8 +3956,8 @@ components:
       required: [min, max]
       description: Inclusive bounds. Max must not be less than min; use only the named rating scale.
       properties:
-        min: { type: number }
-        max: { type: number }
+        min: { type: number, minimum: 0, maximum: 4000 }
+        max: { type: number, minimum: 0, maximum: 4000 }
     PublicCourtMatchmakingCriteria:
       type: object
       additionalProperties: false
@@ -3928,7 +3965,11 @@ components:
       properties:
         playstyle: { $ref: '#/components/schemas/PublicCourtPlaystyle' }
         eloRange: { $ref: '#/components/schemas/PublicCourtRatingRange' }
-        utrRange: { $ref: '#/components/schemas/PublicCourtRatingRange' }
+        utrRange:
+          $ref: '#/components/schemas/PublicCourtRatingRange'
+          properties:
+            min: { type: number, minimum: 1, maximum: 16.5 }
+            max: { type: number, minimum: 1, maximum: 16.5 }
     PublicCourtRunFormat:
       type: string
       enum: [singles, doubles, group]
@@ -3938,7 +3979,7 @@ components:
       required: [format, maxPlayers, startsAt, endsAt]
       properties:
         format: { $ref: '#/components/schemas/PublicCourtRunFormat' }
-        maxPlayers: { type: integer, minimum: 2, description: Must equal 2 for singles or 4 for doubles. For group, must not exceed the facility's configured group-run ceiling. }
+        maxPlayers: { type: integer, minimum: 2, maximum: 32, description: Must equal 2 for singles or 4 for doubles. For group, must not exceed the facility's configured group-run ceiling. }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         matchmakingCriteria: { $ref: '#/components/schemas/PublicCourtMatchmakingCriteria' }
@@ -3962,7 +4003,7 @@ components:
         id: { type: string, format: uuid }
         courtId: { type: string, format: uuid }
         format: { $ref: '#/components/schemas/PublicCourtRunFormat' }
-        maxPlayers: { type: integer, minimum: 2 }
+        maxPlayers: { type: integer, minimum: 2, maximum: 32 }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         status:
@@ -4570,10 +4611,12 @@ components:
         poseFrames:
           type: array
           minItems: 1
+          maxItems: 3600
           description: One record per decoded playback frame in frameIndex order; length equals videoMetadata.frameCount.
           items: { $ref: '#/components/schemas/ClipPoseFrame' }
         strokePhases:
           type: array
+          maxItems: 256
           description: Detected events in frame order; empty if no phase can be determined.
           items: { $ref: '#/components/schemas/ClipStrokePhase' }
         biomechanics: { $ref: '#/components/schemas/ClipBiomechanics' }
@@ -4585,7 +4628,7 @@ components:
         fps: { type: number, exclusiveMinimum: 0, description: Average frames per second; use timestamps rather than FPS for seeking. }
         width: { type: integer, minimum: 1, description: Display width in pixels after applying orientation. }
         height: { type: integer, minimum: 1, description: Display height in pixels after applying orientation. }
-        frameCount: { type: integer, minimum: 1 }
+        frameCount: { type: integer, minimum: 1, maximum: 3600 }
         supportsByteRanges: { type: boolean, const: true }
     ClipPoseFrame:
       type: object

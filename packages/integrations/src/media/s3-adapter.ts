@@ -167,9 +167,12 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     });
   }
 
-  async createPresignedPlayback(key: string, { ttlSeconds, contentType = "video/mp4", versionId }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
+  async createPresignedPlayback(
+    key: string, { ttlSeconds, contentType = "video/mp4", versionId, etag }: VideoPlaybackOptions = {},
+  ): Promise<VideoStorageGrant> {
     assertAllowedVideoMimeType(contentType);
-    return this.presign("GET", key, ttlSeconds, {}, {
+    const headers: VideoStorageGrant["headers"] = etag !== undefined ? { "If-Match": etag } : {};
+    return this.presign("GET", key, ttlSeconds, headers, {
       "response-cache-control": "private, no-store",
       "response-content-type": contentType,
       "response-content-disposition": "inline",

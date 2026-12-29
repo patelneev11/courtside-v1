@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { IntegrationError } from "../resilience.js";
@@ -116,7 +116,7 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
 
   async createPresignedPlayback(key: string, { ttlSeconds, etag }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
     assertSafeStorageKey(key);
-    return this.signGrant({ key, method: "GET", expiresAt: this.expiry(ttlSeconds), ...(etag ? { etag } : {}) }, {});
+    return this.signGrant({ key, method: "GET", expiresAt: this.expiry(ttlSeconds), ...(etag !== undefined ? { etag } : {}) }, {});
   }
 
   verifySignedGrant(url: string | URL, method: VideoStorageGrant["method"]): LocalVideoGrantClaims {
@@ -214,8 +214,6 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     let published = false;
     try {
       const info = await writeBlob(tempBlob);
-      await rename(tempBlob, blobPath);
-      blobRenamed = true;
       const sidecar: LocalSidecar = { blobName, contentType, ...info };
       await writeFile(tempMetadata, JSON.stringify(sidecar), { flag: "wx", mode: 0o600 });
       await this.mutate(key, async () => {
@@ -226,6 +224,8 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
             if (!isMissing(error)) throw error;
           });
         }
+        await rename(tempBlob, blobPath);
+        blobRenamed = true;
         await rename(tempMetadata, metadataPath);
         published = true;
         if (previousPath) await unlinkIfPresent(previousPath);
@@ -337,12 +337,16 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     });
   }
 
-  async openRangeStream(key: string, rangeHeader?: string, etag?: string): Promise<VideoRangeStream> {
+  async openRangeStream(key: string, rangeHeader?: string, { etag }: { etag?: string } = {}): Promise<VideoRangeStream> {
     const object = await this.openObject(key);
     if (!object) throw this.notFound();
     const { metadata, file } = object;
     try {
-      if (etag !== undefined && etag !== metadata.etag) throw this.notFound();
+      if (etag !== undefined && etag !== metadata.etag) {
+        throw new IntegrationError({
+          code: "video_version_mismatch", provider: "local-media", userMessage: "The video does not match the requested version.",
+        });
+      }
       const { status, headers, start, end } = parseHttpRange(rangeHeader, metadata.sizeBytes);
       const stream = end < start ? null : file.createReadStream({ start, end });
       if (!stream) await file.close();
@@ -358,10 +362,16 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     return this.mutate(key, async () => {
       const root = await this.storageRoot();
       if (!root) return { key, deleted: false };
-      const { metadataPath } = this.paths(key, root);
+      const { prefix, metadataPath } = this.paths(key, root);
       const previous = await this.readSidecar(key, root, false);
-      if (previous) await unlinkIfPresent(resolve(root, previous.blobName));
-      return { key, deleted: await unlinkIfPresent(metadataPath) };
+      let deleted = previous ? await unlinkIfPresent(resolve(root, previous.blobName)) : false;
+      for (const name of await readdir(root)) {
+        if (name === `${prefix}.video` || (name.startsWith(`${prefix}.`) && name.endsWith(".video"))) {
+          if (await unlinkIfPresent(resolve(root, name))) deleted = true;
+        }
+      }
+      if (await unlinkIfPresent(metadataPath)) deleted = true;
+      return { key, deleted };
     });
   }
 

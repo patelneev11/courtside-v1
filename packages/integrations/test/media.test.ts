@@ -207,6 +207,29 @@ describe("local video storage", () => {
     }
   });
 
+  it("hard-deletes current, superseded, orphaned and legacy blobs without touching other keys", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      await adapter.writeUpload(key, mp4, { contentType });
+      const other = await adapter.writeUpload("different-key", mp4, { contentType });
+      const prefix = createHash("sha256").update(key).digest("hex");
+      const superseded = join(rootDir, `${prefix}.superseded.video`);
+      await writeFile(superseded, webm);
+      await writeFile(join(rootDir, `${prefix}.video`), mp4);
+      await expect(adapter.hardDelete(key)).resolves.toEqual({ key, deleted: true });
+      expect((await readdir(rootDir)).filter((name) => name.startsWith(prefix))).toEqual([]);
+      expect(await adapter.headObject(other.key)).toEqual(other);
+
+      await writeFile(superseded, webm);
+      await expect(adapter.hardDelete(key)).resolves.toEqual({ key, deleted: true });
+      await expect(adapter.hardDelete(key)).resolves.toEqual({ key, deleted: false });
+      expect(await readdir(rootDir)).toHaveLength(2);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
   it("streams bytes in chunks, binds playback to the verified ETag, and removes superseded blobs", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
     try {
@@ -218,10 +241,12 @@ describe("local video storage", () => {
       expect(file).toEqual({ key, contentType: "video/webm", sizeBytes: webm.length, etag });
       const grant = await adapter.createPresignedPlayback(key, { etag });
       expect(adapter.verifySignedGrant(grant.url, "GET")).toMatchObject({ etag });
-      expect(await buffer((await adapter.openRangeStream(key, undefined, etag)).stream!)).toEqual(webm);
+      expect(await buffer((await adapter.openRangeStream(key, undefined, { etag })).stream!)).toEqual(webm);
       await adapter.writeUpload(key, mp4, { contentType });
       expect(await readdir(rootDir)).toHaveLength(2);
-      await expect(adapter.openRangeStream(key, undefined, etag)).rejects.toMatchObject({ code: "video_not_found" });
+      await expect(adapter.openRangeStream(key, undefined, { etag })).rejects.toMatchObject({
+        code: "video_version_mismatch", provider: "local-media",
+      });
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
@@ -455,6 +480,17 @@ describe("S3 video storage", () => {
     expect(Object.fromEntries(new URL(grant.url).searchParams)).toMatchObject({
       versionId, "response-content-type": "video/webm", "response-content-disposition": "inline",
     });
+  });
+
+  it("signs If-Match and versionId together or an ETag alone for playback", async () => {
+    const adapter = new S3VideoStorageAdapter(options);
+    for (const versionId of ["verified-version+/=", undefined]) {
+      const grant = await adapter.createPresignedPlayback(key, { versionId, etag: '"verified"' });
+      const query = new URL(grant.url).searchParams;
+      expect(grant.headers).toEqual({ "If-Match": '"verified"' });
+      expect(query.get("versionId")).toBe(versionId ?? null);
+      expect(query.get("X-Amz-SignedHeaders")).toBe("host;if-match");
+    }
   });
 
   it("rejects missing identities, spoofed bytes, oversized ranges and absent objects on verification", async () => {

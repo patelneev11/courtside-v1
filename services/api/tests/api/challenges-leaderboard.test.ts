@@ -100,7 +100,9 @@ it("exposes only contracted challenge definitions and repeatable enrollments", a
     expect(await request(alice, enrollment, 200, "POST")).toEqual(joined);
     await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
     await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
-    expect(Date.parse((await request(alice, enrollment, 200, "POST")).joinedAt)).toBeGreaterThan(Date.parse(joined.joinedAt));
+    const rejoined = await request(alice, enrollment, 200, "POST", undefined, "join");
+    expect(Date.parse(rejoined.joinedAt)).toBeGreaterThan(Date.parse(joined.joinedAt));
+    expect(await request(alice, enrollment, 200, "POST")).toEqual(rejoined);
   });
 });
 
@@ -228,7 +230,8 @@ it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activ
     }
     await setup.query("UPDATE app.users SET age_screened_at=NULL WHERE id=$1", [unknown.id]);
     await boot(async (request) => {
-      expect(await request(alice, enrollment, 200, "POST", undefined, "join")).toEqual(joined);
+      expect(await request(alice, enrollment, 200, "POST", undefined, "join"))
+        .toEqual({ challengeId: joined.challengeId, joinedAt: bounds.startsAt });
       expect(await request(alice, path + "/leaderboard")).toEqual({
         items: [{ rank: 1, playerId: alice.id, displayName: "Alice", score: 1.5, unit: "hours", achievedAt: qualified, verifiedActivityCount: 0 }],
         nextCursor: null, myEntry: { rank: 1, playerId: alice.id, displayName: "Alice", score: 1.5, unit: "hours", achievedAt: qualified, verifiedActivityCount: 0 },
@@ -247,6 +250,9 @@ it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activ
       await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
       await request(alice, enrollment + "/me", 204, "DELETE", undefined, null);
       expect(await request(alice, path + "/leaderboard")).toEqual(boardEmpty);
+      const rejoined = await request(alice, enrollment, 200, "POST", undefined, "join");
+      expect(Date.parse(rejoined.joinedAt)).toBeGreaterThan(Date.parse(bounds.startsAt));
+      expect(await request(alice, enrollment, 200, "POST")).toEqual(rejoined);
     });
   } finally {
     await setup.query("DELETE FROM app.challenges WHERE id=ANY($1::uuid[])", [[challengeId, winsId]]);

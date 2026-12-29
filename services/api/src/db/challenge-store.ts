@@ -32,6 +32,7 @@ export function matchesChallenge(challenge: Challenge, filters: ChallengeFilters
 export interface ChallengeStore {
   list(filters: ChallengeFilters, now: Date): Stored<Challenge[]>;
   get(id: string): Stored<Challenge | undefined>;
+  enrollment(id: string, actor: string): Stored<Enrollment | undefined>;
   join(id: string, actor: string, now: Date): Stored<Enrollment>;
   leave(id: string, actor: string): Stored<void>;
   participants(id: string): Stored<{ playerId: string; joinedAt: Date }[]>;
@@ -50,6 +51,11 @@ export class MemoryChallengeStore implements ChallengeStore {
   }
 
   get(id: string) { return this.challenges.get(id); }
+
+  enrollment(id: string, actor: string) {
+    const joinedAt = this.members.get(id)?.get(actor);
+    return joinedAt && { challengeId: id, joinedAt: joinedAt.toISOString() };
+  }
 
   join(id: string, actor: string, now: Date) {
     const challenge = this.get(id);

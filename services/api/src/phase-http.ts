@@ -48,7 +48,7 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
   return async (
     ctx: Context, input: unknown, execute: (scope: string) => Reply | Promise<Reply>,
     options: { limited?: boolean; unkeyed?: boolean; authorize?: (replay?: Reply) => void | Promise<void>;
-      referenceOnly?: boolean; restore?: (receipt: Reply) => Promise<Reply>; rateLimit?: (actor: string) => number } = {},
+      referenceOnly?: boolean; restore?: (receipt: Reply) => Promise<Reply | undefined>; rateLimit?: (actor: string) => number } = {},
   ) => {
     const admit = () => {
       if (!options.limited) return;
@@ -80,7 +80,11 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
           throw new ApiError("IDEMPOTENCY_CONFLICT");
         }
         if (!receipt.response) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
-        return store.atomic && options.restore ? options.restore(receipt.response) : receipt.response;
+        if (!options.restore || (options.referenceOnly && !store.atomic)) return receipt.response;
+        const restored = await options.restore(receipt.response);
+        if (restored) return restored;
+        admit();
+        return execute(scope);
       }
       admit();
       const reservation = store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });

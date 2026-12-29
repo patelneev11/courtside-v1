@@ -43,6 +43,14 @@ export class PostgresChallengeStore implements ChallengeStore {
     return row && toChallenge(row);
   }
 
+  async enrollment(id: string, actor: string) {
+    if (!await this.get(id)) throw new ApiError("CHALLENGE_NOT_FOUND");
+    const { rows: [row] } = await phaseAsUser(this.appPool, actor, (db) => db.query<{ created_at: Date }>(
+      "SELECT created_at FROM app.challenge_participants WHERE challenge_id = $1 AND player_id = $2", [id, actor],
+    ));
+    return row && { challengeId: id, joinedAt: row.created_at.toISOString() };
+  }
+
   async join(id: string, actor: string, now: Date) {
     if (!await this.get(id)) throw new ApiError("CHALLENGE_NOT_FOUND");
     return phaseAsUser(this.appPool, actor, async (db) => {

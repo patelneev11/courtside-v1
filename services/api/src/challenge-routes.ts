@@ -32,7 +32,13 @@ export function challengeRoutes(store: ChallengeStore, activity: ActivityStore,
     route("POST", "/challenges/:id/enrollments", (ctx, rawId) => {
       const id = parse(uuid, rawId).toLowerCase();
       return mutate(ctx, null, async () => ok(await store.join(id, ctx.actor.id, new Date())),
-        { limited: true, authorize: () => requireAdult(ctx.actor, "MINOR_LEADERBOARD_RESTRICTED") });
+        {
+          limited: true, authorize: () => requireAdult(ctx.actor, "MINOR_LEADERBOARD_RESTRICTED"),
+          restore: async () => {
+            const enrollment = await store.enrollment(id, ctx.actor.id);
+            return enrollment && ok(enrollment);
+          },
+        });
     }),
     route("DELETE", "/challenges/:id/enrollments/me", (ctx, rawId) => {
       const id = parse(uuid, rawId).toLowerCase();

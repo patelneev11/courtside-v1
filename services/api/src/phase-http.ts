@@ -47,9 +47,22 @@ const receiptLifetimeMs = 24 * 60 * 60 * 1000;
 export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => number) {
   return async (
     ctx: Context, input: unknown, execute: (scope: string) => Reply | Promise<Reply>,
-    options: { limited?: boolean; authorize?: (replay?: Reply) => void | Promise<void>;
+    options: { limited?: boolean; unkeyed?: boolean; authorize?: (replay?: Reply) => void | Promise<void>;
       referenceOnly?: boolean; restore?: (receipt: Reply) => Promise<Reply>; rateLimit?: (actor: string) => number } = {},
   ) => {
+    const admit = () => {
+      if (!options.limited) return;
+      const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
+      if (retry) {
+        ctx.response.setHeader("Retry-After", retry);
+        throw new ApiError("RATE_LIMITED");
+      }
+    };
+    if (options.unkeyed) {
+      await options.authorize?.();
+      admit();
+      return execute("");
+    }
     const key = ctx.request.headers["idempotency-key"];
     if (typeof key !== "string" || !key.length || key.length > 255) throw new ApiError("VALIDATION_ERROR");
     const now = Date.now();
@@ -69,13 +82,7 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
         if (!receipt.response) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
         return store.atomic && options.restore ? options.restore(receipt.response) : receipt.response;
       }
-      if (options.limited) {
-        const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
-        if (retry) {
-          ctx.response.setHeader("Retry-After", retry);
-          throw new ApiError("RATE_LIMITED");
-        }
-      }
+      admit();
       const reservation = store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });
       if (reservation) await reservation;
       try {

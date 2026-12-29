@@ -104,6 +104,23 @@ it("exposes only contracted challenge definitions and repeatable enrollments", a
   });
 });
 
+it("rate-limits fresh enrollment keys and keyless withdrawals without charging for replays", async () => {
+  const auth = new MemoryAuthStore();
+  const [alice, bob] = await Promise.all([actor(auth, "Alice"), actor(auth, "Bob")]);
+  const challenge: Challenge = { id: randomUUID(), name: "Sessions", scope: "public", type: "sessions_count",
+    window: "custom", ...active() };
+  const server = createApiServer({ store: auth, challenges: new MemoryChallengeStore([challenge]),
+    origin: "https://challenges.example.test", authSecret: randomUUID(), activityRateLimit: { perActor: 1, windowMs: 60_000 } });
+  await serve(server, async (request) => {
+    const path = `/challenges/${challenge.id}/enrollments`;
+    const joined = await request(alice, path, 200, "POST", undefined, "join");
+    expect(await request(alice, path, 200, "POST", undefined, "join")).toEqual(joined);
+    expect(await request(alice, path, 429, "POST")).toMatchObject(error("RATE_LIMITED"));
+    await request(bob, path + "/me", 204, "DELETE", undefined, null);
+    expect(await request(bob, path + "/me", 429, "DELETE", undefined, null)).toMatchObject(error("RATE_LIMITED"));
+  });
+});
+
 it("bounds session writes, rejects overlaps and rate-limits sessions and visibility", async () => {
   const auth = new MemoryAuthStore();
   const player = await actor(auth, "Player");

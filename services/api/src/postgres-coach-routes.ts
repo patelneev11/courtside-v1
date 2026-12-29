@@ -99,7 +99,8 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
         await store.lock(ctx.actor.id);
         const grant = await store.requireConsent(ctx.actor.id);
         if (clipVideo) {
-          await store.ownedClip(ctx.actor.id, uploadId, grant);
+          const clip = await store.ownedClip(ctx.actor.id, uploadId, grant);
+          if (clip.expires_at && +clip.expires_at <= Date.now()) throw new ApiError("CLIP_UPLOAD_EXPIRED");
           if (!await clipVideo.headObject(uploadId)) throw new ApiError("CLIP_UPLOAD_INCOMPLETE");
         }
         if (replay) {

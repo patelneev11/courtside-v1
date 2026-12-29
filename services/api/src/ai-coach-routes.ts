@@ -157,8 +157,8 @@ export function coachRoutes(
       route("DELETE", "/ai-coach/clips/:id", (ctx, id) => {
         const uploadId = parse(uuid, id).toLowerCase();
         return mutate(ctx, null, async () => {
-          store.deleteClip(uploadId);
           await clipVideo?.hardDelete(uploadId);
+          store.deleteClip(uploadId);
           return noContent;
         }, { authorize: (replay) => { ownedClip(store, ctx.actor.id, uploadId, replay); } });
       }),

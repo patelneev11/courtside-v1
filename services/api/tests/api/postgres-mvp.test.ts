@@ -270,6 +270,10 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       await app.pools[2].query("UPDATE app.clips SET expires_at = now() - interval '1 second' WHERE id = $1", [upload.id]);
       const expired = await expectStatus(await fetch(url, malformed), 404);
       expect(await expired.json()).toMatchObject({ error: { code: "CLIP_UPLOAD_NOT_FOUND" } });
+      const admission = await expectStatus(await fetch(`${app.base}/ai-coach/jobs`, {
+        method: "POST", headers: headers(), body: JSON.stringify({ uploadId: upload.id }),
+      }), 409);
+      expect(await admission.json()).toMatchObject({ error: { code: "CLIP_UPLOAD_EXPIRED" } });
     } finally {
       await app.close();
     }

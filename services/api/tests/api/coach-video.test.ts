@@ -91,6 +91,18 @@ async function setup(withWorker: boolean) {
 }
 
 describe("AI Coach video HTTP flow", () => {
+  it("retries hard deletion after a temporary blob-storage error", async () => {
+    const { api, clipVideo, put, upload } = await setup(false);
+    const clip = await upload();
+    expect((await put(clip.uploadUrl)).status).toBe(204);
+    vi.spyOn(clipVideo, "hardDelete").mockRejectedValueOnce(new Error("Temporary storage error"));
+    const remove = () => api(`/api/v1/ai-coach/clips/${clip.id}`, "DELETE");
+    expect((await remove()).status).toBe(500);
+    expect(await clipVideo.headObject(clip.id)).not.toBeNull();
+    expect((await remove()).status).toBe(204);
+    expect(await clipVideo.headObject(clip.id)).toBeNull();
+  });
+
   it("sends uploaded bytes to the worker and serves private, ranged, expiring playback", async () => {
     const { api, base, clipVideo, grant, id, local, origin, put, receive, upload } = await setup(true);
     const clip = await upload();

@@ -273,6 +273,36 @@ describe("S3 video storage", () => {
     }
   });
 
+  it.each([
+    new Date("2026-02-01T20:15:17.600Z"),
+    "2026-02-01T20:15:17.600Z",
+    Date.parse("2026-02-01T20:15:17.600Z"),
+  ])("caps both grants to the credential session (%s)", async (sessionExpiresAt) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-02-01T20:15:12.875Z"));
+    const adapter = new S3VideoStorageAdapter({ ...options, sessionExpiresAt });
+    const upload = await adapter.createPresignedUpload(key, { contentType: "video/mp4", sizeBytes: 123 });
+    const playback = await adapter.createPresignedPlayback(key);
+    for (const grant of [upload, playback]) {
+      expect(new URL(grant.url).searchParams.get("X-Amz-Expires")).toBe("4");
+      expect(grant.expiresAt).toBe("2026-02-01T20:15:16.000Z");
+    }
+    const shorter = await adapter.createPresignedPlayback(key, { ttlSeconds: 2 });
+    expect(new URL(shorter.url).searchParams.get("X-Amz-Expires")).toBe("2");
+  });
+
+  it.each(["2026-02-01T20:15:10Z", "2026-02-01T20:15:13Z", "invalid"])(
+    "rejects grants without a full second of a valid credential session (%s)",
+    async (sessionExpiresAt) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-02-01T20:15:12.875Z"));
+      const adapter = new S3VideoStorageAdapter({ ...options, sessionExpiresAt });
+      const error = { code: "session_expired", provider: "s3-media" };
+      await expect(adapter.createPresignedUpload(key, { contentType: "video/mp4", sizeBytes: 123 })).rejects.toMatchObject(error);
+      await expect(adapter.createPresignedPlayback(key)).rejects.toMatchObject(error);
+    },
+  );
+
   it("deletes all pages of versions for the exact key, followed by delete markers", async () => {
     const versionedKey = "users/user-1/clip & %.mp4";
     const xmlKey = "users/user-1/clip &amp; %.mp4";

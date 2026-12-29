@@ -18,6 +18,7 @@ export interface S3VideoStorageOptions {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken?: string;
+  sessionExpiresAt?: Date | string | number;
   allowInsecureLocalEndpoint?: boolean;
   fetch?: typeof fetch;
   retry?: Omit<RetryOptions, "provider">;
@@ -202,7 +203,19 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     const url = this.objectUrl(key);
     const now = new Date();
     const context = this.signingContext(now);
-    const expires = grantTtlSeconds(ttlSeconds, 604800);
+    let expires = grantTtlSeconds(ttlSeconds, 604800);
+    const sessionExpiry = this.options.sessionExpiresAt;
+    if (sessionExpiry !== undefined) {
+      const expiresAtMs = typeof sessionExpiry === "number" ? sessionExpiry
+        : typeof sessionExpiry === "string" ? Date.parse(sessionExpiry) : sessionExpiry.getTime();
+      const remainingSeconds = Math.floor((expiresAtMs - now.getTime()) / 1000);
+      if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) {
+        throw new IntegrationError({
+          code: "session_expired", provider, userMessage: "The video storage session is expired or invalid.",
+        });
+      }
+      expires = Math.min(expires, remainingSeconds);
+    }
     const canonical = this.canonicalHeaders(url, headers);
     const query: Record<string, string> = {
       ...responseQuery,

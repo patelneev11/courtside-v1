@@ -10,7 +10,7 @@ import { Feedback, useResource } from "./Phase2";
 import "./phase2.css";
 
 const navigation = [
-  ["Home", "/home"], ["Book", "/book"], ["Challenges", "/play"], ["AI Coach", "/ai-coach"],
+  ["Home", "/home"], ["Book", "/book"], ["Public Courts", "/public-courts"], ["Challenges", "/play"], ["AI Coach", "/ai-coach"],
   ["Feed", "/feed"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
 ] as const;
 
@@ -25,7 +25,7 @@ export function AppNav({ account }: { account: Account }) {
     <nav aria-label="Main navigation" className="cs-nav">
       <ul>
         {navigation.filter(([, href]) => (href !== "/coach" || isCoach) &&
-          ((href !== "/play" && href !== "/feed") || isPlayer)).map(([name, href]) => {
+          ((href !== "/play" && href !== "/feed" && href !== "/public-courts") || isPlayer)).map(([name, href]) => {
           const current = pathname === href || pathname.startsWith(href + "/") ||
             (href === "/book" && (pathname.startsWith("/coaches") || pathname.startsWith("/bookings")));
           return <li key={href}><Link href={href} aria-current={current ? "page" : undefined}>{name}</Link></li>;

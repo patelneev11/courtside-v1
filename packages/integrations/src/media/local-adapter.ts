@@ -3,7 +3,6 @@ import { constants } from "node:fs";
 import { mkdir, open, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { IntegrationError } from "../resilience.js";
 import { grantTtlSeconds } from "./expiry.js";
 import { parseHttpRange } from "./range.js";
@@ -128,11 +127,23 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
   async writeUpload(key: string, data: Uint8Array, { contentType, maxBytes }: LocalVideoWriteOptions): Promise<VideoObjectMetadata> {
     validateVideoSize(data.byteLength, maxBytes);
     const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    validateVideoMagicBytes(bytes, contentType);
-    const etag = createHash("sha256").update(bytes).digest("hex");
+    assertAllowedVideoMimeType(contentType);
     return this.commitUpload(key, contentType, async (path) => {
       await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
-      return { sizeBytes: bytes.byteLength, etag };
+      const file = await openStorageFile(path);
+      try {
+        const hash = createHash("sha256");
+        const header = Buffer.alloc(Math.min(bytes.byteLength, VIDEO_HEADER_BYTES));
+        let headerBytes = 0;
+        for await (const chunk of file.createReadStream({ autoClose: false })) {
+          hash.update(chunk);
+          if (headerBytes < header.length) headerBytes += chunk.copy(header, headerBytes);
+        }
+        validateVideoMagicBytes(header.subarray(0, headerBytes), contentType);
+        return { sizeBytes: bytes.byteLength, etag: hash.digest("hex") };
+      } finally {
+        await file.close();
+      }
     });
   }
 
@@ -145,7 +156,8 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
       let headerBytes = 0;
       const header = Buffer.alloc(VIDEO_HEADER_BYTES);
       const hash = createHash("sha256");
-      const validated = async function* (): AsyncGenerator<Uint8Array> {
+      const file = await open(path, "wx", 0o600);
+      try {
         for await (const chunk of stream) {
           if (!(chunk instanceof Uint8Array)) {
             throw new TypeError("Video upload streams must yield bytes");
@@ -153,19 +165,20 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
           if (chunk.byteLength === 0) continue;
           sizeBytes += chunk.byteLength;
           validateVideoSize(sizeBytes, maxBytes);
+          let offset = 0;
+          while (offset < chunk.byteLength) {
+            const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
+            if (!bytesWritten) throw new Error("Could not write video upload bytes");
+            offset += bytesWritten;
+          }
           hash.update(chunk);
           if (headerBytes < header.length) {
             headerBytes += Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).copy(header, headerBytes);
             if (headerBytes === header.length) validateVideoMagicBytes(header, contentType);
           }
-          yield chunk;
         }
         validateVideoSize(sizeBytes, maxBytes);
         if (headerBytes < header.length) validateVideoMagicBytes(header.subarray(0, headerBytes), contentType);
-      };
-      const file = await open(path, "wx", 0o600);
-      try {
-        await pipeline(validated(), file.createWriteStream());
       } finally {
         await file.close();
       }

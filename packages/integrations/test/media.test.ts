@@ -248,6 +248,54 @@ describe("local video storage", () => {
     }
   });
 
+  it("persists and hashes the right bytes when an async iterator reuses its chunk buffer", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      async function* reusedChunks() {
+        const chunk = Buffer.alloc(4);
+        for (let offset = 0; offset < mp4.length; offset += chunk.length) {
+          const length = mp4.copy(chunk, 0, offset, offset + chunk.length);
+          yield chunk.subarray(0, length);
+        }
+        chunk.fill(0);
+      }
+      const result = await adapter.writeUploadStream(key, reusedChunks(), { contentType });
+      expect(result.etag).toBe(createHash("sha256").update(mp4).digest("hex"));
+      expect(await buffer((await adapter.openRangeStream(key)).stream!)).toEqual(mp4);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates and hashes what was written even if the caller mutates its original bytes", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      const input = Buffer.from(mp4);
+      const write = fs.writeFile;
+      const spy = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (path, data, options) => {
+        input.fill(0);
+        await write(path, data, options);
+      });
+      await expect(adapter.writeUpload(key, input, { contentType })).rejects.toMatchObject({ code: "invalid_video_format" });
+      expect(await readdir(rootDir)).toEqual([]);
+      mp4.copy(input);
+      spy.mockImplementationOnce(async (path, data, options) => {
+        input[input.length - 1] = 0;
+        await write(path, data, options);
+        input.fill(0);
+      });
+      const result = await adapter.writeUpload(key, input, { contentType });
+      const persisted = Buffer.from(mp4);
+      persisted[persisted.length - 1] = 0;
+      expect(result.etag).toBe(createHash("sha256").update(persisted).digest("hex"));
+      expect(await buffer((await adapter.openRangeStream(key)).stream!)).toEqual(persisted);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(["blob", "sidecar", "mime"])("rejects an unsafe %s on HEAD and playback", async (target) => {
     const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
     try {

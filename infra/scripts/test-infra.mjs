@@ -33,9 +33,9 @@ test('Local MVP Postgres applies every up migration and seed in order before cre
   assert.deepEqual(inputs.map(([, source]) => source), [
     ...migrations, './infra/scripts/mvp-db-roles.sql',
   ]);
-  assert.deepEqual(inputs.map(([,, order]) => Number(order)), [1, 2, 3, 4, 5, 7]);
+  assert.deepEqual(inputs.map(([,, order]) => Number(order)), [1, 2, 3, 4, 5, 6, 8]);
   assert.match(compose, /\.\/packages\/db\/seeds:\/mvp-seeds:ro/);
-  assert.match(compose, /\.\/infra\/scripts\/mvp-db-seed\.sh:\/docker-entrypoint-initdb\.d\/06\.sh:ro/);
+  assert.match(compose, /\.\/infra\/scripts\/mvp-db-seed\.sh:\/docker-entrypoint-initdb\.d\/07\.sh:ro/);
   assert.match(compose, /image: postgres:16-alpine@sha256:[a-f0-9]{64}\b/);
   assert.match(compose, /"127\.0\.0\.1:5433:5432"/);
   assert.match(compose, /-h 127\.0\.0\.1.*rolname = 'mvp_service'/);

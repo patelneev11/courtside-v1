@@ -41,9 +41,9 @@ stroke in this clip. The contact ranges are approximate manual readings from adj
 looking for racket/ball proximity and direction change. All five estimates were within about one
 15 fps sample of those ranges. The phase boundaries are speed-derived, not independently labeled.
 
-The weakest measured coaching cue was wrist extension in the player's inferred forward direction
-at contact, so the analyzer emitted `contact_in_front`: “Aim to meet the ball in front of your body.”
-For a stated injury the only allowed feedback is `injury_referral`.
+After correcting the forward-axis sign, the weakest measured coaching cue on this clip was
+follow-through duration, so the analyzer emitted `finish_swing`: “Let your swing finish smoothly
+after contact.” For a stated injury the only allowed feedback is `injury_referral`.
 
 ## Limitations
 

@@ -303,7 +303,7 @@ describe("S3 video storage", () => {
     },
   );
 
-  it("deletes all pages of versions for the exact key, followed by delete markers", async () => {
+  it("deletes all pages of versions for the exact key, with the latest entry last", async () => {
     const versionedKey = "users/user-1/clip & %.mp4";
     const xmlKey = "users/user-1/clip &amp; %.mp4";
     const fakeFetch = vi.fn<typeof fetch>()
@@ -312,14 +312,14 @@ describe("S3 video storage", () => {
         <ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
           <IsTruncated>true</IsTruncated>
           <NextKeyMarker>${xmlKey}</NextKeyMarker><NextVersionIdMarker>older+/=</NextVersionIdMarker>
-          <DeleteMarker><Key>${xmlKey}</Key><VersionId>marker</VersionId></DeleteMarker>
-          <Version><Key>${xmlKey}</Key><VersionId>current</VersionId></Version>
+          <DeleteMarker><Key>${xmlKey}</Key><VersionId>marker</VersionId><IsLatest>false</IsLatest></DeleteMarker>
+          <Version><Key>${xmlKey}</Key><VersionId>current</VersionId><IsLatest>true</IsLatest></Version>
         </ListVersionsResult>`))
       .mockResolvedValueOnce(new Response(`
         <ListVersionsResult>
           <IsTruncated>false</IsTruncated>
-          <Version><Key>${xmlKey}</Key><VersionId>older+/=</VersionId></Version>
-          <Version><Key>${xmlKey}.other</Key><VersionId>wrong-key</VersionId></Version>
+          <Version><Key>${xmlKey}</Key><VersionId>older+/=</VersionId><IsLatest>false</IsLatest></Version>
+          <Version><Key>${xmlKey}.other</Key><VersionId>wrong-key</VersionId><IsLatest>true</IsLatest></Version>
         </ListVersionsResult>`))
       .mockResolvedValue(new Response(null, { status: 204 }));
     const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
@@ -332,11 +332,11 @@ describe("S3 video storage", () => {
       ["HEAD", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", {}],
       ["GET", "/video-bucket", { prefix: versionedKey, versions: "" }],
       ["GET", "/video-bucket", { prefix: versionedKey, versions: "", "key-marker": versionedKey, "version-id-marker": "older+/=" }],
-      ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "current" }],
       ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "older+/=" }],
       ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "marker" }],
+      ["DELETE", "/video-bucket/users/user-1/clip%20%26%20%25.mp4", { versionId: "current" }],
     ]);
-    expect(String(fakeFetch.mock.calls[4]?.[0])).toContain("?versionId=older%2B%2F%3D");
+    expect(String(fakeFetch.mock.calls[3]?.[0])).toContain("?versionId=older%2B%2F%3D");
   });
 
   it.each([true, false])("cleans up delete markers detected on HEAD (%s) or DELETE", async (onHead) => {
@@ -352,8 +352,8 @@ describe("S3 video storage", () => {
     fakeFetch
       .mockResolvedValueOnce(new Response(`
         <ListVersionsResult><IsTruncated>false</IsTruncated>
-          <Version><Key>${simpleKey}</Key><VersionId>null</VersionId></Version>
-          <DeleteMarker><Key>${simpleKey}</Key><VersionId>old-marker</VersionId></DeleteMarker>
+          <DeleteMarker><Key>${simpleKey}</Key><VersionId>old-marker</VersionId><IsLatest>true</IsLatest></DeleteMarker>
+          <Version><Key>${simpleKey}</Key><VersionId>null</VersionId><IsLatest>false</IsLatest></Version>
         </ListVersionsResult>`))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
@@ -364,6 +364,26 @@ describe("S3 video storage", () => {
     expect(fakeFetch.mock.calls.map(([, init]) => init?.method)).toEqual([
       "HEAD", ...(onHead ? [] : ["DELETE"]), "GET", "DELETE", "DELETE", "HEAD",
     ]);
+  });
+
+  it.each(["Version", "DeleteMarker"])("does not delete the latest %s if an older version cannot be deleted", async (tag) => {
+    const simpleKey = "users/clip.mp4";
+    const head = tag === "Version"
+      ? new Response(null, { headers: { "x-amz-version-id": "current" } })
+      : new Response(null, { status: 404, headers: { "x-amz-delete-marker": "true" } });
+    const fakeFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(head)
+      .mockResolvedValueOnce(new Response(`
+        <ListVersionsResult><IsTruncated>false</IsTruncated>
+          <${tag}><Key>${simpleKey}</Key><VersionId>current</VersionId><IsLatest>true</IsLatest></${tag}>
+          <Version><Key>${simpleKey}</Key><VersionId>older</VersionId><IsLatest>false</IsLatest></Version>
+        </ListVersionsResult>`))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    await expect(adapter.hardDelete(simpleKey)).rejects.toMatchObject({ code: "video_storage_request_failed" });
+    expect(fakeFetch.mock.calls.filter(([, init]) => init?.method === "DELETE").map(
+      ([input]) => new URL(String(input)).searchParams.get("versionId"),
+    )).toEqual(["older"]);
   });
 
   it("handles empty version listings and fails if the listing is invalid", async () => {

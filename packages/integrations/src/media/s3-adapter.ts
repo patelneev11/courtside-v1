@@ -123,6 +123,7 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
   private async deleteVersions(key: string): Promise<VideoDeleteResult> {
     const versions = new Set<string>();
     const deleteMarkers = new Set<string>();
+    const latest = new Set<string>();
     const query: Record<string, string> = { versions: "", prefix: key };
     const seenCursors = new Set<string>();
     for (;;) {
@@ -136,7 +137,11 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
         const entryKey = xmlValue(entry!, "Key");
         const versionId = xmlValue(entry!, "VersionId");
         if (entryKey === undefined || !versionId) throw s3Error("invalid_video_versions");
-        if (entryKey === key) (tag === "Version" ? versions : deleteMarkers).add(versionId);
+        if (entryKey !== key) continue;
+        const isLatest = xmlValue(entry!, "IsLatest");
+        if (isLatest === "true") latest.add(versionId);
+        else if (isLatest === "false") (tag === "Version" ? versions : deleteMarkers).add(versionId);
+        else throw s3Error("invalid_video_versions");
       }
       const truncated = xmlValue(xml, "IsTruncated");
       if (truncated === "false") break;
@@ -150,7 +155,7 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
       query["version-id-marker"] = nextVersion;
     }
     let deleted = false;
-    for (const versionId of [...versions, ...deleteMarkers]) {
+    for (const versionId of [...versions, ...deleteMarkers, ...latest]) {
       const response = await this.send("DELETE", this.objectUrl(key), { versionId });
       if (response.status !== 404) deleted = true;
     }

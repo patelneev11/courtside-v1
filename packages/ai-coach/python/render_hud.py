@@ -170,7 +170,7 @@ def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, v
                 if not writer.isOpened():
                     raise OSError("could not write overlay video")
             i = bisect_left(offsets, offset)
-            if i == len(offsets) or (i > 0 and offset - offsets[i - 1] < offsets[i] - offset):
+            if i == len(offsets) or (i > 0 and offset - offsets[i - 1] <= offsets[i] - offset):
                 i -= 1
             frame = hud["frames"][i]
             s = bisect_left(stroke_times, offset + 1) - 1

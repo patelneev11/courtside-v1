@@ -101,6 +101,29 @@ if [[ $(printf '%s\n' "$after_0005" | wc -l) -ne 4 ||
 fi
 echo 'Testing 0005 Elo precision and row-level security'
 run_sql < "$db_dir/tests/rls_0005.sql"
+leaderboard_video_schema_snapshot() {
+  store_schema_snapshot
+  run_sql -At -c "
+    SELECT c.relname, c.reloptions, pg_get_viewdef(c.oid)
+    FROM pg_class c WHERE c.relnamespace = 'app'::regnamespace AND c.relkind = 'v' ORDER BY 1;
+    SELECT pg_get_indexdef(indexrelid), indisvalid
+    FROM pg_index WHERE indrelid IN (to_regclass('app.leaderboard_point_ledger'),
+      to_regclass('app.clip_analysis_frames')) ORDER BY 1;
+    SELECT pg_get_functiondef('app.purge_clip(uuid)'::regprocedure);"
+}
+before_0006=$(leaderboard_video_schema_snapshot)
+echo 'Applying 0006_leaderboards_and_ai_video.up.sql'
+run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.up.sql"
+after_0006=$(leaderboard_video_schema_snapshot)
+echo 'Testing 0006 leaderboards and AI video row-level security'
+run_sql < "$db_dir/tests/rls_0006.sql"
+echo 'Rolling back 0006_leaderboards_and_ai_video'
+run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.down.sql"
+if ! diff <(echo "$before_0006") <(echo "$(leaderboard_video_schema_snapshot)"); then
+  echo 'FAIL: 0006 rollback did not restore the 0005 schema' >&2
+  exit 1
+fi
+echo 'PASS: 0006 rollback restores the 0005 schema, grants, policies and clip purge'
 run_sql -c "
   UPDATE app.player_profiles SET courtside_rating = 1516.123456789
     WHERE user_id = '00000000-0000-4000-8000-000000000001';
@@ -161,6 +184,13 @@ if ! diff <(echo "$after_0005") <(elo_schema_snapshot) ||
   echo 'FAIL: 0005 reapply did not restore the widened Elo schema' >&2
   exit 1
 fi
+echo 'Reapplying 0006_leaderboards_and_ai_video.up.sql'
+run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.up.sql"
+if ! diff <(echo "$after_0006") <(echo "$(leaderboard_video_schema_snapshot)"); then
+  echo 'FAIL: 0006 reapply did not restore the 0006 schema' >&2
+  exit 1
+fi
+echo 'PASS: 0006 reapply restores the leaderboard views, indexes and AI video schema'
 demo_counts() {
   run_sql -At -c "
     SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),

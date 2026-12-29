@@ -398,6 +398,28 @@ svg { display:block; max-width:100% }
 .enhanced .reveal:not(.seen) { opacity:0; transform:translate3d(0,20px,0) }
 .enhanced .reveal { transition:opacity var(--expressive) var(--emphasize) var(--delay,0ms), transform var(--expressive) var(--emphasize) var(--delay,0ms) }
 .enhanced .reveal:focus-within { opacity:1; transform:none; transition:none }
+.hero { background-image:radial-gradient(ellipse at 76% 20%, color-mix(in srgb, var(--pine) 12%, transparent), transparent 71%) }
+.closing { background-image:radial-gradient(ellipse at 50% 100%, color-mix(in srgb, var(--clay) 12%, transparent), transparent 74%) }
+:is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature) {
+  transition-property:opacity,transform,translate,box-shadow;
+  transition-duration:var(--fast);
+  transition-timing-function:var(--standard);
+}
+.enhanced .reveal:is(.comp-card,.ch-card,.studio,.coach-console) {
+  transition: opacity var(--expressive) var(--emphasize) var(--delay,0ms), transform var(--expressive) var(--emphasize) var(--delay,0ms),
+    translate var(--fast) var(--standard), box-shadow var(--fast) var(--standard);
+}
+:is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature):focus-within {
+  box-shadow:0 0 0 1px color-mix(in srgb, var(--clay) 70%, transparent);
+}
+@media (hover:hover) and (pointer:fine) {
+  :is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature):hover {
+    box-shadow:0 0 0 1px color-mix(in srgb, var(--clay) 70%, transparent), 0 8px 24px color-mix(in srgb, var(--ink) 14%, transparent);
+  }
+}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  :is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature):not(.lift):hover { translate:0 -5px }
+}
 @media(max-width:1050px) {
   .wrap { width:calc(100% - 56px) }
   .hero-art { min-height:470px }
@@ -512,6 +534,9 @@ svg { display:block; max-width:100% }
   .ch-grid,.plans,.coach-plans { grid-template-columns:1fr }
   .ch-card,.plan,.coach-plan,.wrapped { padding:15px }
   .wrapped h3 { font-size:24px }
+}
+:is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature) {
+  background-image:linear-gradient(145deg, color-mix(in srgb, var(--ink) 5%, transparent), transparent 55%);
 }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }

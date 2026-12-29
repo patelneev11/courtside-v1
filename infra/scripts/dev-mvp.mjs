@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { isAbsolute } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -55,6 +56,7 @@ process.once('SIGINT', () => stop('SIGINT'));
 process.once('SIGTERM', () => stop('SIGTERM'));
 
 try {
+  if (!isAbsolute(videoStorageDir)) throw new Error('AI_COACH_VIDEO_STORAGE_DIR must be an absolute path.');
   const webRequire = createRequire(new URL('apps/web/package.json', root));
   const mobileRequire = createRequire(new URL('apps/mobile/package.json', root));
   const node = process.execPath;

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { buildCeoBugTicket, createWebhookServer, normalizeSentryEvent, renderMarkdown as renderTicket, verifySignature } from '../sentry/relay-ceo-ticket.mjs';
@@ -73,6 +73,49 @@ test('Local MVP seed loader skips all SQL seeds in no-sample-data mode', () => {
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), 'Skipping sample/demo seeds (MVP_NO_SAMPLE_DATA=1)');
+});
+
+test('Local MVP launcher uses absolute video storage paths', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mvp-video-storage-'));
+  const root = join(dir, 'repo');
+  const launcher = 'infra/scripts/dev-mvp.mjs';
+  const launch = (override) => {
+    const env = { ...process.env, PATH: dir };
+    delete env.AI_COACH_VIDEO_STORAGE_DIR;
+    if (override !== undefined) env.AI_COACH_VIDEO_STORAGE_DIR = override;
+    const result = spawnSync(process.execPath, [join(root, launcher)], { cwd: dir, encoding: 'utf8', env });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    return result.stderr.trim();
+  };
+  try {
+    for (const [path, content] of [
+      [launcher, read('scripts/dev-mvp.mjs')],
+      ['apps/web/node_modules/next/dist/bin/next.js', ''],
+      ['apps/mobile/node_modules/expo/bin/cli.js', ''],
+    ]) {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+    await t.test('defaults to the repository video directory from another working directory', () => {
+      assert.equal(launch(), 'spawn docker ENOENT');
+      assert.ok(statSync(join(root, '.mvp-data/ai-coach-videos')).isDirectory());
+    });
+    await t.test('accepts an absolute override with spaces', () => {
+      const override = join(dir, 'video files');
+      assert.equal(launch(override), 'spawn docker ENOENT');
+      assert.ok(statSync(override).isDirectory());
+    });
+    await t.test('rejects a relative override before creating a directory', () => {
+      const override = 'relative-video-files';
+      assert.equal(launch(override), 'AI_COACH_VIDEO_STORAGE_DIR must be an absolute path.');
+      assert.ok(!existsSync(join(dir, override)));
+      assert.ok(!existsSync(join(root, override)));
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Local MVP Metro middleware only accepts loopback requests and keeps stricter API checks', () => {

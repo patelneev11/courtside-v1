@@ -26,16 +26,15 @@ function frameAt(frames: ClipHudFrame[], offset: number) {
 const racketHead = ({ points }: ClipHudFrame) => points.find(({ landmark }) => landmark === "racket_head");
 
 function ClipHud({ frame, trace }: { frame?: ClipHudFrame; trace: ClipHudFrame[] }) {
-  const last = trace.at(-1);
-  const point = last && racketHead(last);
+  const point = frame && racketHead(frame);
   const speed = frame?.racketHeadSpeedMps;
   return <>
-    {point && <svg className="cs-clip-overlay" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
+    {(point || trace.length > 1) && <svg className="cs-clip-overlay" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
       {trace.length > 1 && <polyline points={trace.map((sample) => {
         const mark = racketHead(sample)!;
         return `${mark.x * 100},${mark.y * 100}`;
       }).join(" ")} vectorEffect="non-scaling-stroke" />}
-      <circle cx={point.x * 100} cy={point.y * 100} r="0.9" />
+      {point && <circle cx={point.x * 100} cy={point.y * 100} r="0.9" />}
     </svg>}
     {frame && (frame.angles.length > 0 || speed != null) && <dl className="cs-clip-live" aria-label="Current frame measurements">
       {frame.angles.map(({ joint, degrees }) => <div key={joint}><dt>{metricName(joint)}</dt><dd className="cs-metric">{measurement.format(degrees)}°</dd></div>)}

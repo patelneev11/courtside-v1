@@ -38,9 +38,6 @@
 .cs-step-title { margin: 0; font: inherit; font-weight: 700; }
 .cs-metric { font-family: var(--cs-font-mono); }
 .cs-field-error { color: var(--cs-color-error); }
-.cs-court-directory { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-sm); }
-.cs-court-directory li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--cs-space-sm); padding-block: var(--cs-space-sm); border-block-end: 1px solid var(--cs-color-border); }
-.cs-court-directory li > div { display: grid; gap: var(--cs-space-xs); }
 .cs-feed-text { white-space: pre-wrap; }
 .cs-feed-skeleton { height: var(--cs-space-lg); background: var(--cs-color-border); border-radius: var(--cs-radius-control); }
 .cs-feed-skeleton:first-child { width: 50%; }

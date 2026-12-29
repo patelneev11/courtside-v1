@@ -86,7 +86,9 @@ export function stripVideoMetadata(data: Buffer, contentType: AllowedVideoMimeTy
     for (let offset = segment[0]; offset < segment[1];) {
       const id = vint(data, offset, segment[1], true);
       const size = id && vint(data, offset + id.length, segment[1], false);
-      if (!id || !size || size.unknown) return false;
+      if (!id || !size) return false;
+      // Without a known boundary, leave the rest of the Segment intact.
+      if (size.unknown) return true;
       const start = offset + id.length + size.length;
       if (size.value > BigInt(segment[1] - start)) return false;
       const end = start + Number(size.value);

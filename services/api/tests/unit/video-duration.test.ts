@@ -66,3 +66,25 @@ it("replaces WebM tags with padding without moving the media", () => {
   expect(file.subarray(-cluster.length)).toEqual(cluster);
   expect(videoDurationMs(file, "video/webm")).toBe(4000);
 });
+
+it("strips preceding WebM tags without changing an unknown-size Cluster or the remaining Segment", () => {
+  const duration = Buffer.alloc(4);
+  duration.writeFloatBE(4000);
+  const info = element("1549a966", element("4489", duration));
+  const tags = element("1254c367", Buffer.from("location=30.12,-97.45"));
+  const remainder = Buffer.concat([
+    Buffer.from("1f43b67501ffffffffffffff", "hex"),
+    element("e7", Buffer.of(0)),
+    element("1f43b675", element("e7", Buffer.of(20))),
+  ]);
+  const file = Buffer.concat([
+    element("1a45dfa3", Buffer.alloc(0)),
+    Buffer.from("1853806701ffffffffffffff", "hex"),
+    info, tags, remainder,
+  ]);
+
+  expect(stripVideoMetadata(file, "video/webm")).toBe(true);
+  expect(file.includes(Buffer.from("location"))).toBe(false);
+  expect(file.subarray(-remainder.length)).toEqual(remainder);
+  expect(videoDurationMs(file, "video/webm")).toBe(4000);
+});

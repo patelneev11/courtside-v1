@@ -315,11 +315,13 @@ CREATE POLICY public_court_checkins_service_insert ON app.public_court_checkins
   FOR INSERT TO courtside_service WITH CHECK (true);
 
 CREATE VIEW app.public_park_live_status WITH (security_invoker = true) AS
-  SELECT DISTINCT ON (park_id) park_id, court_id, availability_status, open_courts_estimate,
-    wait_minutes, surface_condition, notes, checked_in_at, expires_at
-  FROM app.public_court_checkins
-  WHERE expires_at > now()
-  ORDER BY park_id, checked_in_at DESC, id;
+  SELECT DISTINCT ON (c.park_id) c.park_id, c.court_id, c.availability_status, c.open_courts_estimate,
+    c.wait_minutes, c.surface_condition, c.notes, c.checked_in_at, c.expires_at
+  FROM app.public_court_checkins c
+  JOIN app.public_parks p ON p.id = c.park_id
+  LEFT JOIN app.public_park_courts pc ON pc.park_id = c.park_id AND pc.id = c.court_id
+  WHERE c.expires_at > now() AND p.is_active AND (c.court_id IS NULL OR pc.is_active)
+  ORDER BY c.park_id, c.checked_in_at DESC, c.id;
 
 GRANT SELECT ON app.public_park_live_status TO courtside_app, courtside_service;
 

@@ -305,6 +305,25 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_checkins', 0);
 
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_park_courts SET is_active = false WHERE id = '46600000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 0);
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins WHERE availability_status = ''open''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 0);
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_park_courts SET is_active = true WHERE id = '46600000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 1);
+UPDATE app.public_parks SET is_active = false WHERE id = '46500000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 0);
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins WHERE availability_status = ''open''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 0);
+
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_parks SET is_active = true WHERE id = '46500000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_app;
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_checkins WHERE availability_status = ''open''', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availability_status = ''open''', 0);
 

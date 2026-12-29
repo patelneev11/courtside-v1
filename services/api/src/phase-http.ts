@@ -95,16 +95,16 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
 }
 export type Mutate = ReturnType<typeof mutations>;
 
-type SortKey = [number, string];
 export function paginator(secret: string) {
   const key = createHash("sha256").update("courtside-phase-pagination\0").update(secret).digest();
-  return <T>(
-    rows: T[], sortKey: (row: T) => SortKey, direction: 1 | -1,
+  return <T, K extends [number, ...unknown[]] = [number, string]>(
+    rows: T[], sortKey: (row: T) => K, ordering: 1 | -1 | ((a: K, b: K) => number),
     binding: unknown[], page: { cursor?: string; limit: number },
   ) => {
     const aad = Buffer.from(JSON.stringify(binding));
-    const compare = (a: SortKey, b: SortKey) => direction * (a[0] - b[0]) || a[1].localeCompare(b[1]);
-    let after: SortKey | undefined;
+    const compare = typeof ordering === "function" ? ordering
+      : (a: K, b: K) => ordering * (a[0] - b[0]) || String(a[1]).localeCompare(String(b[1]));
+    let after: K | undefined;
     if (page.cursor) {
       try {
         const raw = Buffer.from(page.cursor, "base64url");
@@ -112,7 +112,7 @@ export function paginator(secret: string) {
         const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
         decipher.setAAD(aad);
         decipher.setAuthTag(raw.subarray(12, 28));
-        after = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString()) as SortKey;
+        after = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString()) as K;
       } catch {
         throw new ApiError("VALIDATION_ERROR");
       }

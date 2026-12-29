@@ -1,7 +1,9 @@
 import { algorithmVersion, roundRobin, standingDelta } from "@courtside/competition";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
+import { hasPointLedger } from "../db/leaderboard-point-ledger.js";
 import type { AccountRecord } from "../db/types.js";
 import { ApiError } from "../schemas/auth.js";
+import { SCORING_ALGORITHM_DOC } from "../scoring.js";
 import {
   authorizeReplay, dispatch, eligible, pendingEnrollmentStatus, type Block, type CompeteTransaction, type Division,
   type Enrollment, type League, type Match, type Player, type Proposal, type RatedMatch, type Run,
@@ -259,9 +261,23 @@ export class PostgresCompeteStore implements CompeteStore {
         SELECT 'gauntlet',$1,$2 WHERE NOT EXISTS (SELECT FROM app.blocks
           WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1))
         RETURNING ${matchColumns}, NULL "windowStartsAt", NULL "windowEndsAt"`, a, b),
-      updateMatch: (row) => write(`UPDATE app.matches SET status=$2,scheduled_starts_at=$3,scheduled_ends_at=$4,court_booking_id=$5,
-        winner_id=$6,confirmed_at=$7 WHERE id=$1 AND $8 IN (player_a_id,player_b_id)`,
-      row.id, row.status, row.scheduledStartsAt, row.scheduledEndsAt, row.courtBookingId, row.winnerId, row.confirmedAt, actorId),
+      updateMatch: async (row) => {
+        await write(`UPDATE app.matches SET status=$2,scheduled_starts_at=$3,scheduled_ends_at=$4,court_booking_id=$5,
+          winner_id=$6,confirmed_at=$7 WHERE id=$1 AND $8 IN (player_a_id,player_b_id)`,
+        row.id, row.status, row.scheduledStartsAt, row.scheduledEndsAt, row.courtBookingId, row.winnerId, row.confirmedAt, actorId);
+        if (row.status !== "confirmed" || !await hasPointLedger(await privileged())) return;
+        await write(`INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points, club_id, city, state, occurred_at)
+          SELECT p.player_id, award.kind, m.id, award.points, c.id, c.city, c.state, m.confirmed_at
+          FROM app.matches m CROSS JOIN LATERAL (VALUES (m.player_a_id, m.player_a_id), (m.partner_a_id, m.player_a_id),
+            (m.player_b_id, m.player_b_id), (m.partner_b_id, m.player_b_id)) p(player_id, captain)
+          CROSS JOIN (VALUES ('match_played', $2::int), ('match_win', $3::int)) award(kind, points)
+          LEFT JOIN app.court_bookings b ON b.id = m.court_booking_id AND b.status = 'confirmed'
+          LEFT JOIN app.clubs c ON c.id = b.club_id
+          WHERE m.id = $1 AND m.status = 'confirmed' AND p.player_id IS NOT NULL
+            AND (award.kind = 'match_played' OR m.winner_id = p.captain)
+          ON CONFLICT (player_id, source_type, source_id) DO NOTHING`, row.id,
+        SCORING_ALGORITHM_DOC.pointLedger.match_played, SCORING_ALGORITHM_DOC.pointLedger.match_win);
+      },
       proposal: async (matchId, forAcceptance) => {
         if (stagedProposals.has(matchId)) return stagedProposals.get(matchId)!;
         const row = await app.one<Omit<Proposal, "startsAt" | "endsAt"> & { startsAt: Date; endsAt: Date }>(`

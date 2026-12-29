@@ -6,6 +6,7 @@ import { createSandboxEnrollmentPayments, createStripeEnrollmentPayments } from 
 import { PostgresCompeteStore } from "./compete/postgres-store.js";
 import { PostgresActivityStore } from "./db/postgres-activity-store.js";
 import { PostgresBookStore } from "./db/postgres-book-store.js";
+import { PostgresChallengeStore } from "./db/postgres-challenge-store.js";
 import {
   PostgresCoachRunner, SANDBOX_COACH_TERMS, SANDBOX_COACH_TOKEN_LIMITS,
   type PostgresCoachRunnerOptions,
@@ -94,6 +95,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
   const bookStore = new PostgresBookStore(app, service, localSandbox);
   const compete = new PostgresCompeteStore(app, service, enrollmentPayments);
   const activity = new PostgresActivityStore(app, service);
+  const challenges = new PostgresChallengeStore(app, service);
   const phaseReceipts = new PostgresPhaseReceipts(service);
   const coachStore = new PostgresCoachStore(
     app,
@@ -127,6 +129,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     authSecret: config.authSecret,
     trustProxy: config.trustProxy ?? false,
     activity,
+    challenges,
     phaseReceipts,
     postgresCoach: coachStore,
     postgresCoachRunner: coachRunner,

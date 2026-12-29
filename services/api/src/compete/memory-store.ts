@@ -37,6 +37,14 @@ export class MemoryCompeteStore implements CompeteStore {
     });
   }
 
+  confirmedMatches() {
+    return this.fixtures.matches.filter((match) => match.status === "confirmed");
+  }
+
+  hasBlock(a: string, b: string) {
+    return !!this.blocks.get(a)?.some((row) => row.blockedId === b) || !!this.blocks.get(b)?.some((row) => row.blockedId === a);
+  }
+
   async execute(account: AccountRecord, action: Action): Promise<Result> {
     const run = this.tail.then(async () => {
       const tx = this.transaction();
@@ -76,7 +84,7 @@ export class MemoryCompeteStore implements CompeteStore {
     const blocked = (a: string, b: string) => !!this.blocks.get(a)?.some((row) => row.blockedId === b);
     const tx: CompeteTransaction = {
       player: async (id) => data.players.find((row) => row.id === id),
-      blocked: async (a, b) => blocked(a, b) || blocked(b, a),
+      blocked: async (a, b) => this.hasBlock(a, b),
       canAccessProfile: async (actor, target, reporting) => !blocked(target, actor) && (reporting || !blocked(actor, target))
         && !!data.players.find((row) => row.id === target && row.adult) && data.matches.some((row) =>
           (row.playerAId === actor && row.playerBId === target) || (row.playerBId === actor && row.playerAId === target)),

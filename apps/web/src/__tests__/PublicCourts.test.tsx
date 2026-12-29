@@ -12,6 +12,9 @@ it("finds real Chicago park courts and does not present live activity as availab
     .toBe("https://www.chicagoparkdistrict.com/parks-facilities/abbott-tennis-court");
   expect(screen.queryByRole("link", { name: "Park details for Ada Tennis Court" })).toBeNull();
   expect(screen.getByText(/Live conditions and player check-ins aren’t available yet/)).toBeTruthy();
+  expect(screen.getByText(/Court counts, surfaces, and capacity limits aren’t listed/)).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Public court matchmaking" })).toBeTruthy();
+  expect(screen.getByText(/similar playstyle and UTR or Courtside Elo isn’t available yet/)).toBeTruthy();
   await userEvent.type(screen.getByRole("searchbox"), " no-result");
   expect(screen.getByRole("status").textContent).toBe("No courts match your search.");
 });

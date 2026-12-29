@@ -43,8 +43,13 @@ export function PublicCourts() {
       <a className="cs-link" href={`${parkDistrict}/facilities/tennis-courts`}>Directory source: Chicago Park District</a>
     </Panel>
     <Panel>
-      <Text variant="subheading">Court conditions and check-ins</Text>
+      <Text variant="subheading">Court details and availability</Text>
+      <Text>Court counts, surfaces, and capacity limits aren’t listed in Courtside yet.</Text>
       <Text>Live conditions and player check-ins aren’t available yet. Check the park’s official page before heading out.</Text>
+    </Panel>
+    <Panel>
+      <Text variant="subheading">Public court matchmaking</Text>
+      <Text>Finding players with a similar playstyle and UTR or Courtside Elo isn’t available yet.</Text>
     </Panel>
   </>;
 }

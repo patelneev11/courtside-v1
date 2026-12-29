@@ -360,8 +360,7 @@ export class PostgresCompeteStore implements CompeteStore {
           AND m.partner_a_id IS NULL AND m.partner_b_id IS NULL AND m.player_a_id IS NOT NULL AND m.player_b_id IS NOT NULL
           AND (d.id IS NULL OR (d.format='singles' AND NOT d.is_junior))
         ORDER BY m.confirmed_at,m.id`),
-      confirmationTime: async () => (await one<{ at: Date }>(`SELECT greatest(clock_timestamp(), max(confirmed_at) + interval '1 millisecond') at
-        FROM app.matches WHERE status='confirmed'`))!.at,
+      confirmationTime: async () => (await one<{ at: Date }>("SELECT now() at"))!.at,
       persistRating: async (playerId, item) => {
         await write(`INSERT INTO app.rating_history
           (player_id,match_id,algorithm_version,rating_before,rating_after,rated_matches,confidence,applied_at)

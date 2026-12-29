@@ -68,7 +68,7 @@ export class PostgresActivityStore implements ActivityStore {
     try {
       const service = serviceConnection(this.servicePool);
       const writePoints = bookingId && await hasPointLedger(service);
-      return await phaseAsUser(this.appPool, log.ownerId, async (db) => {
+      const saved = await phaseAsUser(this.appPool, log.ownerId, async (db) => {
         await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`activity-session:${log.ownerId}`]);
         const { rowCount } = await db.query(
           `SELECT FROM app.session_logs WHERE player_id = $1 AND (
@@ -90,17 +90,25 @@ export class PostgresActivityStore implements ActivityStore {
           `INSERT INTO app.session_health_metrics (session_id, player_id, provider, distance_meters, active_calories)
             VALUES ($1, $2, 'manual', $3, $4)`, [row.id, log.ownerId, log.distanceMeters, log.caloriesBurned],
         );
-        if (writePoints) {
+        return { ...log, id: row.id, createdAt: row.created_at.toISOString(),
+          startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() };
+      });
+      if (writePoints) {
+        try {
           await service.query(`INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points, club_id, city, state, occurred_at)
             SELECT $1, 'session_logged', $2, $3, c.id, c.city, c.state, $4 FROM (SELECT $5::uuid AS id) link
             LEFT JOIN app.court_bookings b ON b.id = link.id
             LEFT JOIN app.clubs c ON c.id = b.club_id
             ON CONFLICT (player_id, source_type, source_id) DO NOTHING`,
-          [log.ownerId, row.id, pointAwards.session_logged, row.ends_at, bookingId]);
+          [log.ownerId, saved.id, pointAwards.session_logged, saved.endsAt, bookingId]);
+        } catch (error) {
+          await phaseAsUser(this.appPool, log.ownerId, (db) => db.query(
+            "DELETE FROM app.session_logs WHERE id = $1 AND player_id = $2", [saved.id, log.ownerId],
+          ));
+          throw error;
         }
-        return { ...log, id: row.id, createdAt: row.created_at.toISOString(),
-          startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() };
-      });
+      }
+      return saved;
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "42501") {
         throw new ApiError("CONSENT_REQUIRED");

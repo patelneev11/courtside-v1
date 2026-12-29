@@ -188,6 +188,7 @@ it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activ
       VALUES ($1,'Wins',$2,1,'weekly',$3,$4,$5,true)`, [winsId, schema.canonical ? "verified_wins" : "matches_won", clubId, bounds.startsAt, bounds.endsAt]);
     const path = `/challenges/${challengeId}`, enrollment = path + "/enrollments";
     let joined: { challengeId: string; joinedAt: string };
+    let bookedSessionId: string;
     await boot(async (request) => {
       expect(await request(alice, path)).toEqual({ id: challengeId, name: "On court", scope: "club", clubId, type: "club_hours",
         unit: "hours", window: "custom", status: "active", ...bounds, scoringRule: expect.any(String), tieBreakRule: expect.any(Array) });
@@ -208,6 +209,7 @@ it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activ
         }
       }
       const saved = await request(alice, "/sessions", 201, "POST", session, "booked");
+      bookedSessionId = saved.id;
       expect(await request(alice, "/sessions", 201, "POST", session, "booked")).toEqual(saved);
       expect((await request(alice, "/sessions")).items).toHaveLength(2);
       expect(await request(alice, "/sessions", 409, "POST", { ...session, startsAt: "2020-01-02T01:00:00Z" }))
@@ -217,8 +219,8 @@ it.skipIf(!postgres)("persists enrollment and ranks only eligible verified activ
       expect(await request(alice, path + "/leaderboard")).toEqual(boardEmpty);
     });
     if (schema.ledger) expect((await service.query(
-      "SELECT points, club_id FROM app.leaderboard_point_ledger WHERE player_id=$1 AND source_type='session_logged'", [alice.id],
-    )).rows).toEqual([{ points: 5, club_id: clubId }]);
+      "SELECT points, club_id, source_id, occurred_at FROM app.leaderboard_point_ledger WHERE player_id=$1 AND source_type='session_logged'", [alice.id],
+    )).rows).toEqual([{ points: 5, club_id: clubId, source_id: bookedSessionId!, occurred_at: new Date(log.endsAt) }]);
     await setup.query("UPDATE app.session_logs SET created_at=$2 WHERE player_id=$1 AND booking_id=$3", [alice.id, qualified, bookingId]);
     await setup.query("UPDATE app.challenge_participants SET created_at=$2 WHERE challenge_id=$1", [challengeId, bounds.startsAt]);
     if (schema.ledger) {

@@ -178,12 +178,15 @@ CREATE TABLE app.public_parks (
   name text NOT NULL,
   neighborhood text NOT NULL,
   city text NOT NULL DEFAULT 'Chicago',
+  city_slug text NOT NULL DEFAULT 'chicago' CHECK (city_slug ~ '^[a-z0-9-]+$'),
   state text NOT NULL DEFAULT 'IL',
+  rollout_status text NOT NULL DEFAULT 'active' CHECK (rollout_status IN ('active', 'ready', 'planned')),
   address text,
   latitude double precision NOT NULL CHECK (latitude BETWEEN -90 AND 90),
   longitude double precision NOT NULL CHECK (longitude BETWEEN -180 AND 180),
   court_count integer NOT NULL CHECK (court_count > 0),
   surface text NOT NULL CHECK (surface IN ('hard', 'clay', 'grass', 'carpet', 'indoor_hard')),
+  venue_type text NOT NULL DEFAULT 'outdoor' CHECK (venue_type IN ('outdoor', 'indoor', 'mixed')),
   has_lights boolean NOT NULL DEFAULT false,
   amenities text[] NOT NULL DEFAULT '{}',
   is_active boolean NOT NULL DEFAULT true,
@@ -192,6 +195,7 @@ CREATE TABLE app.public_parks (
 );
 
 CREATE INDEX public_parks_city_neighborhood_idx ON app.public_parks (state, city, neighborhood) WHERE is_active;
+CREATE INDEX public_parks_city_rollout_idx ON app.public_parks (city_slug, rollout_status, neighborhood) WHERE is_active;
 CREATE INDEX public_parks_coords_idx ON app.public_parks (latitude, longitude) WHERE is_active;
 
 ALTER TABLE app.public_parks ENABLE ROW LEVEL SECURITY;
@@ -216,6 +220,7 @@ CREATE TABLE app.public_park_courts (
   park_id uuid NOT NULL REFERENCES app.public_parks(id) ON DELETE CASCADE,
   court_number text NOT NULL,
   surface text NOT NULL CHECK (surface IN ('hard', 'clay', 'grass', 'carpet', 'indoor_hard')),
+  venue_type text NOT NULL DEFAULT 'outdoor' CHECK (venue_type IN ('outdoor', 'indoor')),
   has_lights boolean NOT NULL DEFAULT false,
   has_wall boolean NOT NULL DEFAULT false,
   is_active boolean NOT NULL DEFAULT true,
@@ -317,5 +322,182 @@ CREATE VIEW app.public_park_live_status WITH (security_invoker = true) AS
   ORDER BY park_id, checked_in_at DESC, id;
 
 GRANT SELECT ON app.public_park_live_status TO courtside_app, courtside_service;
+
+CREATE TABLE app.public_court_sessions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  park_id uuid NOT NULL REFERENCES app.public_parks(id) ON DELETE CASCADE,
+  court_id uuid,
+  host_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL CHECK (ends_at > starts_at AND ends_at <= starts_at + interval '6 hours'),
+  max_players smallint NOT NULL DEFAULT 4 CHECK (max_players BETWEEN 2 AND 16),
+  participant_count smallint NOT NULL DEFAULT 0 CHECK (participant_count BETWEEN 0 AND max_players),
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'full', 'cancelled', 'completed')),
+  preferred_playstyle text CHECK (preferred_playstyle IN ('aggressive_baseliner', 'defensive_baseliner',
+    'counterpuncher', 'all_court', 'serve_and_volley', 'big_server')),
+  min_elo double precision CHECK (min_elo > 0 AND min_elo < 'Infinity'::double precision),
+  max_elo double precision CHECK (max_elo > 0 AND max_elo < 'Infinity'::double precision),
+  min_utr numeric(4,2) CHECK (min_utr BETWEEN 1.00 AND 16.50),
+  max_utr numeric(4,2) CHECK (max_utr BETWEEN 1.00 AND 16.50),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (min_elo IS NULL OR max_elo IS NULL OR max_elo >= min_elo),
+  CHECK (min_utr IS NULL OR max_utr IS NULL OR max_utr >= min_utr),
+  FOREIGN KEY (park_id, court_id) REFERENCES app.public_park_courts(park_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX public_court_sessions_park_time_idx
+  ON app.public_court_sessions (park_id, starts_at) WHERE status IN ('open', 'full');
+CREATE INDEX public_court_sessions_matchmaking_idx
+  ON app.public_court_sessions (status, starts_at, preferred_playstyle, min_elo, max_elo, min_utr, max_utr)
+  WHERE status = 'open';
+
+ALTER TABLE app.public_court_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.public_court_sessions FORCE ROW LEVEL SECURITY;
+CREATE POLICY public_court_sessions_owner ON app.public_court_sessions
+  FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
+
+GRANT SELECT, DELETE ON app.public_court_sessions TO courtside_app;
+GRANT SELECT ON app.public_court_sessions TO courtside_service;
+GRANT INSERT (id, park_id, court_id, host_id, title, starts_at, ends_at, max_players, status,
+  preferred_playstyle, min_elo, max_elo, min_utr, max_utr),
+  UPDATE (park_id, court_id, title, starts_at, ends_at, max_players, status,
+    preferred_playstyle, min_elo, max_elo, min_utr, max_utr)
+  ON app.public_court_sessions TO courtside_app, courtside_service;
+
+CREATE POLICY public_court_sessions_read ON app.public_court_sessions
+  FOR SELECT TO courtside_app USING (
+    host_id = app.current_user_id() OR (
+      app.current_user_id() IS NOT NULL AND status IN ('open', 'full') AND ends_at > now()
+      AND app_private.is_adult(host_id) AND NOT app_private.is_blocked(host_id)
+      AND EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id
+        AND p.is_active AND p.rollout_status = 'active')
+      AND (court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c
+        WHERE c.id = public_court_sessions.court_id AND c.is_active))
+    )
+  );
+CREATE POLICY public_court_sessions_insert_own ON app.public_court_sessions
+  FOR INSERT TO courtside_app WITH CHECK (
+    host_id = app.current_user_id() AND app_private.is_adult(host_id)
+    AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = public_court_sessions.host_id AND r.role = 'player')
+    AND EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id
+      AND p.is_active AND p.rollout_status = 'active')
+    AND (court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c
+      WHERE c.id = public_court_sessions.court_id AND c.is_active))
+  );
+CREATE POLICY public_court_sessions_update_own ON app.public_court_sessions
+  FOR UPDATE TO courtside_app USING (host_id = app.current_user_id())
+  WITH CHECK (
+    host_id = app.current_user_id() AND app_private.is_adult(host_id)
+    AND EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id
+      AND p.is_active AND p.rollout_status = 'active')
+    AND (court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c
+      WHERE c.id = public_court_sessions.court_id AND c.is_active))
+  );
+CREATE POLICY public_court_sessions_delete_own ON app.public_court_sessions
+  FOR DELETE TO courtside_app USING (host_id = app.current_user_id());
+CREATE POLICY public_court_sessions_service_read ON app.public_court_sessions
+  FOR SELECT TO courtside_service USING (true);
+CREATE POLICY public_court_sessions_service_insert ON app.public_court_sessions
+  FOR INSERT TO courtside_service WITH CHECK (true);
+CREATE POLICY public_court_sessions_service_update ON app.public_court_sessions
+  FOR UPDATE TO courtside_service USING (true) WITH CHECK (true);
+
+CREATE TABLE app.public_court_participants (
+  session_id uuid NOT NULL REFERENCES app.public_court_sessions(id) ON DELETE CASCADE,
+  player_id uuid NOT NULL REFERENCES app.users(id) ON DELETE CASCADE,
+  joined_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, player_id)
+);
+
+CREATE INDEX public_court_participants_player_idx ON app.public_court_participants (player_id, joined_at DESC);
+
+ALTER TABLE app.public_court_participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.public_court_participants FORCE ROW LEVEL SECURITY;
+CREATE POLICY public_court_participants_owner ON app.public_court_participants
+  FOR ALL TO CURRENT_USER USING (true) WITH CHECK (true);
+GRANT SELECT, INSERT, DELETE ON app.public_court_participants TO courtside_app;
+CREATE POLICY public_court_participants_read ON app.public_court_participants
+  FOR SELECT TO courtside_app USING (
+    player_id = app.current_user_id() OR (
+      app.current_user_id() IS NOT NULL AND app_private.is_adult(player_id) AND NOT app_private.is_blocked(player_id)
+      AND EXISTS (SELECT FROM app.public_court_sessions s WHERE s.id = public_court_participants.session_id
+        AND s.status IN ('open', 'full') AND s.ends_at > now())
+    )
+  );
+CREATE POLICY public_court_participants_insert_own ON app.public_court_participants
+  FOR INSERT TO courtside_app WITH CHECK (
+    player_id = app.current_user_id() AND app_private.is_adult(player_id)
+    AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = public_court_participants.player_id AND r.role = 'player')
+    AND EXISTS (SELECT FROM app.public_court_sessions s JOIN app.public_parks p ON p.id = s.park_id
+      WHERE s.id = public_court_participants.session_id AND s.status = 'open' AND s.ends_at > now()
+        AND app_private.is_adult(s.host_id) AND NOT app_private.is_blocked(s.host_id)
+        AND p.is_active AND p.rollout_status = 'active'
+        AND (s.court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c WHERE c.id = s.court_id AND c.is_active)))
+  );
+CREATE POLICY public_court_participants_delete_own ON app.public_court_participants
+  FOR DELETE TO courtside_app USING (player_id = app.current_user_id());
+GRANT SELECT, INSERT ON app.public_court_participants TO courtside_service;
+CREATE POLICY public_court_participants_service_read ON app.public_court_participants
+  FOR SELECT TO courtside_service USING (true);
+CREATE POLICY public_court_participants_service_insert ON app.public_court_participants
+  FOR INSERT TO courtside_service WITH CHECK (true);
+
+CREATE FUNCTION app_private.normalize_public_court_session_status() RETURNS trigger
+LANGUAGE plpgsql SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.status IN ('open', 'full') THEN
+    NEW.status := CASE WHEN NEW.participant_count = NEW.max_players THEN 'full' ELSE 'open' END;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- Updating the same parent row for every join and leave serializes occupancy even
+-- when joins do not fill the session, or when a transaction uses a fixed snapshot.
+CREATE FUNCTION app_private.sync_public_court_session_status() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    UPDATE app.public_court_sessions SET participant_count = participant_count + 1
+    WHERE id = NEW.session_id AND status = 'open' AND ends_at > clock_timestamp()
+      AND participant_count < max_players;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Public court session is full or closed' USING ERRCODE = 'check_violation';
+    END IF;
+  ELSE
+    UPDATE app.public_court_sessions SET participant_count = participant_count - 1
+    WHERE id = OLD.session_id;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION app_private.normalize_public_court_session_status(),
+  app_private.sync_public_court_session_status() FROM PUBLIC;
+
+CREATE TRIGGER public_court_sessions_normalize_status BEFORE INSERT OR UPDATE ON app.public_court_sessions
+  FOR EACH ROW EXECUTE FUNCTION app_private.normalize_public_court_session_status();
+CREATE TRIGGER public_court_sessions_set_updated_at BEFORE UPDATE ON app.public_court_sessions
+  FOR EACH ROW EXECUTE FUNCTION app.set_updated_at();
+CREATE TRIGGER public_court_participants_sync_status AFTER INSERT OR DELETE ON app.public_court_participants
+  FOR EACH ROW EXECUTE FUNCTION app_private.sync_public_court_session_status();
+
+CREATE VIEW app.public_court_matchmaking WITH (security_invoker = true) AS
+  SELECT s.id AS session_id, s.park_id, p.city_slug, p.state, p.rollout_status, p.neighborhood,
+    coalesce(c.surface, p.surface) AS surface, coalesce(c.venue_type, p.venue_type) AS venue_type,
+    coalesce(c.has_lights, p.has_lights) AS has_lights, s.host_id, s.starts_at, s.ends_at, s.max_players,
+    s.max_players - s.participant_count AS spots_remaining, s.preferred_playstyle, s.min_elo, s.max_elo,
+    s.min_utr, s.max_utr
+  FROM app.public_court_sessions s
+  JOIN app.public_parks p ON p.id = s.park_id
+  LEFT JOIN app.public_park_courts c ON c.id = s.court_id AND c.park_id = s.park_id AND c.is_active
+  WHERE s.status = 'open' AND s.ends_at > now() AND p.is_active AND p.rollout_status = 'active'
+    AND (s.court_id IS NULL OR c.id IS NOT NULL);
+
+GRANT SELECT ON app.public_court_matchmaking TO courtside_app, courtside_service;
 
 COMMIT;

@@ -1,5 +1,9 @@
 BEGIN;
 
+DROP VIEW app.public_court_matchmaking;
+DROP TABLE app.public_court_participants, app.public_court_sessions;
+DROP FUNCTION app_private.sync_public_court_session_status(), app_private.normalize_public_court_session_status();
+
 DROP VIEW app.public_park_live_status;
 DROP TABLE app.public_court_checkins, app.public_park_courts, app.public_parks;
 

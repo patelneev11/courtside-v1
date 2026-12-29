@@ -310,4 +310,97 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE availa
 
 \echo 'PASS: public park directory, forced RLS, check-in role/privacy boundaries and live status TTL'
 
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.public_parks (id, slug, name, neighborhood, latitude, longitude, court_count, surface,
+  city, city_slug, state, rollout_status, venue_type) VALUES
+  ('46500000-0000-4000-8000-000000000003', '0006-nyc', 'NYC', 'Test', 40.7, -74, 2, 'clay',
+    'New York', 'nyc', 'NY', 'ready', 'mixed'),
+  ('46500000-0000-4000-8000-000000000004', '0006-sf', 'SF', 'Test', 37.8, -122.4, 1, 'hard',
+    'San Francisco', 'sf', 'CA', 'ready', 'indoor');
+UPDATE app.public_park_courts SET surface = 'grass', venue_type = 'indoor', has_lights = true
+  WHERE id = '46600000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_parks WHERE slug LIKE ''0006-%'' AND is_active AND (
+  (city_slug = ''chicago'' AND state = ''IL'' AND rollout_status = ''active'' AND venue_type = ''outdoor'')
+  OR (city_slug = ''nyc'' AND state = ''NY'' AND rollout_status = ''ready'' AND venue_type = ''mixed'')
+  OR (city_slug = ''sf'' AND state = ''CA'' AND rollout_status = ''ready'' AND venue_type = ''indoor''))', 3);
+
+SELECT pg_temp.expect_rows('SELECT FROM pg_class WHERE oid IN (
+  ''app.public_court_sessions''::regclass, ''app.public_court_participants''::regclass)
+  AND relrowsecurity AND relforcerowsecurity', 2);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking', 0);
+
+INSERT INTO app.public_court_sessions (id, park_id, host_id, title, starts_at, ends_at) VALUES
+  ('46700000-0000-4000-8000-000000000002', '46500000-0000-4000-8000-000000000001',
+    '46000000-0000-4000-8000-000000000004', 'Minor host', now(), now() + interval '1 hour'),
+  ('46700000-0000-4000-8000-000000000003', '46500000-0000-4000-8000-000000000001',
+    '46000000-0000-4000-8000-000000000006', 'Blocked host', now(), now() + interval '1 hour'),
+  ('46700000-0000-4000-8000-000000000004', '46500000-0000-4000-8000-000000000003',
+    '46000000-0000-4000-8000-000000000002', 'Ready city', now(), now() + interval '1 hour');
+
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000004';
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_sessions (park_id, host_id, title, starts_at, ends_at)
+  VALUES (''46500000-0000-4000-8000-000000000001'', app.current_user_id(), ''Minor host'',
+    now(), now() + interval ''1 hour'')', '42501');
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+INSERT INTO app.public_court_sessions (id, park_id, court_id, host_id, title, starts_at, ends_at, max_players,
+  preferred_playstyle, min_elo, max_elo, min_utr, max_utr) VALUES
+  ('46700000-0000-4000-8000-000000000001', '46500000-0000-4000-8000-000000000001',
+    '46600000-0000-4000-8000-000000000001', app.current_user_id(), 'Doubles', now(), now() + interval '1 hour',
+    2, 'counterpuncher', 1400, 1600, 3.5, 6.5);
+SELECT pg_temp.expect_rows('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', 1);
+SELECT pg_temp.expect_rows('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id()) ON CONFLICT DO NOTHING', 0);
+SELECT pg_temp.expect_error('UPDATE app.public_court_sessions SET participant_count = 0', '42501');
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000004';
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', '42501');
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking
+  WHERE session_id = ''46700000-0000-4000-8000-000000000001''
+    AND city_slug = ''chicago'' AND rollout_status = ''active''
+    AND surface = ''grass'' AND venue_type = ''indoor'' AND has_lights AND spots_remaining = 1
+    AND preferred_playstyle = ''counterpuncher'' AND 1510 BETWEEN min_elo AND max_elo
+    AND 4.5 BETWEEN min_utr AND max_utr', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE 8 BETWEEN min_utr AND max_utr', 0);
+SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants', 0);
+
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.public_court_participants (session_id, player_id) VALUES
+  ('46700000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000006');
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions
+  WHERE id = ''46700000-0000-4000-8000-000000000001'' AND status = ''full'' AND participant_count = 2', 1);
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000003'')', '23514');
+
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants', 1);
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants WHERE player_id = app.current_user_id()', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions
+  WHERE id = ''46700000-0000-4000-8000-000000000001'' AND status = ''open'' AND participant_count = 1', 1);
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE spots_remaining = 1', 1);
+
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled''
+  WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking
+  WHERE session_id = ''46700000-0000-4000-8000-000000000001''', 0);
+SELECT pg_temp.expect_rows('DELETE FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
+
+SET LOCAL ROLE courtside_service;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants', 0);
+
+\echo 'PASS: multi-city rollout, court attributes, session capacity and private matchmaking'
+
 ROLLBACK;

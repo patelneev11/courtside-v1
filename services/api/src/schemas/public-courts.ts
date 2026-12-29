@@ -36,7 +36,7 @@ export const matchmakingQuery = publicCourtPageQuery.extend({ runId: entityId.op
 
 const observation = z.strictObject({
   openCourts: z.int().min(0),
-  waitMinutes: z.int().min(0),
+  waitMinutes: z.int().min(0).max(240),
   surfaceCondition: condition,
   courtIssues: z.array(issue).refine((values) => new Set(values).size === values.length),
   crowdedness,

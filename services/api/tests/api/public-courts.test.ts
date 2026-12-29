@@ -145,6 +145,16 @@ it("requires a screened adult player, correct CSRF for cookies, consent and coar
   expect(store.createCheckIn).not.toHaveBeenCalled();
 });
 
+it("rejects wait estimates over 240 minutes and accepts the upper bound", async () => {
+  const actor = await player();
+  const target = `${path}/check-ins`;
+  await error(await request(target, "POST", actor, { ...checkIn, waitMinutes: 241 }), 400, "VALIDATION_ERROR");
+  expect(store.createCheckIn).not.toHaveBeenCalled();
+  const response = await request(target, "POST", actor, { ...checkIn, waitMinutes: 240 });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ checkIn: { waitMinutes: 240 } });
+});
+
 it("passes only the private observation, replays retries, and throttles another check-in", async () => {
   const actor = await player();
   const target = `${path}/check-ins`;

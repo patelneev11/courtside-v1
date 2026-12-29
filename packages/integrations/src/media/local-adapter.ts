@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { IntegrationError } from "../resilience.js";
 import { grantTtlSeconds } from "./expiry.js";
 import { parseHttpRange } from "./range.js";
@@ -15,7 +17,7 @@ import type {
   VideoStorageGrant,
   VideoUploadOptions,
 } from "./types.js";
-import { assertAllowedVideoMimeType, assertSafeStorageKey, validateVideoMagicBytes, validateVideoSize } from "./validation.js";
+import { assertAllowedVideoMimeType, assertSafeStorageKey, validateVideoMagicBytes, validateVideoSize, VIDEO_HEADER_BYTES } from "./validation.js";
 
 export interface LocalVideoStorageOptions {
   rootDir: string;
@@ -30,8 +32,15 @@ export interface LocalVideoWriteOptions {
 
 export type LocalVideoGrantClaims = { key: string; expiresAt: number } & (
   | { method: "PUT"; contentType: AllowedVideoMimeType; sizeBytes: number }
-  | { method: "GET" }
+  | { method: "GET"; etag?: string }
 );
+
+interface LocalSidecar {
+  blobName: string;
+  contentType: AllowedVideoMimeType;
+  sizeBytes: number;
+  etag: string;
+}
 
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
@@ -47,6 +56,21 @@ async function unlinkIfPresent(path: string): Promise<boolean> {
   }
 }
 
+async function openStorageFile(path: string): Promise<FileHandle> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!(await file.stat()).isFile()) {
+      throw new IntegrationError({
+        code: "invalid_storage_file", provider: "local-media", userMessage: "The video storage file is invalid.",
+      });
+    }
+    return file;
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
 function invalidGrant(): IntegrationError {
   return new IntegrationError({
     code: "invalid_video_grant", provider: "local-media", userMessage: "The video grant is invalid or expired.",
@@ -57,6 +81,7 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
   private readonly rootDir: string;
   private readonly baseUrl: URL;
   private readonly signingSecret: Buffer;
+  private readonly mutations = new Map<string, Promise<unknown>>();
 
   constructor({ rootDir, baseUrl, signingSecret }: LocalVideoStorageOptions) {
     this.rootDir = resolve(rootDir);
@@ -78,9 +103,9 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     });
   }
 
-  async createPresignedPlayback(key: string, { ttlSeconds }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
+  async createPresignedPlayback(key: string, { ttlSeconds, etag }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
     assertSafeStorageKey(key);
-    return this.signGrant({ key, method: "GET", expiresAt: this.expiry(ttlSeconds) }, {});
+    return this.signGrant({ key, method: "GET", expiresAt: this.expiry(ttlSeconds), ...(etag ? { etag } : {}) }, {});
   }
 
   verifySignedGrant(url: string | URL, method: VideoStorageGrant["method"]): LocalVideoGrantClaims {
@@ -101,58 +126,202 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
   }
 
   async writeUpload(key: string, data: Uint8Array, { contentType, maxBytes }: LocalVideoWriteOptions): Promise<VideoObjectMetadata> {
-    const { blobPath, metadataPath } = this.paths(key);
     validateVideoSize(data.byteLength, maxBytes);
-    const bytes = Buffer.from(data);
+    const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     validateVideoMagicBytes(bytes, contentType);
-    const metadata = { key, contentType, sizeBytes: bytes.byteLength };
-    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
-    const suffix = `.${randomUUID()}.tmp`;
-    const tempBlob = blobPath + suffix;
-    const tempMetadata = metadataPath + suffix;
-    try {
-      await writeFile(tempBlob, bytes, { flag: "wx", mode: 0o600 });
-      await writeFile(tempMetadata, JSON.stringify({ contentType }), { flag: "wx", mode: 0o600 });
-      await rename(tempMetadata, metadataPath);
-      await rename(tempBlob, blobPath);
-    } finally {
-      await Promise.all([unlinkIfPresent(tempBlob), unlinkIfPresent(tempMetadata)]);
-    }
-    return metadata;
+    const etag = createHash("sha256").update(bytes).digest("hex");
+    return this.commitUpload(key, contentType, async (path) => {
+      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+      return { sizeBytes: bytes.byteLength, etag };
+    });
   }
 
-  async headObject(key: string): Promise<VideoObjectMetadata | null> {
-    const { blobPath, metadataPath } = this.paths(key);
+  async writeUploadStream(
+    key: string, stream: Readable | AsyncIterable<Uint8Array>, { contentType, maxBytes }: LocalVideoWriteOptions,
+  ): Promise<VideoObjectMetadata> {
+    assertAllowedVideoMimeType(contentType);
+    return this.commitUpload(key, contentType, async (path) => {
+      let sizeBytes = 0;
+      let headerBytes = 0;
+      const header = Buffer.alloc(VIDEO_HEADER_BYTES);
+      const hash = createHash("sha256");
+      const validated = async function* (): AsyncGenerator<Uint8Array> {
+        for await (const chunk of stream) {
+          if (!(chunk instanceof Uint8Array)) {
+            throw new TypeError("Video upload streams must yield bytes");
+          }
+          if (chunk.byteLength === 0) continue;
+          sizeBytes += chunk.byteLength;
+          validateVideoSize(sizeBytes, maxBytes);
+          hash.update(chunk);
+          if (headerBytes < header.length) {
+            headerBytes += Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).copy(header, headerBytes);
+            if (headerBytes === header.length) validateVideoMagicBytes(header, contentType);
+          }
+          yield chunk;
+        }
+        validateVideoSize(sizeBytes, maxBytes);
+        if (headerBytes < header.length) validateVideoMagicBytes(header.subarray(0, headerBytes), contentType);
+      };
+      const file = await open(path, "wx", 0o600);
+      try {
+        await pipeline(validated(), file.createWriteStream());
+      } finally {
+        await file.close();
+      }
+      return { sizeBytes, etag: hash.digest("hex") };
+    });
+  }
+
+  private async commitUpload(
+    key: string, contentType: AllowedVideoMimeType,
+    writeBlob: (path: string) => Promise<Pick<LocalSidecar, "sizeBytes" | "etag">>,
+  ): Promise<VideoObjectMetadata> {
+    const { prefix, metadataPath } = this.paths(key);
+    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
+    const id = randomUUID();
+    const blobName = `${prefix}.${id}.video`;
+    const blobPath = resolve(this.rootDir, blobName);
+    const tempBlob = blobPath + ".tmp";
+    const tempMetadata = metadataPath + `.${id}.tmp`;
+    let published = false;
     try {
-      const [file, sidecar] = await Promise.all([stat(blobPath), readFile(metadataPath, "utf8")]);
-      const { contentType } = JSON.parse(sidecar) as Pick<VideoObjectMetadata, "contentType">;
-      return { key, contentType, sizeBytes: file.size };
+      const info = await writeBlob(tempBlob);
+      await rename(tempBlob, blobPath);
+      const sidecar: LocalSidecar = { blobName, contentType, ...info };
+      await writeFile(tempMetadata, JSON.stringify(sidecar), { flag: "wx", mode: 0o600 });
+      await this.mutate(key, async () => {
+        const previous = await this.readSidecar(key, false);
+        await rename(tempMetadata, metadataPath);
+        published = true;
+        if (previous) await unlinkIfPresent(resolve(this.rootDir, previous.blobName));
+      });
+      return { key, contentType, ...info };
+    } finally {
+      await Promise.all([
+        unlinkIfPresent(tempBlob), unlinkIfPresent(tempMetadata), ...(!published ? [unlinkIfPresent(blobPath)] : []),
+      ]);
+    }
+  }
+
+  private async mutate<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.mutations.get(key);
+    const next = previous ? previous.catch(() => {}).then(run) : run();
+    this.mutations.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (this.mutations.get(key) === next) this.mutations.delete(key);
+    }
+  }
+
+  private async readSidecar(key: string, validateMetadata = true): Promise<LocalSidecar | null> {
+    const { prefix, metadataPath } = this.paths(key);
+    try {
+      const sidecar = await openStorageFile(metadataPath);
+      try {
+        const parsed = JSON.parse(await sidecar.readFile("utf8")) as LocalSidecar | null;
+        if (!parsed || typeof parsed.blobName !== "string" ||
+            !new RegExp(`^${prefix}\\.[a-f0-9-]{36}\\.video$`).test(parsed.blobName)) {
+          throw new IntegrationError({
+            code: "invalid_video_metadata", provider: "local-media", userMessage: "The video metadata is invalid.",
+          });
+        }
+        if (validateMetadata) {
+          assertAllowedVideoMimeType(parsed.contentType);
+          if (typeof parsed.etag !== "string" || !/^[a-f0-9]{64}$/.test(parsed.etag)) {
+            throw new IntegrationError({
+              code: "invalid_video_metadata", provider: "local-media", userMessage: "The video metadata is invalid.",
+            });
+          }
+        }
+        return parsed;
+      } finally {
+        await sidecar.close();
+      }
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
     }
   }
 
-  async openRangeStream(key: string, rangeHeader?: string): Promise<VideoRangeStream> {
-    const metadata = await this.headObject(key);
-    if (!metadata) {
-      throw new IntegrationError({
-        code: "video_not_found", provider: "local-media", userMessage: "The video could not be found.",
-      });
+  private async openObject(key: string): Promise<{ metadata: VideoObjectMetadata; file: FileHandle } | null> {
+    return this.mutate(key, async () => {
+      const sidecar = await this.readSidecar(key);
+      if (!sidecar) return null;
+      const { blobName, contentType, etag, sizeBytes } = sidecar;
+      const file = await openStorageFile(resolve(this.rootDir, blobName));
+      try {
+        if ((await file.stat()).size !== sizeBytes) {
+          throw new IntegrationError({
+            code: "invalid_video_metadata", provider: "local-media", userMessage: "The video metadata is invalid.",
+          });
+        }
+        return { metadata: { key, contentType, etag, sizeBytes }, file };
+      } catch (error) {
+        await file.close();
+        throw error;
+      }
+    });
+  }
+
+  async headObject(key: string): Promise<VideoObjectMetadata | null> {
+    const object = await this.openObject(key);
+    if (!object) return null;
+    await object.file.close();
+    return object.metadata;
+  }
+
+  async verifyUpload(key: string, { contentType, maxBytes }: LocalVideoWriteOptions): Promise<VideoObjectMetadata> {
+    const object = await this.openObject(key);
+    if (!object) throw this.notFound();
+    const { metadata, file } = object;
+    try {
+      validateVideoSize(metadata.sizeBytes, maxBytes);
+      const header = Buffer.alloc(Math.min(metadata.sizeBytes, VIDEO_HEADER_BYTES));
+      let offset = 0;
+      while (offset < header.length) {
+        const { bytesRead } = await file.read(header, offset, header.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      validateVideoMagicBytes(header.subarray(0, offset), contentType);
+      assertAllowedVideoMimeType(metadata.contentType === contentType ? contentType : "");
+      return metadata;
+    } finally {
+      await file.close();
     }
-    const { status, headers, start, end } = parseHttpRange(rangeHeader, metadata.sizeBytes);
-    return {
-      status,
-      headers: { ...headers, "Content-Type": metadata.contentType },
-      stream: end < start ? null : createReadStream(this.paths(key).blobPath, { start, end }),
-    };
+  }
+
+  private notFound(): IntegrationError {
+    return new IntegrationError({
+      code: "video_not_found", provider: "local-media", userMessage: "The video could not be found.",
+    });
+  }
+
+  async openRangeStream(key: string, rangeHeader?: string, etag?: string): Promise<VideoRangeStream> {
+    const object = await this.openObject(key);
+    if (!object) throw this.notFound();
+    const { metadata, file } = object;
+    try {
+      if (etag !== undefined && etag !== metadata.etag) throw this.notFound();
+      const { status, headers, start, end } = parseHttpRange(rangeHeader, metadata.sizeBytes);
+      const stream = end < start ? null : file.createReadStream({ start, end });
+      if (!stream) await file.close();
+      return { status, headers: { ...headers, "Content-Type": metadata.contentType }, stream };
+    } catch (error) {
+      await file.close();
+      throw error;
+    }
   }
 
   async hardDelete(key: string): Promise<VideoDeleteResult> {
-    const { blobPath, metadataPath } = this.paths(key);
-    const blobDeleted = await unlinkIfPresent(blobPath);
-    const metadataDeleted = await unlinkIfPresent(metadataPath);
-    return { key, deleted: blobDeleted || metadataDeleted };
+    return this.mutate(key, async () => {
+      const { metadataPath } = this.paths(key);
+      const previous = await this.readSidecar(key, false);
+      if (previous) await unlinkIfPresent(resolve(this.rootDir, previous.blobName));
+      return { key, deleted: await unlinkIfPresent(metadataPath) };
+    });
   }
 
   private expiry(ttlSeconds: number | undefined): number {
@@ -171,15 +340,15 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     return { key: claims.key, url: url.href, method: claims.method, expiresAt: new Date(claims.expiresAt).toISOString(), headers };
   }
 
-  private paths(key: string): { blobPath: string; metadataPath: string } {
+  private paths(key: string): { prefix: string; metadataPath: string } {
     assertSafeStorageKey(key);
     const name = createHash("sha256").update(key).digest("hex");
-    const blobPath = resolve(this.rootDir, name + ".video");
-    if (dirname(blobPath) !== this.rootDir) {
+    const metadataPath = resolve(this.rootDir, name + ".video.json");
+    if (dirname(metadataPath) !== this.rootDir) {
       throw new IntegrationError({
         code: "invalid_storage_key", provider: "local-media", userMessage: "The video storage key is invalid.",
       });
     }
-    return { blobPath, metadataPath: blobPath + ".json" };
+    return { prefix: name, metadataPath };
   }
 }

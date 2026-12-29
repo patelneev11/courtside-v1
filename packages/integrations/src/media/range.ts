@@ -7,6 +7,7 @@ export function parseHttpRange(rangeHeader: string | undefined, totalSize: numbe
     "Accept-Ranges": "bytes",
     "Cache-Control": "private, no-store",
     "Content-Length": String(totalSize),
+    "X-Content-Type-Options": "nosniff",
   };
   if (rangeHeader === undefined) {
     return { status: 200, start: 0, end: totalSize - 1, contentLength: totalSize, headers };

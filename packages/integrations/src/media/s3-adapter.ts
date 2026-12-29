@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { isIP } from "node:net";
 import { IntegrationError, withRetryAndTimeout, type RetryOptions } from "../resilience.js";
 import { grantTtlSeconds } from "./expiry.js";
 import type {
@@ -9,7 +10,7 @@ import type {
   VideoStorageGrant,
   VideoUploadOptions,
 } from "./types.js";
-import { assertAllowedVideoMimeType, assertSafeStorageKey, validateVideoSize } from "./validation.js";
+import { assertAllowedVideoMimeType, assertSafeStorageKey, validateVideoMagicBytes, validateVideoSize, VIDEO_HEADER_BYTES } from "./validation.js";
 
 export interface S3VideoStorageOptions {
   endpoint: string;
@@ -26,6 +27,23 @@ export interface S3VideoStorageOptions {
 
 const provider = "s3-media";
 const algorithm = "AWS4-HMAC-SHA256";
+
+function isNonPublicIp(hostname: string): boolean {
+  const address = hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(address);
+  if (family === 6) {
+    const first = Number.parseInt(address.split(":")[0] ?? "", 16);
+    return !(first >= 0x2000 && first <= 0x3fff) || first === 0x2002 ||
+      /^2001:(?:0?:|db8:|[12]:)/.test(address) || /^3fff:/.test(address);
+  }
+  if (family !== 4) return false;
+  const [a = 0, b = 0, c = 0] = address.split(".").map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113);
+}
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -66,12 +84,21 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
 
   constructor(private readonly options: S3VideoStorageOptions) {
     const endpoint = new URL(options.endpoint);
-    if ((endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && options.allowInsecureLocalEndpoint)) ||
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
+    const localEndpoint = loopback && options.allowInsecureLocalEndpoint === true;
+    if ((endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && localEndpoint)) ||
         endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
       throw new TypeError("S3 video storage requires an HTTPS endpoint without credentials, query, or fragment");
     }
-    if (!/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/.test(options.bucket) || options.bucket.includes("..")) {
+    if (!localEndpoint && (/(^|\.)localhost\.?$/.test(endpoint.hostname) || isNonPublicIp(endpoint.hostname))) {
+      throw new TypeError("S3 video storage requires a public endpoint or an explicitly enabled loopback endpoint");
+    }
+    if (options.bucket.length < 3 || options.bucket.length > 63 ||
+        !/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/.test(options.bucket) || options.bucket.includes("..")) {
       throw new TypeError("Invalid S3 bucket name");
+    }
+    if (!options.accessKeyId.trim() || !options.secretAccessKey.trim() || !/^[a-z0-9-]+$/.test(options.region)) {
+      throw new TypeError("Invalid S3 credentials or region");
     }
     this.endpoint = endpoint;
     this.request = options.fetch ?? globalThis.fetch;
@@ -86,13 +113,14 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     });
   }
 
-  async createPresignedPlayback(key: string, { ttlSeconds, contentType }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
-    const query: Record<string, string> = { "response-cache-control": "private, no-store" };
-    if (contentType !== undefined) {
-      assertAllowedVideoMimeType(contentType);
-      query["response-content-type"] = contentType;
-    }
-    return this.presign("GET", key, ttlSeconds, {}, query);
+  async createPresignedPlayback(key: string, { ttlSeconds, contentType = "video/mp4", versionId }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
+    assertAllowedVideoMimeType(contentType);
+    return this.presign("GET", key, ttlSeconds, {}, {
+      "response-cache-control": "private, no-store",
+      "response-content-type": contentType,
+      "response-content-disposition": "inline",
+      ...(versionId ? { versionId } : {}),
+    });
   }
 
   async headObject(key: string): Promise<VideoObjectMetadata | null> {
@@ -104,7 +132,48 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     if (!length || !/^\d+$/.test(length) || !Number.isSafeInteger(sizeBytes) || !contentType) {
       throw s3Error("invalid_video_metadata");
     }
-    return { key, sizeBytes, contentType };
+    return { key, sizeBytes, contentType, ...this.objectIdentity(response) };
+  }
+
+  async verifyUpload(key: string, { contentType, maxBytes }: { contentType: VideoUploadOptions["contentType"]; maxBytes?: number }): Promise<VideoObjectMetadata> {
+    assertAllowedVideoMimeType(contentType);
+    return this.send("GET", this.objectUrl(key), {}, async (response) => {
+      if (response.status === 404) throw s3Error("video_not_found");
+      const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+      const total = response.status === 206 ? range?.[2] : response.status === 200 ? response.headers.get("content-length") : null;
+      const sizeBytes = total && /^\d+$/.test(total) ? Number(total) : NaN;
+      validateVideoSize(sizeBytes, maxBytes);
+      const length = Math.min(sizeBytes, VIDEO_HEADER_BYTES);
+      if (response.status === 206 && Number(range?.[1]) !== length - 1) throw s3Error("invalid_video_metadata");
+      const { etag, versionId } = this.objectIdentity(response);
+      if (!etag) throw s3Error("invalid_video_metadata");
+      if (!versionId || versionId === "null") throw s3Error("video_version_required");
+
+      const header = Buffer.alloc(length);
+      const reader = response.body?.getReader();
+      if (!reader) throw s3Error("invalid_video_metadata");
+      let offset = 0;
+      try {
+        while (offset < length) {
+          const { done, value } = await reader.read();
+          if (done) throw s3Error("invalid_video_metadata");
+          const chunk = value.subarray(0, length - offset);
+          header.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        validateVideoMagicBytes(header, contentType);
+      } finally {
+        await reader.cancel();
+        reader.releaseLock();
+      }
+      return { key, contentType, sizeBytes, etag, versionId };
+    }, { range: `bytes=0-${VIDEO_HEADER_BYTES - 1}` });
+  }
+
+  private objectIdentity(response: Response): Pick<VideoObjectMetadata, "etag" | "versionId"> {
+    const etag = response.headers.get("etag");
+    const versionId = response.headers.get("x-amz-version-id");
+    return { ...(etag ? { etag } : {}), ...(versionId ? { versionId } : {}) };
   }
 
   async hardDelete(key: string): Promise<VideoDeleteResult> {
@@ -127,9 +196,10 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     const query: Record<string, string> = { versions: "", prefix: key };
     const seenCursors = new Set<string>();
     for (;;) {
-      const response = await this.send("GET", this.bucketUrl(), query);
-      if (!response.ok) throw s3Error("video_storage_request_failed");
-      const xml = await response.text();
+      const xml = await this.send("GET", this.bucketUrl(), query, async (response) => {
+        if (!response.ok) throw s3Error("video_storage_request_failed");
+        return response.text();
+      });
       if (!/<ListVersionsResult(?:\s[^>]*)?>[\s\S]*<\/ListVersionsResult>\s*$/.test(xml)) {
         throw s3Error("invalid_video_versions");
       }
@@ -208,7 +278,7 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     const url = this.objectUrl(key);
     const now = new Date();
     const context = this.signingContext(now);
-    let expires = grantTtlSeconds(ttlSeconds, 604800);
+    let expires = grantTtlSeconds(ttlSeconds, 900);
     const sessionExpiry = this.options.sessionExpiresAt;
     if (sessionExpiry !== undefined) {
       const expiresAtMs = typeof sessionExpiry === "number" ? sessionExpiry
@@ -239,13 +309,19 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
     return { key, url: url.href, method, expiresAt: new Date(Math.floor(now.getTime() / 1000) * 1000 + expires * 1000).toISOString(), headers };
   }
 
-  private async send(method: "HEAD" | "GET" | "DELETE", url: URL, query: Record<string, string> = {}): Promise<Response> {
+  private async send(method: "HEAD" | "DELETE", url: URL, query?: Record<string, string>): Promise<Response>;
+  private async send<T>(method: "GET", url: URL, query: Record<string, string>, consume: (response: Response) => Promise<T>, extraHeaders?: Record<string, string>): Promise<T>;
+  private async send<T>(
+    method: "HEAD" | "GET" | "DELETE", url: URL, query: Record<string, string> = {},
+    consume?: (response: Response) => Promise<T>, extraHeaders?: Record<string, string>,
+  ): Promise<Response | T> {
     const encodedQuery = canonicalQuery(query);
     url.search = encodedQuery;
     return withRetryAndTimeout(async (signal) => {
       const context = this.signingContext(new Date());
       const payloadHash = sha256("");
       const headers: Record<string, string> = {
+        ...extraHeaders,
         "x-amz-date": context.timestamp,
         "x-amz-content-sha256": payloadHash,
       };
@@ -257,15 +333,18 @@ export class S3VideoStorageAdapter implements VideoStorageAdapter {
       let response: Response;
       try {
         response = await this.request(url, { method, headers, signal, redirect: "manual" });
-        if (method === "GET" && response.ok) {
-          return new Response(await response.text(), { status: response.status });
-        }
       } catch (error) {
         throw s3Error("video_storage_network_error", true, error);
       }
       if (response.ok || response.status === 404) {
-        await response.body?.cancel();
-        return response;
+        try {
+          return consume ? await consume(response) : response;
+        } catch (error) {
+          if (error instanceof IntegrationError) throw error;
+          throw s3Error("video_storage_network_error", true, error);
+        } finally {
+          if (!response.bodyUsed) await response.body?.cancel();
+        }
       }
       const retryable = response.status === 429 || response.status >= 500;
       await response.body?.cancel();

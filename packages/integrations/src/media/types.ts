@@ -11,6 +11,8 @@ export interface VideoUploadOptions {
 export interface VideoPlaybackOptions {
   ttlSeconds?: number;
   contentType?: AllowedVideoMimeType;
+  versionId?: string;
+  etag?: string;
 }
 
 export interface VideoStorageGrant {
@@ -25,6 +27,8 @@ export interface VideoObjectMetadata {
   key: string;
   contentType: string;
   sizeBytes: number;
+  etag?: string;
+  versionId?: string;
 }
 
 export interface VideoDeleteResult {
@@ -37,7 +41,7 @@ export interface VideoRange {
   start: number;
   end: number;
   contentLength: number;
-  headers: Record<string, string>;
+  headers: Record<string, string> & { "X-Content-Type-Options": "nosniff" };
 }
 
 export interface VideoRangeStream {
@@ -50,5 +54,6 @@ export interface VideoStorageAdapter {
   createPresignedUpload(key: string, options: VideoUploadOptions): Promise<VideoStorageGrant>;
   createPresignedPlayback(key: string, options?: VideoPlaybackOptions): Promise<VideoStorageGrant>;
   headObject(key: string): Promise<VideoObjectMetadata | null>;
+  verifyUpload(key: string, expected: { contentType: AllowedVideoMimeType; maxBytes?: number }): Promise<VideoObjectMetadata>;
   hardDelete(key: string): Promise<VideoDeleteResult>;
 }

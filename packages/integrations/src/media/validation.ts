@@ -7,6 +7,7 @@ const mp4Brands = new Set([
 ]);
 
 export const MAX_VIDEO_BYTES = 250 * 1024 * 1024;
+export const VIDEO_HEADER_BYTES = 64 * 1024;
 
 export function assertAllowedVideoMimeType(type: string): asserts type is AllowedVideoMimeType {
   if (type !== "video/mp4" && type !== "video/quicktime" && type !== "video/webm") {
@@ -20,11 +21,51 @@ function invalidVideoFormat(): IntegrationError {
   });
 }
 
+function ebmlSize(data: Buffer, offset: number, end: number): { size: number; next: number } | undefined {
+  const first = data[offset] ?? 0;
+  if (first === 0) return;
+  let width = 1;
+  let marker = 0x80;
+  while ((first & marker) === 0) {
+    marker >>= 1;
+    width++;
+  }
+  const next = offset + width;
+  if (next > end) return;
+  let size = BigInt(first & (marker - 1));
+  for (let i = offset + 1; i < next; i++) size = (size << 8n) | BigInt(data[i]!);
+  if (size === (1n << BigInt(7 * width)) - 1n || size > BigInt(end - next)) return;
+  return { size: Number(size), next };
+}
+
+function isWebmHeader(data: Buffer): boolean {
+  if (data.length < 5 || data.readUInt32BE(0) !== 0x1a45dfa3) return false;
+  const header = ebmlSize(data, 4, data.length);
+  if (!header) return false;
+  const end = header.next + header.size;
+  let docType: string | undefined;
+  for (let offset = header.next; offset < end;) {
+    const first = data[offset]!;
+    if (first < 0x10) return false;
+    const width = first >= 0x80 ? 1 : first >= 0x40 ? 2 : first >= 0x20 ? 3 : 4;
+    if (offset + width >= end) return false;
+    const id = data.readUIntBE(offset, width);
+    const element = ebmlSize(data, offset + width, end);
+    if (!element) return false;
+    offset = element.next + element.size;
+    if (id === 0x4282) {
+      if (docType !== undefined || element.size !== 4) return false;
+      docType = data.toString("latin1", element.next, offset);
+    }
+  }
+  return docType === "webm";
+}
+
 export function validateVideoMagicBytes(bytes: Uint8Array, declaredMimeType: string): void {
   assertAllowedVideoMimeType(declaredMimeType);
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (declaredMimeType === "video/webm") {
-    if (data.length >= 4 && data.readUInt32BE(0) === 0x1a45dfa3) return;
+    if (isWebmHeader(data)) return;
     throw invalidVideoFormat();
   }
 

@@ -1,7 +1,10 @@
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import { mkdtemp, readdir, rm, symlink, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertSafeStorageKey,
@@ -14,6 +17,8 @@ import {
   type S3VideoStorageOptions,
 } from "../src/index.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof fs>() }));
+
 function ftyp(major: string, compatible = ""): Buffer {
   const brands = Buffer.from(major + "\0\0\0\0" + compatible, "latin1");
   const box = Buffer.alloc(8 + brands.length);
@@ -25,9 +30,9 @@ function ftyp(major: string, compatible = ""): Buffer {
 
 const mp4 = Buffer.concat([ftyp("mp42", "isom"), Buffer.from("video payload")]);
 const quicktime = ftyp("qt  ");
-const webm = Buffer.from("1a45dfa39f42868101", "hex");
+const webm = Buffer.from("1a45dfa38b428681014282847765626d", "hex");
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("video validation", () => {
   it.each([
@@ -47,6 +52,10 @@ describe("video validation", () => {
     [Buffer.from("<html>fake upload</html>"), "video/webm"],
     [Buffer.from("plain text content"), "video/quicktime"],
     [webm.subarray(0, 3), "video/webm"],
+    [webm.subarray(0, -1), "video/webm"],
+    [Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"), "video/webm"],
+    [Buffer.from("1a45dfa387ec854282847765", "hex"), "video/webm"],
+    [Buffer.from("1a45dfa3ff4282847765626d", "hex"), "video/webm"],
     [mp4, "video/quicktime"],
     [quicktime, "video/mp4"],
     [webm, "video/mp4"],
@@ -89,6 +98,7 @@ describe("HTTP video ranges", () => {
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, no-store",
       "Content-Length": String(contentLength),
+      "X-Content-Type-Options": "nosniff",
       ...(contentRange ? { "Content-Range": contentRange } : {}),
     });
   });
@@ -99,7 +109,7 @@ describe("HTTP video ranges", () => {
     for (const range of ["", "bytes=10-", "bytes=5-3", "bytes=-0", "bytes=-", "items=0-1", "bytes=0-1,3-4"]) {
       expect(parseHttpRange(range, 10)).toMatchObject({
         status: 416, contentLength: 0,
-        headers: { "Content-Range": "bytes */10", "Content-Length": "0", "Cache-Control": "private, no-store" },
+        headers: { "Content-Range": "bytes */10", "Content-Length": "0", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
       });
     }
   });
@@ -148,9 +158,11 @@ describe("local video storage", () => {
         code: "video_too_large",
       });
       expect(await readdir(rootDir)).toEqual([]);
-      const metadata = { key, sizeBytes: mp4.length, contentType };
+      const metadata = { key, sizeBytes: mp4.length, contentType, etag: createHash("sha256").update(mp4).digest("hex") };
       await expect(adapter.writeUpload(key, mp4, { contentType })).resolves.toEqual(metadata);
       await expect(adapter.headObject(key)).resolves.toEqual(metadata);
+      await expect(adapter.verifyUpload(key, { contentType })).resolves.toEqual(metadata);
+      await expect(adapter.verifyUpload(key, { contentType: "video/webm" })).rejects.toMatchObject({ code: "invalid_video_format" });
       await expect(adapter.writeUpload(key, webm, { contentType })).rejects.toMatchObject({ code: "invalid_video_format" });
       await expect(adapter.headObject(key)).resolves.toEqual(metadata);
       for (const [range, status, bytes] of [
@@ -173,17 +185,88 @@ describe("local video storage", () => {
     }
   });
 
-  it("cleans temporary files after a filesystem failure during publication", async () => {
+  it("preserves the old version and cleans the new blob when the second rename fails", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      const original = await adapter.writeUpload(key, mp4, { contentType });
+      const initialFiles = (await readdir(rootDir)).sort();
+      const renameFile = fs.rename;
+      const rename = vi.spyOn(fs, "rename").mockImplementationOnce(renameFile)
+        .mockRejectedValueOnce(Object.assign(new Error("sidecar rename failed"), { code: "EACCES" }));
+      await expect(adapter.writeUpload(key, webm, { contentType: "video/webm" })).rejects.toMatchObject({ code: "EACCES" });
+      expect(rename.mock.calls[0]?.[1]).toMatch(/\.video$/);
+      expect(rename.mock.calls[1]?.[1]).toMatch(/\.video\.json$/);
+      expect((await readdir(rootDir)).sort()).toEqual(initialFiles);
+      await expect(adapter.headObject(key)).resolves.toEqual(original);
+      expect(await buffer((await adapter.openRangeStream(key)).stream!)).toEqual(mp4);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("streams bytes in chunks, binds playback to the verified ETag, and removes superseded blobs", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      const file = await adapter.writeUploadStream(key, Readable.from([webm.subarray(0, 4), webm.subarray(4)]), {
+        contentType: "video/webm", maxBytes: webm.length,
+      });
+      const etag = createHash("sha256").update(webm).digest("hex");
+      expect(file).toEqual({ key, contentType: "video/webm", sizeBytes: webm.length, etag });
+      const grant = await adapter.createPresignedPlayback(key, { etag });
+      expect(adapter.verifySignedGrant(grant.url, "GET")).toMatchObject({ etag });
+      expect(await buffer((await adapter.openRangeStream(key, undefined, etag)).stream!)).toEqual(webm);
+      await adapter.writeUpload(key, mp4, { contentType });
+      expect(await readdir(rootDir)).toHaveLength(2);
+      await expect(adapter.openRangeStream(key, undefined, etag)).rejects.toMatchObject({ code: "video_not_found" });
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("cleans temporary files when an upload is empty, exceeds the limit, has invalid magic, or fails midstream", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+    try {
+      const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+      for (const [chunks, maxBytes, code] of [
+        [[], 100, "invalid_video_size"],
+        [[mp4.subarray(0, 8), mp4.subarray(8)], 10, "video_too_large"],
+        [[Buffer.from("not a video")], 100, "invalid_video_format"],
+      ] as const) {
+        await expect(adapter.writeUploadStream(key, Readable.from(chunks), { contentType, maxBytes })).rejects.toMatchObject({ code });
+        expect(await readdir(rootDir)).toEqual([]);
+      }
+      async function* broken() {
+        yield mp4;
+        throw new Error("upload interrupted");
+      }
+      await expect(adapter.writeUploadStream(key, broken(), { contentType })).rejects.toThrow("upload interrupted");
+      expect(await readdir(rootDir)).toEqual([]);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["blob", "sidecar", "mime"])("rejects an unsafe %s on HEAD and playback", async (target) => {
     const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
     try {
       const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
       await adapter.writeUpload(key, mp4, { contentType });
-      const sidecar = (await readdir(rootDir)).find((file) => file.endsWith(".json"))!;
-      const sidecarPath = join(rootDir, sidecar);
-      await rm(sidecarPath);
-      await mkdir(sidecarPath);
-      await expect(adapter.writeUpload(key, mp4, { contentType })).rejects.toMatchObject({ code: expect.any(String) });
-      expect((await readdir(rootDir)).sort()).toEqual([sidecar.slice(0, -5), sidecar]);
+      const files = await readdir(rootDir);
+      const path = join(rootDir, files.find((name) => name.endsWith(target === "blob" ? ".video" : ".json"))!);
+      const contents = await readFile(path);
+      if (target === "mime") {
+        await writeFile(path, JSON.stringify({ ...JSON.parse(contents.toString()), contentType: "text/html" }));
+      } else {
+        const destination = join(rootDir, "symlink-target");
+        await writeFile(destination, contents);
+        await rm(path);
+        await symlink(destination, path);
+      }
+      const code = target === "mime" ? "invalid_video_format" : "ELOOP";
+      await expect(adapter.headObject(key)).rejects.toMatchObject({ code });
+      await expect(adapter.openRangeStream(key)).rejects.toMatchObject({ code });
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
@@ -209,6 +292,37 @@ describe("S3 video storage", () => {
     expect(() => new S3VideoStorageAdapter({ ...options, endpoint: "file:///video", allowInsecureLocalEndpoint: true })).toThrow(/HTTPS/);
   });
 
+  it.each(["localhost", "127.0.0.1", "[::1]"])("allows %s only with the explicit local opt-in", (host) => {
+    expect(() => new S3VideoStorageAdapter({ ...options, endpoint: `https://${host}` })).toThrow(/public endpoint/);
+    expect(() => new S3VideoStorageAdapter({ ...options, endpoint: `http://${host}:9000`, allowInsecureLocalEndpoint: true })).not.toThrow();
+  });
+
+  it.each([
+    "169.254.169.254", "10.1.2.3", "172.31.0.1", "192.168.1.1", "127.0.0.2",
+    "0.1.1.1", "100.64.0.1", "[fe80::1]", "[fc00::1]", "[::ffff:127.0.0.1]", "[::]", "localhost.",
+  ])("rejects non-public endpoints (%s)", (host) => {
+    expect(() => new S3VideoStorageAdapter({ ...options, endpoint: `https://${host}` })).toThrow(/public endpoint/);
+    expect(() => new S3VideoStorageAdapter({ ...options, endpoint: `http://${host}`, allowInsecureLocalEndpoint: true })).toThrow(/HTTPS/);
+  });
+
+  it("allows public HTTPS addresses but never public HTTP, even with the local opt-in", () => {
+    for (const host of ["1.1.1.1", "[2606:4700::1111]", "s3.example.test"]) {
+      expect(() => new S3VideoStorageAdapter({ ...options, endpoint: `https://${host}` })).not.toThrow();
+      expect(() => new S3VideoStorageAdapter({ ...options, endpoint: `http://${host}`, allowInsecureLocalEndpoint: true })).toThrow(/HTTPS/);
+    }
+  });
+
+  it.each([
+    [{ bucket: "ab" }, /bucket/],
+    [{ bucket: "a".repeat(64) }, /bucket/],
+    [{ accessKeyId: "" }, /credentials/],
+    [{ secretAccessKey: " " }, /credentials/],
+    [{ region: "" }, /region/],
+    [{ region: "us_EAST" }, /region/],
+  ] as const)("rejects invalid S3 configuration (%j)", (overrides, error) => {
+    expect(() => new S3VideoStorageAdapter({ ...options, ...overrides })).toThrow(error);
+  });
+
   it("signs the PUT headers and GET response settings and clamps expiration", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-02-01T20:15:12.875Z"));
@@ -229,14 +343,55 @@ describe("S3 video storage", () => {
     }
     expect(put).toMatchObject({ method: "PUT", headers: { "Content-Type": "video/mp4", "Content-Length": "123" } });
     expect(Object.fromEntries(new URL(put.url).searchParams)).toMatchObject({
-      "X-Amz-Expires": "604800", "X-Amz-SignedHeaders": "content-length;content-type;host",
+      "X-Amz-Expires": "900", "X-Amz-SignedHeaders": "content-length;content-type;host",
     });
     expect(get).toMatchObject({ method: "GET", headers: {}, expiresAt: "2026-02-01T20:15:13.000Z" });
     expect(Object.fromEntries(new URL(get.url).searchParams)).toMatchObject({
       "X-Amz-Expires": "1", "X-Amz-SignedHeaders": "host",
-      "response-cache-control": "private, no-store", "response-content-type": "video/mp4",
+      "response-cache-control": "private, no-store", "response-content-type": "video/mp4", "response-content-disposition": "inline",
+    });
+    const capped = await adapter.createPresignedPlayback(key, { ttlSeconds: 999_999 });
+    expect(Object.fromEntries(new URL(capped.url).searchParams)).toMatchObject({
+      "X-Amz-Expires": "900", "response-content-type": "video/mp4", "response-content-disposition": "inline",
     });
     await expect(adapter.createPresignedPlayback("../clip")).rejects.toMatchObject({ code: "invalid_storage_key" });
+  });
+
+  it.each([206, 200])("validates S3 object bytes, then signs playback for the verified version (%s)", async (status) => {
+    const versionId = "verified-version+/=";
+    const fakeFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(new Uint8Array(webm), {
+      status, headers: {
+        "content-length": String(webm.length),
+        ...(status === 206 ? { "content-range": `bytes 0-${webm.length - 1}/${webm.length}` } : {}),
+        etag: '"verified"', "x-amz-version-id": versionId,
+      },
+    }));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    const verified = await adapter.verifyUpload(key, { contentType: "video/webm" });
+    expect(verified).toEqual({ key, contentType: "video/webm", sizeBytes: webm.length, etag: '"verified"', versionId });
+    const init = fakeFetch.mock.calls[0]?.[1];
+    expect(init?.method).toBe("GET");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("range")).toBe("bytes=0-65535");
+    expect(headers.get("authorization")).toMatch(/SignedHeaders=host;range;/);
+    const grant = await adapter.createPresignedPlayback(key, { versionId: verified.versionId, contentType: "video/webm" });
+    expect(Object.fromEntries(new URL(grant.url).searchParams)).toMatchObject({
+      versionId, "response-content-type": "video/webm", "response-content-disposition": "inline",
+    });
+  });
+
+  it("rejects missing identities, spoofed bytes, oversized ranges and absent objects on verification", async () => {
+    const headers = { "content-length": String(mp4.length), etag: '"verified"', "x-amz-version-id": "version" };
+    const fakeFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(mp4), { headers: { ...headers, etag: "" } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(mp4), { headers: { ...headers, "x-amz-version-id": "null" } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(webm), { headers: { ...headers, "content-length": String(webm.length) } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(mp4), { status: 206, headers: { ...headers, "content-range": "bytes 0-65535/65537" } }));
+    const adapter = new S3VideoStorageAdapter({ ...options, fetch: fakeFetch });
+    for (const code of ["video_not_found", "invalid_video_metadata", "video_version_required", "invalid_video_format", "video_too_large"]) {
+      await expect(adapter.verifyUpload(key, { contentType: "video/mp4", maxBytes: 65_536 })).rejects.toMatchObject({ code });
+    }
   });
 
   it("signs and retries HEAD and DELETE, and reports missing objects idempotently", async () => {

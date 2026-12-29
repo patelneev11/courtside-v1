@@ -49,7 +49,7 @@ export function challengeWindow(challenge: { startsAt: string; endsAt: string },
 
 const round2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
 function metrics(durationMs: number, sessionsCount: number, confirmedMatches: number, confirmedWins: number) {
-  const courtHours = round2(durationMs / 3_600_000);
+  const courtHours = Math.round(durationMs / 36_000) / 100;
   const weights = SCORING_ALGORITHM_DOC.weights;
   const activityScore = round2(courtHours * weights.courtHours + sessionsCount * weights.sessionsCount
     + confirmedMatches * weights.confirmedMatches + confirmedWins * weights.confirmedWins);

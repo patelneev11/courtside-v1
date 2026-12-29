@@ -44,6 +44,18 @@ describe("activity scoring", () => {
     });
   });
 
+  it("rounds an exact half-hundredth of a court hour up and completes the target", () => {
+    const window = activityWindow("month", now);
+    const startsAt = window.start;
+    const at = new Date("2026-01-01T02:08:06Z");
+    const event = { kind: "session", playerId: "a", startsAt, at } as const;
+    const goal = { metric: "court_hours", target: 2.14 } as const;
+    expect(scoreActivity([{ ...event, at: new Date(+at - 1) }], window, goal))
+      .toMatchObject({ courtHours: 2.13, completedAt: null });
+    expect(scoreActivity([event], window, goal))
+      .toMatchObject({ courtHours: 2.14, completedAt: at.toISOString() });
+  });
+
   it("uses each tie-breaker in order and places null completion last", () => {
     const early = "2026-01-01T00:00:00.000Z", late = "2026-01-01T00:00:01.000Z";
     const keys: RankKey[] = [

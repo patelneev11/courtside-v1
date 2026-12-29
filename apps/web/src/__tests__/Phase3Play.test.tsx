@@ -106,6 +106,19 @@ it("opens Challenges with an honest unavailable state and links to live rankings
   expect(screen.getByRole("tab", { name: "Gauntlet" }).getAttribute("aria-selected")).toBe("true");
 });
 
+it("keeps search drafts in panels first opened through shortcuts", async () => {
+  backend();
+  render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
+  await userEvent.click(await screen.findByRole("button", { name: "Browse live leaderboards" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "City" }), "Chicago");
+  await userEvent.click(await screen.findByRole("button", { name: "Find a league" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "City" }), "Boston");
+  await userEvent.click(screen.getByRole("tab", { name: "Leaderboards" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Chicago");
+  await userEvent.click(screen.getByRole("tab", { name: "Leagues" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Boston");
+});
+
 it("keeps tabs visible during loading and can recover a failed matches read", async () => {
   let finish!: (response: Response) => void;
   const matches = vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))

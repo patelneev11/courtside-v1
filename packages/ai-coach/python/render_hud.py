@@ -123,6 +123,23 @@ def draw(image, frame, confidence, hud, offset, stroke, trail, nearest_contact, 
     return image
 
 
+def render_frames(source, fps, duration, screenshot_times, export_video):
+    previous = None
+    index = 0
+    for offset, image in source:
+        if export_video and previous is not None:
+            while (time := index * 1000 / fps) < min(offset, duration):
+                yield round(time), previous[1], True
+                index += 1
+        if offset in screenshot_times:
+            yield offset, image, False
+        previous = offset, image
+    if export_video and previous is not None:
+        while (time := index * 1000 / fps) < duration:
+            yield min(round(time), duration - 1), previous[1], True
+            index += 1
+
+
 def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, video_frames):
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
@@ -135,19 +152,18 @@ def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, v
     markers = defaultdict(list)
     for marker in hud["markers"]:
         markers[marker["offsetMs"]].append(marker["phase"])
-    screenshot_times = {p["atMs"]: p["name"] for p in hud["strokes"][0]["phases"]}
+    screenshot_times = {p["atMs"]: p["name"] for p in hud["strokes"][0]["phases"]} if screenshots else {}
     capture = open_video(path)
     writer = None
     try:
-        for offset, image in video_frames(capture, source_fps, hud["durationMs"]):
-            if not output and offset not in screenshot_times:
-                continue
+        source = video_frames(capture, source_fps, hud["durationMs"])
+        for offset, image, export_frame in render_frames(source, source_fps, hud["durationMs"], screenshot_times, bool(output)):
             source_h, source_w = image.shape[:2]
             factor = max(960 / source_w, 540 / source_h) if source_w / source_h > 0.95 else 540 / source_h
             factor = min(factor, 1920 / max(source_w, source_h))
             width, height = (max(2, round(n * factor / 2) * 2) for n in (source_w, source_h))
             image = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
-            if output and writer is None:
+            if export_frame and writer is None:
                 writer = cv2.VideoWriter(str(output), cv2.VideoWriter_fourcc(*"mp4v"), source_fps, (width, height))
                 if not writer.isOpened():
                     raise OSError("could not write overlay video")
@@ -161,9 +177,9 @@ def render(path, source_fps, hud, raw_frames, output, screenshots, open_video, v
             trail = arc[bisect_left(arc_times, trail_start):bisect_left(arc_times, offset + 1)] if stroke else []
             nearest = min(contacts, key=lambda item: abs(item[0] - offset))
             overlay = draw(image, frame, raw_frames[i].confidence, hud, offset, stroke, trail, nearest, markers[offset])
-            if writer is not None:
+            if export_frame:
                 writer.write(overlay)
-            if screenshots and offset in screenshot_times:
+            else:
                 if not cv2.imwrite(str(screenshots / (screenshot_times[offset] + ".png")), overlay):
                     raise OSError("could not write overlay screenshot")
     finally:

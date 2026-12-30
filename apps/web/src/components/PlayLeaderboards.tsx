@@ -13,6 +13,7 @@ export function PlayLeaderboards({ restricted, eligibility }: { restricted: bool
   const [revision, setRevision] = useState(0);
   return <>
     <Text variant="heading">Leaderboards</Text>
+    <Text>Players are ranked by Courtside Singles Elo, highest first, from verified singles results. Ratings are rounded for display only.</Text>
     <Panel>
       <Text variant="subheading">Leaderboard privacy</Text>
       {restricted ? <Text>Your activity is private.</Text> :
@@ -136,7 +137,7 @@ function Rankings({ query, name, revision }: { query?: LeaderboardQuery; name?: 
     {rankings.data?.length === 0 && <Text>No verified results for {name} yet.</Text>}
     {!!rankings.data?.length && <PlayTable label={`${name} leaderboard`} headers={["Rank", "Player", "Courtside Elo"]}
       rows={rankings.data.map(({ rank, displayName, courtsideRating }, index) => ({
-        key: String(index), cells: [rank, displayName, <Text key="rating" variant="metric">{Math.round(courtsideRating)}</Text>],
+        key: String(index), cells: [rank, displayName, <Text key="rating" variant="metric"><span className="cs-metric-pop">{Math.round(courtsideRating)}</span></Text>],
       }))} />}
   </Panel>;
 }

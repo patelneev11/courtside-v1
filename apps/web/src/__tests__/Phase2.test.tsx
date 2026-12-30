@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { webcrypto } from "node:crypto";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AppShell } from "@/components/AppShell";
+import { AppNav, AppShell } from "@/components/AppShell";
 import { Book } from "@/components/Book";
 import { BookingJourney } from "@/components/BookingJourney";
 import { Bookings } from "@/components/Bookings";
@@ -33,6 +33,27 @@ const account: Account = {
   id: "account", email: "coach@example.test", name: "Ace", roles: ["player", "coach"],
   emailVerified: null, isMinor: false, image: null, ...timestamps,
 };
+
+it("groups secondary destinations under More in the compact player navigation", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  try {
+    render(<AppNav account={{ ...account, roles: ["player"] }} />);
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(nav.querySelectorAll(":scope > ul > li")).toHaveLength(4);
+    expect(within(nav).getByRole("link", { name: "Play" }).getAttribute("href")).toBe("/play?tab=leagues");
+    const more = within(nav).getByText("More");
+    await user.click(more);
+    const challenges = within(nav).getByRole("link", { name: "Challenges" });
+    expect(challenges.getAttribute("href")).toBe("/play?tab=challenges");
+    challenges.focus();
+    await user.keyboard("{Escape}");
+    expect(more.closest("details")?.open).toBe(false);
+    expect(document.activeElement).toBe(more);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 const player: PlayerProfile = {
   userId: account.id, displayName: "Ace", selfReportedUtr: 3.4, selfReportedNtrp: null, backhandStyle: null,
   dominantHand: "right", preferredSurface: "hard", homeCity: "Austin", homeState: "TX", homeZip: null,
@@ -103,7 +124,7 @@ it("waits for session, exposes one active navigation item and moves between Book
   expect(screen.getByText("Checking your session…")).toBeTruthy();
   expect(screen.queryByRole("navigation")).toBeNull();
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getAllByRole("link")).toHaveLength(6);
+  expect(within(nav).getAllByRole("link")).toHaveLength(7);
   expect(within(nav).getByRole("link", { name: "Coach Dashboard" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Book", current: "page" })).toBeTruthy();
   expect(screen.getByRole("main")).toBeTruthy();
@@ -328,7 +349,7 @@ it("does not show or load the Coach Dashboard for a player even if a coach profi
   render(<AppShell><CoachDashboard /></AppShell>);
   const nav = await screen.findByRole("navigation");
   await screen.findByRole("heading", { name: "Coach access" });
-  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Home", "Book", "Challenges", "AI Coach", "Feed", "Profile"]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/profiles/coach/me"))).toBe(false);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/classes"))).toBe(false);
 });
@@ -858,6 +879,8 @@ it("omits unshipped controls on Profile and styles the rating metrics", async ()
   render(<AppShell><Profile /></AppShell>);
   expect((await screen.findByText("3.4")).className).toBe("cs-metric");
   expect(screen.getByText("1500").style.fontFamily).toContain("JetBrains Mono");
+  expect(screen.getByText("3.4").hasAttribute("data-metric-pop")).toBe(true);
+  expect(screen.getByText("1500").parentElement?.classList.contains("cs-metric-pop")).toBe(true);
   await screen.findByText("No active player trial.");
   expect(screen.getByRole("region", { name: "Membership and billing" }).id).toBe("membership");
   expect(screen.getByText("Billing source: Apple App Store")).toBeTruthy();

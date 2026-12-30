@@ -711,18 +711,20 @@ CREATE FUNCTION app_private.public_court_runs_discovery() RETURNS TABLE (
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT s.id, s.park_id, s.format, s.status, s.max_players,
-    CASE WHEN s.status IN ('open', 'full') AND s.ends_at > now() THEN s.max_players - s.participant_count ELSE 0 END,
+    CASE WHEN s.status IN ('open', 'full') AND bucket.ends_at > now() THEN s.max_players - s.participant_count ELSE 0 END,
     s.preferred_playstyle, s.min_elo, s.max_elo, s.min_utr, s.max_utr,
     date_bin(interval '1 hour', s.starts_at, '2000-01-01 00:00:00+00'::timestamptz),
-    s.status IN ('cancelled', 'completed') OR s.ends_at <= now(),
-    s.waitlist_count,
-    CASE
-      WHEN date_trunc('hour', s.ends_at AT TIME ZONE 'UTC') = s.ends_at AT TIME ZONE 'UTC' THEN s.ends_at
-      ELSE (date_trunc('hour', s.ends_at AT TIME ZONE 'UTC') + interval '1 hour') AT TIME ZONE 'UTC'
-    END
+    s.status IN ('cancelled', 'completed') OR bucket.ends_at <= now(),
+    s.waitlist_count, bucket.ends_at
   FROM app.public_court_sessions s
   JOIN app.public_parks p ON p.id = s.park_id
   JOIN app.public_court_cities c ON c.slug = p.city_slug
+  CROSS JOIN LATERAL (
+    SELECT CASE
+      WHEN date_trunc('hour', s.ends_at AT TIME ZONE 'UTC') = s.ends_at AT TIME ZONE 'UTC' THEN s.ends_at
+      ELSE (date_trunc('hour', s.ends_at AT TIME ZONE 'UTC') + interval '1 hour') AT TIME ZONE 'UTC'
+    END AS ends_at
+  ) bucket
   WHERE p.is_active AND c.is_active AND c.rollout_status = 'active'
     AND (s.court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts pc
       WHERE pc.park_id = s.park_id AND pc.id = s.court_id AND pc.is_active))
@@ -768,9 +770,11 @@ BEGIN
   IF TG_OP = 'UPDATE' AND OLD.status IN ('cancelled', 'completed') AND NEW.status <> OLD.status THEN
     RAISE EXCEPTION 'A terminal public court session cannot change status' USING ERRCODE = 'check_violation';
   END IF;
-  IF NOT app_private.is_adult(NEW.host_id) OR NOT EXISTS (
-    SELECT FROM app.user_roles r WHERE r.user_id = NEW.host_id AND r.role = 'player'
-  ) THEN
+  IF (TG_OP = 'INSERT' OR NEW.host_id IS DISTINCT FROM OLD.host_id)
+    AND (NOT app_private.is_adult(NEW.host_id) OR NOT EXISTS (
+      SELECT FROM app.user_roles r WHERE r.user_id = NEW.host_id AND r.role = 'player'
+    ))
+  THEN
     RAISE EXCEPTION 'Public court session host is ineligible' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF (TG_OP = 'INSERT' OR NEW.park_id IS DISTINCT FROM OLD.park_id OR NEW.court_id IS DISTINCT FROM OLD.court_id)
@@ -801,6 +805,7 @@ BEGIN
   WHERE id = NEW.session_id RETURNING * INTO run;
   IF NOT FOUND OR NOT app_private.is_adult(NEW.player_id) OR NOT app_private.is_adult(run.host_id)
     OR NOT EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = NEW.player_id AND r.role = 'player')
+    OR NOT EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = run.host_id AND r.role = 'player')
     OR app_private.is_run_blocked(run.id, NEW.player_id, true)
     OR NOT EXISTS (
       SELECT FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
@@ -846,6 +851,8 @@ BEGIN
   WHERE id = OLD.session_id RETURNING * INTO run;
 
   IF FOUND AND OLD.status = 'joined' AND run.status = 'open' AND run.ends_at > clock_timestamp()
+    AND app_private.is_adult(run.host_id)
+    AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = run.host_id AND r.role = 'player')
     AND EXISTS (
       SELECT FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
       WHERE p.id = run.park_id AND p.is_active AND c.is_active AND c.rollout_status = 'active'
@@ -855,7 +862,7 @@ BEGIN
   THEN
     SELECT cp.player_id INTO promoted FROM app.public_court_participants cp
     WHERE cp.session_id = run.id AND cp.status = 'waitlisted'
-      AND app_private.is_adult(cp.player_id) AND app_private.is_adult(run.host_id)
+      AND app_private.is_adult(cp.player_id)
       AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = cp.player_id AND r.role = 'player')
       AND NOT app_private.is_run_blocked(run.id, cp.player_id, false)
     ORDER BY cp.waitlist_position LIMIT 1 FOR UPDATE;

@@ -558,6 +558,20 @@ SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled''
   WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
 ROLLBACK TO SAVEPOINT inactive_run_venue;
+SAVEPOINT ineligible_run_host;
+SET LOCAL ROLE courtside_service;
+DELETE FROM app.user_roles WHERE user_id = '46000000-0000-4000-8000-000000000002' AND role = 'player';
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000006';
+SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants WHERE player_id = app.current_user_id()', 1);
+SET LOCAL ROLE courtside_service;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE player_id =
+  ''46000000-0000-4000-8000-000000000003'' AND status = ''waitlisted''', 1);
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000006'')', '42501');
+SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled''
+  WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
+ROLLBACK TO SAVEPOINT ineligible_run_host;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery', 0);
@@ -571,6 +585,26 @@ SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000006';
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants WHERE player_id = app.current_user_id()', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery WHERE session_id = ''46700000-0000-4000-8000-000000000001'' AND status = ''open'' AND spots_remaining = 1', 1);
+SAVEPOINT coarse_run_expiry;
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_court_sessions
+SET starts_at = date_trunc('hour', now(), 'UTC') - interval '1 hour', ends_at = now()
+WHERE id = '46700000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery
+  WHERE (is_closed, spots_remaining) = (false, 1) AND ends_at > now()
+    AND session_id = ''46700000-0000-4000-8000-000000000001''',
+  (now() <> date_trunc('hour', now(), 'UTC'))::integer);
+SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', '23514');
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_court_sessions SET ends_at = date_trunc('hour', now(), 'UTC')
+WHERE id = '46700000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery
+  WHERE (is_closed, spots_remaining) = (true, 0) AND ends_at <= now()
+    AND session_id = ''46700000-0000-4000-8000-000000000001''', 1);
+ROLLBACK TO SAVEPOINT coarse_run_expiry;
 SAVEPOINT host_blocks_joined_player;
 SET LOCAL ROLE NONE;
 INSERT INTO app.blocks (blocker_id, blocked_id) VALUES

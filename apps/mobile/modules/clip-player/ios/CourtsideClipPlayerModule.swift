@@ -5,7 +5,7 @@ public final class CourtsideClipPlayerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CourtsideClipPlayer")
     View(CourtsideClipPlayerView.self) {
-      Events("onPlaybackError", "onPlaybackEnd")
+      Events("onPlaybackError", "onPlaybackEnd", "onPlaybackProgress")
       Prop("url") { (view: CourtsideClipPlayerView, value: String) in view.load(value) }
       Prop("playing") { (view: CourtsideClipPlayerView, value: Bool) in view.playing = value }
       Prop("seek") { (view: CourtsideClipPlayerView, value: [String: Double]) in view.seek(value["positionMs"] ?? 0) }
@@ -16,6 +16,8 @@ public final class CourtsideClipPlayerModule: Module {
 final class CourtsideClipPlayerView: ExpoView {
   let onPlaybackError = EventDispatcher()
   let onPlaybackEnd = EventDispatcher()
+  let onPlaybackProgress = EventDispatcher()
+  private var progressObserver: Any?
   private let player = AVPlayer()
   private let videoLayer = AVPlayerLayer()
   private var status: NSKeyValueObservation?
@@ -36,6 +38,10 @@ final class CourtsideClipPlayerView: ExpoView {
     super.init(appContext: appContext)
     videoLayer.player = player
     layer.addSublayer(videoLayer)
+    progressObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { [weak self] time in
+      guard let self, let size = self.player.currentItem?.presentationSize, size.width > 0 else { return }
+      self.onPlaybackProgress(["positionMs": time.seconds * 1000, "width": size.width, "height": size.height])
+    }
   }
 
   override func layoutSubviews() {
@@ -82,6 +88,7 @@ final class CourtsideClipPlayerView: ExpoView {
 
   deinit {
     removeObservers()
+    if let progressObserver { player.removeTimeObserver(progressObserver) }
     player.pause()
   }
 }

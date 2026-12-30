@@ -5,7 +5,8 @@ import { spacing } from "@courtside/ui/tokens";
 import { ApiError, signUp, type Account, type SignUpRole } from "../api/auth";
 import { AuthInput } from "./AuthInput";
 import { RouteHeading } from "./RouteHeading";
-import { ageIneligibleMessage, birthDateError, birthDateHelp, emailError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
+import { activeTermsVersion, TermsAcceptance } from "./TermsAcceptance";
+import { ageIneligibleMessage, ageDenial, birthDateError, birthDateHelp, emailError, passwordError, passwordHelp, useAuthForm } from "./auth-form";
 
 function formatBirthDate({ month, day, year }: { month: string; day: string; year: string }) {
   if (!month || !day || !year) return "";
@@ -30,6 +31,8 @@ export function SignUpScreen({ role, onRoleChange, onCreated, onAgeBlocked, onSw
   onAgeBlocked: () => void;
   onSwitch: () => void;
 }) {
+  const termsVersion = activeTermsVersion();
+  const [accepted, setAccepted] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -58,7 +61,18 @@ export function SignUpScreen({ role, onRoleChange, onCreated, onAgeBlocked, onSw
     editField("dateOfBirth", birthDateError(formatBirthDate(next)));
   }
 
+  // A denied birth date takes the rest of the form with it.
+  function discardForm() {
+    setName("");
+    setEmail("");
+    setPassword("");
+    setBirthDate({ month: "", day: "", year: "" });
+    setAccepted(false);
+  }
+
   function createAccount() {
+    // Also reached from the keyboard, where the disabled button can't stop it.
+    if (!termsVersion || !accepted) return;
     const dateOfBirth = formatBirthDate(birthDate);
     void submit(
       {
@@ -66,10 +80,18 @@ export function SignUpScreen({ role, onRoleChange, onCreated, onAgeBlocked, onSw
         dateOfBirth: birthDateError(dateOfBirth),
       },
       async () => {
+        const denial = ageDenial(dateOfBirth, role);
+        if (denial) {
+          discardForm();
+          if (denial === "ROLE_INELIGIBLE") throw new ApiError(403, denial, "Coaches must be 18 or older.");
+          onAgeBlocked();
+          return;
+        }
         let account: Account;
         try {
           account = await signUp({ ...(name.trim() ? { name: name.trim() } : {}), email: email.trim(), password, role, dateOfBirth });
         } catch (cause) {
+          if (cause instanceof ApiError && ["AGE_INELIGIBLE", "ROLE_INELIGIBLE"].includes(cause.code)) discardForm();
           if (!(cause instanceof ApiError && cause.code === "AGE_INELIGIBLE")) throw cause;
           onAgeBlocked();
           return;
@@ -132,7 +154,9 @@ export function SignUpScreen({ role, onRoleChange, onCreated, onAgeBlocked, onSw
               onChangeText={(value) => editBirthDate("year", value)}
             />
           </View>
-          <Button size="lg" loading={loading} onPress={createAccount}>
+          {termsVersion ? <TermsAcceptance version={termsVersion} accepted={accepted} onChange={setAccepted} />
+            : <Alert variant="error">Sign-up is unavailable until the Terms of Service are published.</Alert>}
+          <Button disabled={!termsVersion || !accepted} size="lg" loading={loading} onPress={createAccount}>
             {loading ? "Creating account" : "Create account"}
           </Button>
         </View>

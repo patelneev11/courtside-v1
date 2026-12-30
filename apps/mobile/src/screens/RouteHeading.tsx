@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from "react";
-import { AccessibilityInfo, findNodeHandle, Platform, Text } from "react-native";
+import { AccessibilityInfo, findNodeHandle, Platform, Text, type StyleProp, type TextStyle } from "react-native";
 import { useTheme } from "@courtside/ui/native";
 import { typeScale } from "@courtside/ui/tokens";
 
@@ -7,9 +7,9 @@ export const RouteFocusContext = createContext(true);
 /** True while the current tab was reached with arrow keys, so focus should stay in the tablist. */
 export const ArrowNavigationContext = createContext({ current: false });
 
-export function RouteHeading({ children, active = true, focusRef, variant = "display", focusOnWeb = true }: {
+export function RouteHeading({ children, active = true, focusRef, variant = "display", focusOnWeb = true, style }: {
   children: ReactNode; active?: boolean; focusRef?: RefObject<Text | null>; variant?: "display" | "subheading";
-  focusOnWeb?: boolean;
+  focusOnWeb?: boolean; style?: StyleProp<TextStyle>;
 }) {
   const localRef = useRef<Text>(null);
   const heading = focusRef ?? localRef;
@@ -33,7 +33,7 @@ export function RouteHeading({ children, active = true, focusRef, variant = "dis
       ref={heading}
       accessibilityRole="header"
       {...(Platform.OS === "web" ? { tabIndex: -1 } : { accessible: true })}
-      style={{ ...typeScale[variant], fontFamily: "Inter", color: theme.text }}
+      style={[{ ...typeScale[variant], fontFamily: "Inter", color: theme.text }, style]}
     >
       {children}
     </Text>

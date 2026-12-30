@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { createElement, useEffect, useState } from "react";
 import { Platform, Pressable, View, type AccessibilityActionEvent, type GestureResponderEvent } from "react-native";
 import { Button, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
@@ -66,10 +66,14 @@ function Reading({ label, value }: { label: string; value: string | null }) {
   );
 }
 
-export function ClipHudView({ hud, onSeek }: { hud: ClipHud; onSeek?: (offsetMs: number) => void }) {
+export function ClipHudView({ hud, onSeek, playbackMs }: { hud: ClipHud; onSeek?: (offsetMs: number) => void; playbackMs?: number }) {
   const theme = useTheme();
   const [position, setPosition] = useState(0);
   const { frames, markers } = hud;
+  useEffect(() => {
+    if (playbackMs !== undefined && frames.length) setPosition(nearestFrame(frames, playbackMs));
+    // Follows the video only; `frames` is rebuilt on every render.
+  }, [playbackMs]);
   if (!frames.length) return <Text>No movement details for this clip.</Text>;
   const index = Math.min(position, frames.length - 1);
   const frame = frames[index];

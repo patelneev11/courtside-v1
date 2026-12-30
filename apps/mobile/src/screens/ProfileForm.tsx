@@ -113,7 +113,7 @@ export function ProfileForm({ account, role, token, profile, setup = false, onSa
         ...identity, bio: optional(form.bio), hourlyRateCents: optional(form.rate) ? Math.round(+form.rate * 100) : null,
         certifications: coach && form.certifications === initial.certifications ? coach.certifications
           : form.certifications.split(",").map((value) => value.trim()).filter(Boolean),
-        playingBackground: optional(form.background), isPublic: !account.isMinor && (coach?.isPublic ?? false),
+        playingBackground: optional(form.background), isPublic: account.isMinor === false && (coach?.isPublic ?? false),
       });
       onSaved(saved);
     } catch {
@@ -132,7 +132,7 @@ export function ProfileForm({ account, role, token, profile, setup = false, onSa
 
   return (
     <View style={{ gap: spacing.md }}>
-      {account.isMinor && <Alert variant="info">{minorPrivacy}</Alert>}
+      {account.isMinor !== false && <Alert variant="info">{minorPrivacy}</Alert>}
       {field("name", "Display name")}
       {field("city", "Home city")}
       {field("state", "Home state")}

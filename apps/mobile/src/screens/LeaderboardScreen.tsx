@@ -13,7 +13,7 @@ type Scope = (typeof scopes)[number];
 const restricted = "Only screened adults can appear on leaderboards. Your rating history is still private.";
 
 export function LeaderboardScreen({ token, eligible, checkingEligibility, revision, onBack, onRestricted }: {
-  token: string; eligible: boolean; checkingEligibility: boolean; revision: number; onBack: () => void; onRestricted: () => void;
+  token: string; eligible: boolean; checkingEligibility: boolean; revision: number; onBack?: () => void; onRestricted: () => void;
 }) {
   const scopeId = useId();
   const clubId = useId();
@@ -71,7 +71,7 @@ export function LeaderboardScreen({ token, eligible, checkingEligibility, revisi
 
   return <PlayColumn>
     <RouteHeading>Leaderboards</RouteHeading>
-    <Button variant="ghost" onPress={onBack}>Back to Play</Button>
+    {onBack && <Button variant="ghost" onPress={onBack}>Back to Play</Button>}
     <Card><PlayColumn>
       <Text variant="heading">Visibility</Text>
       <PlayStatus>{write.busy ? "Saving visibility" : visibility.loading || checkingEligibility ? "Loading visibility…" : notice}</PlayStatus>

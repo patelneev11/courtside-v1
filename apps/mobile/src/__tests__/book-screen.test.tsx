@@ -297,9 +297,9 @@ describe("Book", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^4:00 PM · \$20.00, Court Coach,/ }));
     expect(screen.getByText("Local coach")).toBeTruthy();
     click("Book lesson");
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     expect(await screen.findByText(/couldn't verify your age eligibility/)).toBeTruthy();
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     expect(await screen.findByText(/under 18 can't book one-on-one lessons/)).toBeTruthy();
     click("Reserve and check price");
     expect(await screen.findByText("You're booked.")).toBeTruthy();

@@ -32,6 +32,16 @@ it("rejects Matroska, unknown brands and files without a video track", async () 
   expect(await inspect(mp4(4000, "qt  "))).toEqual({ container: "mp4", durationMs: 4000 });
 });
 
+it("accepts a QuickTime file without ftyp, only as video/quicktime", async () => {
+  const classic = mp4(4000).slice(16);
+  expect(await inspect(classic)).toEqual({ container: "mov", durationMs: 4000 });
+  expect(await inspect(mp4(4000, "isom", "soun").slice(16))).toBeUndefined();
+  const clip = { name: "a.mov", type: "video/quicktime", size: classic.length, read: reader(classic) };
+  const policy = { contentTypes: ["video/quicktime", "video/mp4"], maxBytes: 1000, maxDurationMs: 5000 };
+  expect(await clipAllowed(clip as never, policy)).toBe(true);
+  expect(await clipAllowed({ ...clip, name: "a.mp4", type: "video/mp4" } as never, policy)).toBe(false);
+});
+
 it("requires type, name, container, size and duration to agree", async () => {
   vi.stubEnv("EXPO_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES", "video/mp4,video/webm,video/x-msvideo");
   vi.stubEnv("EXPO_PUBLIC_AI_COACH_MAX_CLIP_BYTES", "1000");

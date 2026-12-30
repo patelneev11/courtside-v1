@@ -272,6 +272,17 @@ it("sends a web age denial to the server, which clears its pending cookie", asyn
   expect(sent(1)).toMatchObject({ dateOfBirth, transport: "cookie" });
 });
 
+it("signs in when the server accepts a birth date the device thought was too young", async () => {
+  window.history.replaceState(null, "", "/auth/google/complete");
+  const { authenticated, ageBlocked } = view();
+  await fillRegistration(`${new Date().getUTCFullYear() - 5}-01-01`);
+  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }))
+    .mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...session, csrfToken: "c" } }, { status: 201 }));
+  create();
+  await waitFor(() => expect(authenticated).toHaveBeenCalled());
+  expect(ageBlocked).not.toHaveBeenCalled();
+});
+
 it("does not reopen a cancelled web registration", async () => {
   window.history.replaceState(null, "", "/auth/google/complete");
   const first = view();

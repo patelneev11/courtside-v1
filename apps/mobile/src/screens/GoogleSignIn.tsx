@@ -68,9 +68,11 @@ function Registration({ pending, onDone, onDiscard, onCancel }: {
     const denial = ageDenial(dateOfBirth, role);
     if (denial) {
       // On web only the server can clear its pending cookie, which it does when it refuses the date.
+      // Its answer wins: if it accepts the date, the account exists and the person is signed in.
       if (Platform.OS === "web") {
         setBusy(true);
-        await completeGoogle({ role, dateOfBirth }).catch(() => undefined);
+        const login = await completeGoogle({ role, dateOfBirth }).catch(() => undefined);
+        if (login) return onDone(login);
       }
       onDiscard(new ApiError(403, denial, failed));
       return;

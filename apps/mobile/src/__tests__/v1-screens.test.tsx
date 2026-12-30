@@ -220,10 +220,12 @@ it("coarsens live park coordinates and still pins parks that share a point", asy
   liveRoutes({ lat: 41.912345, lng: -87.651234 });
   const [court] = await listCourts("t", "chicago", true);
   expect([court!.lat, court!.lng]).toEqual([41.91, -87.65]);
-  const twins = [court!, { ...court!, id: "twin", parkName: "Twin Park" }];
+  const twins = ["a", "b", "c", "d"].map((id) => ({ ...court!, id, parkName: `Park ${id}` }));
   view(<CityMap courts={twins} onSelect={() => undefined} />);
-  const [first, second] = screen.getAllByRole("button", { name: /^Map pin/ }).map((pin) => [pin.style.left, pin.style.top]);
-  expect(first).not.toEqual(second);
+  const pins = screen.getAllByRole("button", { name: /^Map pin/ }).map((pin) => [parseFloat(pin.style.left), parseFloat(pin.style.top)] as const);
+  expect(pins).toHaveLength(4);
+  pins.forEach(([left, top], index) => pins.slice(index + 1).forEach((other) =>
+    expect(Math.max(Math.abs(left - other[0]), Math.abs(top - other[1]))).toBeGreaterThanOrEqual(43.9)));
 });
 
 it("reads every page for Home and leaves past matches and future sessions out", async () => {

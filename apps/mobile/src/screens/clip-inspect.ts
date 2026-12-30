@@ -1,6 +1,6 @@
 /** Reads enough of a picked file to prove it is an MP4, MOV or WebM video and to measure it. */
 export type ClipReader = (offset: number, length: number) => Promise<Uint8Array>;
-export type ClipFacts = { container: "mp4" | "webm"; durationMs: number };
+export type ClipFacts = { container: "mp4" | "mov" | "webm"; durationMs: number };
 
 const view = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const tag = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
@@ -130,10 +130,11 @@ async function webmDuration(read: ClipReader, size: number) {
 export async function inspectClip(read: ClipReader, size: number): Promise<ClipFacts | undefined> {
   const head = await read(0, 12);
   if (head.length < 12) return;
+  // Classic QuickTime has no `ftyp` and starts straight at one of its own atoms.
   const container = view(head).getUint32(0) === 0x1a45dfa3 ? "webm"
-    : tag(head, 4) === "ftyp" ? "mp4" : undefined;
+    : tag(head, 4) === "ftyp" ? "mp4" : ["moov", "mdat", "wide", "free"].includes(tag(head, 4)) ? "mov" : undefined;
   if (!container) return;
-  if (!await (container === "webm" ? isWebm : knownBrand)(read, size)) return;
+  if (container !== "mov" && !await (container === "webm" ? isWebm : knownBrand)(read, size)) return;
   if (!await (container === "webm" ? webmHasVideo : movieHasVideo)(read, size)) return;
   const durationMs = await (container === "webm" ? webmDuration : movieDuration)(read, size);
   return durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0 ? { container, durationMs } : undefined;

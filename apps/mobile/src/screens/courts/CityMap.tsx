@@ -59,12 +59,12 @@ export function CityMap({ courts, selected, onSelect }: {
                 <Label style={[inter(700), { fontSize: 10, lineHeight: 14, color: colors.sub, textTransform: "uppercase" }]}>{name}</Label>
               </View>
             ))}
-            {courts.map((court, index) => {
+            {courts.map((court) => {
               const { x, y } = project(court.lat, court.lng);
-              // Parks that round to the same coarse point are fanned out so each keeps its own pin.
-              const earlier = courts.slice(0, index).filter((other) => other.lat === court.lat && other.lng === court.lng).length;
-              const spread = earlier ? minTouchTarget / 2 : 0, angle = earlier * (Math.PI / 3);
-              const left = x * mapWidth + spread * Math.cos(angle), top = y * mapHeight + spread * Math.sin(angle);
+              // Parks that round to the same coarse point sit a full touch target apart, three to a row.
+              const earlier = courts.filter((other) => other.lat === court.lat && other.lng === court.lng && other.id < court.id).length;
+              const left = x * mapWidth + [0, 1, -1][earlier % 3]! * minTouchTarget;
+              const top = y * mapHeight + Math.floor(earlier / 3) * minTouchTarget;
               const state = availability(court);
               const active = court.id === selected?.id;
               const size = active ? 20 : level ? 16 : 11;

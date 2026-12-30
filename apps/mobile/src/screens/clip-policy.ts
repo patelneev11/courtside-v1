@@ -37,7 +37,8 @@ export async function clipAllowed(clip: PickedClip, policy: ClipPolicy) {
   if (!expected || !policy.contentTypes.includes(clip.type) || !(clip.size > 0 && clip.size <= policy.maxBytes) ||
     !clip.name.toLowerCase().endsWith(`.${expected.extension}`)) return false;
   const facts = await inspectClip(clip.read, clip.size);
-  return !!facts && facts.container === expected.container && facts.durationMs <= policy.maxDurationMs;
+  return !!facts && facts.durationMs <= policy.maxDurationMs &&
+    (facts.container === expected.container || (facts.container === "mov" && clip.type === "video/quicktime"));
 }
 
 export function clipPolicy(): ClipPolicy | null {

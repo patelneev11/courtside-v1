@@ -167,13 +167,13 @@ const courtPreferencesPath = "/public-courts/me/matchmaking-preferences";
 const courtWriteKey = () => crypto.randomUUID();
 
 export const publicCourtActivity = {
-  checkIn: (id: string, input: CreatePublicCourtCheckInInput) =>
-    writeJson<PublicCourtCheckInResult>(`${courtPath(id)}/check-ins`, "POST", input, courtWriteKey, "include"),
+  checkIn: (id: string, input: CreatePublicCourtCheckInInput, idempotencyKey?: string) =>
+    writeJson<PublicCourtCheckInResult>(`${courtPath(id)}/check-ins`, "POST", input, idempotencyKey ?? courtWriteKey, "include"),
   listRuns: (id: string, query?: Pagination) => get<PublicCourtRunPage>(`${courtPath(id)}/runs`, query, "include"),
-  createRun: (id: string, input: CreatePublicCourtRunInput) =>
-    writeJson<PublicCourtRun>(`${courtPath(id)}/runs`, "POST", input, courtWriteKey, "include"),
-  joinRun: (id: string, runId: string) =>
-    writeJson<PublicCourtRun>(`${courtRunPath(id, runId)}/join`, "POST", undefined, courtWriteKey, "include"),
+  createRun: (id: string, input: CreatePublicCourtRunInput, idempotencyKey?: string) =>
+    writeJson<PublicCourtRun>(`${courtPath(id)}/runs`, "POST", input, idempotencyKey ?? courtWriteKey, "include"),
+  joinRun: (id: string, runId: string, idempotencyKey?: string) =>
+    writeJson<PublicCourtRun>(`${courtRunPath(id, runId)}/join`, "POST", undefined, idempotencyKey ?? courtWriteKey, "include"),
   leaveRun: async (id: string, runId: string) => { await write(`${courtRunPath(id, runId)}/join`, "DELETE", undefined, undefined, "include"); },
   findPartners: (id: string, query?: Pagination & { runId?: string }) =>
     get<PublicCourtMatchmakingPage>(`${courtPath(id)}/matchmaking`, query, "include"),

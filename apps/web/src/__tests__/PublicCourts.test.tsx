@@ -90,6 +90,33 @@ it("requests one-time location after consent and posts only rounded coordinates"
   expect(submit).toHaveProperty("disabled", true);
 });
 
+it("reuses a check-in key after failure until the form changes or the request succeeds", async () => {
+  let requests = 0;
+  stubGeolocation(vi.fn((success) => success({ coords: { latitude: 41.95, longitude: -87.7 } })));
+  const { user, fetch } = await openLiveCourt((path) => path.endsWith("/check-ins") ?
+    (++requests <= 2 ? fail("UNKNOWN", 500) : Response.json({ liveStatus: null })) : undefined);
+  const form = await fillCheckIn(user);
+  async function submit() {
+    await user.click(form.getByLabelText(/Allow a one-time location check/));
+    await user.click(form.getByRole("button", { name: "Submit check-in" }));
+  }
+  await submit();
+  await screen.findByText("We couldn’t submit your check-in. Try again.");
+  await submit();
+  await screen.findByText("We couldn’t submit your check-in. Try again.");
+  await user.type(form.getByLabelText("Private note (optional)"), "Nets need repair");
+  await submit();
+  await screen.findByText("Check-in submitted.");
+  await submit();
+  await screen.findByText("Check-in submitted.");
+  const keys = fetch.mock.calls.filter(([path]) => path.endsWith("/check-ins"))
+    .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(4);
+  expect(keys[0]).toEqual(expect.any(String));
+  expect(keys[1]).toBe(keys[0]);
+  expect(new Set(keys).size).toBe(3);
+});
+
 it("explains denied location and out-of-radius check-in separately", async () => {
   const getCurrentPosition = vi.fn().mockImplementationOnce((_success, failure) => failure({ code: 1 }))
     .mockImplementationOnce((success) => success({ coords: { latitude: 42, longitude: -88 } }));

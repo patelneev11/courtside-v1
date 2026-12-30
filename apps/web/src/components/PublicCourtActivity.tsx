@@ -67,6 +67,7 @@ function CheckIn({ court, update }: { court: PublicCourt; update: (status: Publi
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const mounted = useRef(false);
+  const checkInKey = useRef<string>(undefined);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -90,14 +91,16 @@ function CheckIn({ court, update }: { court: PublicCourt; update: (status: Publi
         courtIssues: form.getAll("issues") as (typeof courtIssues)[number][],
         crowdedness: form.get("crowding") as (typeof courtCrowding)[number],
         ...(note && { note }), proximityConsent: true, proximity,
-      });
+      }, checkInKey.current ??= crypto.randomUUID());
+      checkInKey.current = undefined;
       update(result.liveStatus);
       setStatus("Check-in submitted.");
     } catch (error) { setError(errorMessage(error, "We couldn’t submit your check-in. Try again.")); }
     finally { setBusy(false); }
   }
 
-  return <form className="cs-stack cs-court-form" onSubmit={submit} aria-label="Court check-in">
+  return <form className="cs-stack cs-court-form" onSubmit={submit} aria-label="Court check-in"
+    onChange={(event) => { if ((event.target as HTMLInputElement).name) checkInKey.current = undefined; }}>
     <fieldset disabled={busy}>
       <legend>Report court conditions</legend>
       <div className="cs-court-fields">
@@ -134,6 +137,8 @@ function Runs({ court }: { court: PublicCourt }) {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [results, setResults] = useState<Record<string, Awaited<ReturnType<typeof activity.createRun>>>>({});
+  const createKey = useRef<string>(undefined);
+  const joinKeys = useRef(new Map<string, string>());
   const cap = court.maxGroupRunPlayers;
   const upcoming = [...new Map([...(runs.data ?? []).map((run) => [run.id, run] as const), ...Object.entries(results)]).values()]
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
@@ -180,7 +185,21 @@ function Runs({ court }: { court: PublicCourt }) {
     } catch (error) { setError((error as Error).message); return; }
     const input = { format, maxPlayers, startsAt: new Date(starts).toISOString(), endsAt: new Date(ends).toISOString(),
       ...(Object.keys(criteria).length && { matchmakingCriteria: criteria }) };
-    void changeRun(() => activity.createRun(court.id, input), "create", "Run created.");
+    void changeRun(async () => {
+      const result = await activity.createRun(court.id, input, createKey.current ??= crypto.randomUUID());
+      createKey.current = undefined;
+      return result;
+    }, "create", "Run created.");
+  }
+
+  function join(runId: string) {
+    return changeRun(async () => {
+      const key = joinKeys.current.get(runId) ?? crypto.randomUUID();
+      joinKeys.current.set(runId, key);
+      const result = await activity.joinRun(court.id, runId, key);
+      joinKeys.current.delete(runId);
+      return result;
+    }, runId, "You joined the run.");
   }
 
   return <Panel>
@@ -197,10 +216,11 @@ function Runs({ court }: { court: PublicCourt }) {
       <div>{run.myStatus !== "not_joined" ? <Button variant="secondary" loading={busy === run.id} disabled={!!busy}
         onPress={() => void changeRun(() => activity.leaveRun(court.id, run.id), run.id, "You left the run.")}>Leave run</Button> :
         (run.status === "open" || run.status === "full") && <Button variant="secondary" loading={busy === run.id} disabled={!!busy}
-          onPress={() => void changeRun(() => activity.joinRun(court.id, run.id), run.id, "You joined the run.")}>
+          onPress={() => void join(run.id)}>
           {run.status === "full" ? "Join waitlist" : "Join run"}</Button>}</div>
     </li>)}</ul>}
-    {!runs.error && !runs.loading && <form aria-label="Create run" className="cs-stack cs-court-form" onSubmit={create}>
+    {!runs.error && !runs.loading && <form aria-label="Create run" className="cs-stack cs-court-form" onSubmit={create}
+      onChange={() => { createKey.current = undefined; }}>
       <fieldset disabled={!!busy}><legend>Create a run</legend>
         <div className="cs-court-fields">
           <label>Format<select value={format} onChange={(event) => setFormat(event.target.value as typeof format)}>

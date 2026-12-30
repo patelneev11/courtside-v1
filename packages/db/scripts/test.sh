@@ -101,6 +101,18 @@ if [[ $(printf '%s\n' "$after_0005" | wc -l) -ne 4 ||
 fi
 echo 'Testing 0005 Elo precision and row-level security'
 run_sql < "$db_dir/tests/rls_0005.sql"
+before_0007=$(store_schema_snapshot)
+echo 'Applying 0007_google_oauth.up.sql'
+run_sql < "$db_dir/migrations/0007_google_oauth.up.sql"
+echo 'Testing 0007 OAuth registration, unlinking and row-level security'
+run_sql < "$db_dir/tests/rls_0007.sql"
+echo 'Rolling back 0007_google_oauth'
+run_sql < "$db_dir/migrations/0007_google_oauth.down.sql"
+if ! diff <(echo "$before_0007") <(store_schema_snapshot); then
+  echo 'FAIL: 0007 rollback did not restore the pre-OAuth schema' >&2
+  exit 1
+fi
+echo 'PASS: 0007 rollback restores the pre-OAuth schema, constraints, grants and policies'
 run_sql -c "
   UPDATE app.player_profiles SET courtside_rating = 1516.123456789
     WHERE user_id = '00000000-0000-4000-8000-000000000001';
@@ -161,6 +173,8 @@ if ! diff <(echo "$after_0005") <(elo_schema_snapshot) ||
   echo 'FAIL: 0005 reapply did not restore the widened Elo schema' >&2
   exit 1
 fi
+echo 'Reapplying 0007_google_oauth.up.sql'
+run_sql < "$db_dir/migrations/0007_google_oauth.up.sql"
 demo_counts() {
   run_sql -At -c "
     SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),

@@ -14,9 +14,10 @@ services:
       - ./packages/db/migrations/0003_compete_social_ai.up.sql:/docker-entrypoint-initdb.d/03.sql:ro
       - ./packages/db/migrations/0004_phase4_5_store_fixes.up.sql:/docker-entrypoint-initdb.d/04.sql:ro
       - ./packages/db/migrations/0005_widen_elo_columns.up.sql:/docker-entrypoint-initdb.d/05.sql:ro
+      - ./packages/db/migrations/0007_google_oauth.up.sql:/docker-entrypoint-initdb.d/07.sql:ro
       - ./packages/db/seeds:/mvp-seeds:ro
-      - ./infra/scripts/mvp-db-seed.sh:/docker-entrypoint-initdb.d/06.sh:ro
-      - ./infra/scripts/mvp-db-roles.sql:/docker-entrypoint-initdb.d/07.sql:ro
+      - ./infra/scripts/mvp-db-seed.sh:/docker-entrypoint-initdb.d/08.sh:ro
+      - ./infra/scripts/mvp-db-roles.sql:/docker-entrypoint-initdb.d/09.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "PGPASSWORD=$$POSTGRES_PASSWORD psql -h 127.0.0.1 -U postgres -d $$POSTGRES_DB -Atqc \"SELECT 1 FROM pg_roles WHERE rolname = 'mvp_service'\" | grep -qx 1"]
       interval: 2s

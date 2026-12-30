@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyClass, parseClass, zonedInstant } from "../screens/class-form";
@@ -161,7 +161,7 @@ describe("Earnings", () => {
     view();
     await screen.findByText("Setup: Complete. Card payments: Enabled. Payouts: Not enabled.");
     await screen.findByText("No payouts yet.");
-    click("Continue setup");
+    await act(async () => { click("Continue setup"); });
     await screen.findByRole("button", { name: "Open Stripe setup" });
     expect(openURL).not.toHaveBeenCalled();
     click("Open Stripe setup");

@@ -270,7 +270,7 @@ describe("Book", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
     expect(await screen.findByText("Cancellation is being confirmed.")).toBeTruthy();
     expect(screen.getByText("Confirmed")).toBeTruthy();
-    expect(announce).toHaveBeenCalledWith("Cancellation is being confirmed.");
+    await waitFor(() => expect(announce).toHaveBeenCalledWith("Cancellation is being confirmed."));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull());
     click("Check status");
     await waitFor(() => expect(screen.queryByText("Cancellation is being confirmed.")).toBeNull());
@@ -297,9 +297,9 @@ describe("Book", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^4:00 PM · \$20.00, Court Coach,/ }));
     expect(screen.getByText("Local coach")).toBeTruthy();
     click("Book lesson");
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     expect(await screen.findByText(/couldn't verify your age eligibility/)).toBeTruthy();
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     expect(await screen.findByText(/under 18 can't book one-on-one lessons/)).toBeTruthy();
     click("Reserve and check price");
     expect(await screen.findByText("You're booked.")).toBeTruthy();
@@ -350,7 +350,7 @@ describe("Book", () => {
     expect(code.getAttribute("autocapitalize")).toBe("none");
     fireEvent.change(code, { target: { value: "  TestCode  " } });
     click("Find class");
-    click("Join class");
+    await act(async () => { click("Join class"); });
     expect(await screen.findByText(/That code didn't match a class/)).toBeTruthy();
     click("Join class");
     expect(await screen.findByText("You're booked.")).toBeTruthy();
@@ -362,7 +362,7 @@ describe("Book", () => {
   it("blocks a different slot while an ambiguous attempt is being reconciled", async () => {
     await enterCheckout();
     fetchMock.mockRejectedValueOnce(new Error("response lost"));
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     await screen.findByText(/couldn't confirm if your booking went through/);
     fetchMock.mockResolvedValueOnce(page([{ ...slot, slotRef: "slot-2", courtName: "Court 2" }]));
     click("Change");

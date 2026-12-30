@@ -156,7 +156,7 @@ describe("mobile authentication", () => {
     fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     render(<App />);
     expect(await screen.findByText(account.email)).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Player Setup" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Player Setup" })));
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/session$/), expect.objectContaining({
       headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     }));
@@ -187,9 +187,15 @@ describe("mobile authentication", () => {
 
   it("returns to Welcome if the logout session is already invalid", async () => {
     vi.mocked(readAccessToken).mockResolvedValue(login.accessToken);
-    fetchMock.mockResolvedValueOnce(Response.json(session));
-    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
-    fetchMock.mockResolvedValueOnce(apiError("UNAUTHENTICATED", 401));
+    fetchMock.mockImplementation(async (input, init) => {
+      const endpoint = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
+      switch (endpoint) {
+        case "GET /api/v1/auth/session": return Response.json(session);
+        case "GET /api/v1/profiles/coach/me": return apiError("PROFILE_NOT_FOUND", 404);
+        case "POST /api/v1/auth/logout": return apiError("UNAUTHENTICATED", 401);
+        default: throw new Error(`Unexpected request: ${endpoint}`);
+      }
+    });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
@@ -731,7 +737,8 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(tab("Play"));
     await screen.findByText("No matches yet.");
     openSection("Profile");
-    fireEvent.click(await screen.findByRole("button", { name: "Unblock Opponent" }));
+    const unblock = await screen.findByRole("button", { name: "Unblock Opponent" });
+    await act(async () => { fireEvent.click(unblock); });
     await screen.findByText("We couldn't remove this block. Try again.");
     expect([feedReads, matchReads]).toEqual([1, 1]);
     unblockStatus = 204;
@@ -1005,7 +1012,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(button("Add racket"));
     fillProfile("Racket, required", "Blade");
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Storage unavailable"); });
-    fireEvent.click(button("Save racket"));
+    await act(async () => { fireEvent.click(button("Save racket")); });
     expect(await screen.findByText("We couldn't save. Try again.")).toBeTruthy();
     fireEvent.click(button("Cancel racket edit"));
     expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();

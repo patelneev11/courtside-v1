@@ -7,7 +7,7 @@ import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import type { PublicCourt, PublicCourtRun } from "../../src/db/public-court-store.js";
 import { createPostgresApiServer } from "../../src/postgres-server.js";
 
-const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL } = process.env;
+const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL, TEST_COMPETE_SETUP_DATABASE_URL } = process.env;
 const configured = Boolean(TEST_AUTH_DATABASE_URL && TEST_APP_DATABASE_URL && TEST_SERVICE_DATABASE_URL);
 const migrated = configured && await (async () => {
   const probe = new Pool({ connectionString: TEST_APP_DATABASE_URL });
@@ -131,6 +131,40 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
       `SELECT relname FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relname = ANY($1::text[])
        AND relrowsecurity AND relforcerowsecurity`, [tables]);
     expect(forced.rows.map(({ relname }) => relname).sort()).toEqual(tables.sort());
+  });
+
+  it.skipIf(!TEST_COMPETE_SETUP_DATABASE_URL)("rolls back both creator writes when the receipt cannot commit", async () => {
+    const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL });
+    const actor = await player();
+    const key = randomUUID();
+    const startsAt = new Date(Date.now() + 3_600_000).toISOString();
+    const endsAt = new Date(Date.now() + 7_200_000).toISOString();
+    const runInput = { startsAt, endsAt, format: "singles", maxPlayers: 2 };
+    const checkInInput = { openCourts: 0, waitMinutes: 10, surfaceCondition: "dry", courtIssues: [], crowdedness: "full",
+      proximityConsent: true, proximity: { lat: Number(court.lat.toFixed(2)), lng: Number(court.lng.toFixed(2)) } };
+    try {
+      await setup.query(`
+        CREATE FUNCTION app.test_reject_park_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'test public court receipt commit failure'; END;
+        $$;
+        CREATE CONSTRAINT TRIGGER test_reject_park_receipt AFTER UPDATE ON app.idempotency_keys
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.user_id = '${actor.id}')
+        EXECUTE FUNCTION app.test_reject_park_receipt()`);
+      expect((await request(`${path}/runs`, actor, "POST", runInput, key)).status).toBe(500);
+      expect((await request(`${path}/check-ins`, actor, "POST", checkInInput, key)).status).toBe(500);
+      expect((await setup.query("SELECT 1 FROM app.idempotency_keys WHERE user_id = $1", [actor.id])).rowCount).toBe(0);
+      expect((await setup.query("SELECT 1 FROM app.public_court_sessions WHERE host_id = $1", [actor.id])).rowCount).toBe(0);
+      expect((await setup.query("SELECT 1 FROM app.public_court_checkins WHERE player_id = $1", [actor.id])).rowCount).toBe(0);
+    } finally {
+      try {
+        await setup.query(`DROP TRIGGER IF EXISTS test_reject_park_receipt ON app.idempotency_keys;
+          DROP FUNCTION IF EXISTS app.test_reject_park_receipt();
+          DELETE FROM app.public_court_sessions WHERE host_id = '${actor.id}';
+          DELETE FROM app.public_court_checkins WHERE player_id = '${actor.id}'`);
+      } finally {
+        await setup.end();
+      }
+    }
   });
 
   it("atomically caps concurrent joins, promotes in queue order, and hides blocked runs even on replay", async () => {

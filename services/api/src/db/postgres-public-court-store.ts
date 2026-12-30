@@ -135,16 +135,20 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
 
   async createCheckIn(courtId: string, actorId: string, observation: PublicCourtObservation) {
     const { openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness, note } = observation;
-    const checkIn = await phaseAsUser(this.appPool, actorId, async (client) => {
-      const { rows: [row] } = await client.query<{ id: string; courtId: string; createdAt: Date }>(
-        `INSERT INTO app.public_court_checkins
-          (park_id, player_id, open_courts_estimate, wait_minutes, surface_condition, court_issues, crowdedness, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id, park_id AS "courtId", checked_in_at AS "createdAt"`,
-        [courtId, actorId, openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness, note],
-      );
-      return { ...observation, ...row, createdAt: row.createdAt.toISOString() };
-    });
+    const { rows: [row] } = await serviceConnection(this.servicePool).query<{ id: string; courtId: string; createdAt: Date }>(
+      `INSERT INTO app.public_court_checkins
+        (park_id, player_id, open_courts_estimate, wait_minutes, surface_condition, court_issues, crowdedness, notes)
+       SELECT p.id, u.id, $3, $4, $5, $6, $7, $8
+       FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
+       JOIN app.users u ON u.id = $2
+       WHERE p.id = $1 AND p.is_active AND c.is_active AND c.rollout_status = 'active'
+         AND $3 BETWEEN 0 AND p.court_count AND u.age_screened_at IS NOT NULL AND NOT u.is_minor
+         AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = u.id AND r.role = 'player')
+       RETURNING id, park_id AS "courtId", checked_in_at AS "createdAt"`,
+      [courtId, actorId, openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness, note],
+    );
+    if (!row) throw new ApiError("VALIDATION_ERROR");
+    const checkIn = { ...observation, ...row, createdAt: row.createdAt.toISOString() };
     return { checkIn, liveStatus: (await this.liveStatuses([checkIn.courtId])).get(checkIn.courtId) ?? null };
   }
 
@@ -162,18 +166,23 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
     });
   }
 
-  createRun(courtId: string, actorId: string, input: PublicCourtRunInput) {
-    return phaseAsUser(this.appPool, actorId, async (client) => {
-      const { format, startsAt, endsAt, maxPlayers, matchmakingCriteria: criteria } = input;
-      const { rows: [{ id }] } = await client.query<{ id: string }>(
-        `INSERT INTO app.public_court_sessions (park_id, host_id, format, starts_at, ends_at, max_players,
-          preferred_playstyle, min_elo, max_elo, min_utr, max_utr)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-        [courtId, actorId, format, startsAt, endsAt, maxPlayers, criteria?.playstyle,
-          criteria?.eloRange?.min, criteria?.eloRange?.max, criteria?.utrRange?.min, criteria?.utrRange?.max],
-      );
-      return runFromRow(requiredRun(await runById(client, courtId, id)));
-    });
+  async createRun(courtId: string, actorId: string, input: PublicCourtRunInput) {
+    const client = serviceConnection(this.servicePool);
+    const { format, startsAt, endsAt, maxPlayers, matchmakingCriteria: criteria } = input;
+    const { rows: [{ id }] } = await client.query<{ id: string }>(
+      `INSERT INTO app.public_court_sessions (park_id, host_id, format, starts_at, ends_at, max_players,
+        preferred_playstyle, min_elo, max_elo, min_utr, max_utr)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+      [courtId, actorId, format, startsAt, endsAt, maxPlayers, criteria?.playstyle,
+        criteria?.eloRange?.min, criteria?.eloRange?.max, criteria?.utrRange?.min, criteria?.utrRange?.max],
+    );
+    const { rows: [row] } = await client.query<RunRow>(
+      `SELECT id, park_id AS "courtId", format, max_players AS "maxPlayers",
+        starts_at AS "startsAt", ends_at AS "endsAt", status, participant_count AS "joinedCount",
+        waitlist_count AS "waitlistCount", 'joined' AS "myStatus", NULL AS "waitlistPosition",
+        preferred_playstyle, min_elo, max_elo, min_utr, max_utr
+       FROM app.public_court_sessions WHERE id = $1 AND host_id = $2`, [id, actorId]);
+    return runFromRow(requiredRun(row));
   }
 
   async joinRun(courtId: string, runId: string, actorId: string) {

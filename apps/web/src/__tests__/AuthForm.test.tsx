@@ -80,6 +80,12 @@ it("sits while the hidden password control is focused and resumes on Show or blu
   await user.click(input(/^password/i));
   expect(input(/^password/i).type).toBe("password");
   expect(scene.getAttribute("data-state")).toBe("sitting");
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(input(/^password/i).type).toBe("text");
+  await user.tab({ shift: true });
+  expect(input(/^password/i).type).toBe("password");
+  expect(scene.getAttribute("data-state")).toBe("sitting");
   const google = screen.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" });
   expect(google.disabled).toBe(true);
   expect(button().compareDocumentPosition(google) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -214,7 +214,8 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
             }}>
             <input id={`${errorId}-password`} name="password" type={passwordVisible ? "text" : "password"}
               autoComplete="current-password" autoCapitalize="off" spellCheck={false} required disabled={disabled}
-              value={password} onChange={(event) => { setPassword(event.target.value); setRejected(false); }}
+              value={password} onFocus={() => setPasswordVisible(false)}
+              onChange={(event) => { setPassword(event.target.value); setRejected(false); }}
               aria-invalid={!!errors.password || undefined} aria-describedby={errors.password ? `${errorId}-password-error` : undefined} />
             <button className={styles.toggle} type="button" disabled={disabled} aria-controls={`${errorId}-password`}
               aria-label={passwordVisible ? "Hide typed characters" : "Show typed characters"}

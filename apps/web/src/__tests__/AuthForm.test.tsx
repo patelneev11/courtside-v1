@@ -73,7 +73,26 @@ it("sits while the hidden password control is focused and resumes on Show or blu
   expect(scene.getAttribute("data-state")).toBe("sitting");
   await user.click(input(/^email/i));
   expect(scene.getAttribute("data-state")).toBe("playing");
-  expect((screen.getByRole("button", { name: "Continue with Google" }) as HTMLButtonElement).disabled).toBe(true);
+  await user.click(input(/^password/i));
+  await user.click(screen.getByRole("button", { name: "Show password" }));
+  await user.click(input(/^email/i));
+  await user.click(input(/^password/i));
+  expect(input(/^password/i).type).toBe("password");
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  const google = screen.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" });
+  expect(google.disabled).toBe(true);
+  expect(button().compareDocumentPosition(google) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("lets the visitor pause and resume the rally", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  await user.click(screen.getByRole("button", { name: "Pause rally animation" }));
+  expect(scene.getAttribute("data-state")).toBe("paused");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Hit a ball" }).disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Play rally animation" }));
+  expect(scene.getAttribute("data-state")).toBe("playing");
 });
 
 it("uses immediate static poses when reduced motion is requested", async () => {

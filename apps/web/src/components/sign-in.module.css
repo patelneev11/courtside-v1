@@ -22,6 +22,11 @@
   animation: drift 14s ease-in-out infinite alternate;
 }
 @keyframes drift { to { transform: translate3d(14%, -10%, 0); } }
+.hero[data-motion-paused="true"]::before { animation-play-state: paused; }
+.rally-control {
+  align-self: flex-start; min-height: 44px; margin-top: 8px; padding: 0 12px;
+  border: 1px solid currentColor; border-radius: 8px; background: none; color: inherit; cursor: pointer;
+}
 .kicker { font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; margin: 0 0 12px; }
 .headline { font-size: clamp(40px, 5vw, 64px); line-height: 1.02; letter-spacing: -.03em; font-weight: 800; margin: 0; max-width: 9em; }
 .stage { flex: 1; min-height: 260px; position: relative; margin: 0 -48px; }

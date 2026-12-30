@@ -264,7 +264,9 @@ export function googleRoutes({
         return redirectToWeb(response, flow.returnTo);
       }
       response.appendHeader("Set-Cookie", flowCookie(pendingCookie, createPending(profile, "cookie").token, pendingMaxAge));
-      return redirectToWeb(response, "/auth/google/complete");
+      const completionPath = "/auth/google/complete";
+      return redirectToWeb(response, flow.returnTo === "/" ? completionPath
+        : `${completionPath}?returnTo=${encodeURIComponent(flow.returnTo)}`);
     }
 
     if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("VALIDATION_ERROR");

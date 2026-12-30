@@ -109,7 +109,7 @@ describe("Google OAuth", () => {
 
   it("sends an S256 challenge, verifies state and nonce, and creates no account before onboarding", async () => {
     const f = await fixture();
-    const { authorization, callback, headers, header } = await web(f);
+    const { authorization, callback, headers, header, returnTo } = await web(f);
     expect(authorization.origin + authorization.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
     expect(Object.fromEntries(authorization.searchParams)).toMatchObject({
       client_id: config.clientId, redirect_uri: config.redirectUri, response_type: "code",
@@ -119,7 +119,7 @@ describe("Google OAuth", () => {
     expect(header).toContain("; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=600");
     const response = await f.get(callback, headers);
     expect(response.status).toBe(302);
-    expect(response.headers.get("location")).toBe(`${origin}/auth/google/complete`);
+    expect(response.headers.get("location")).toBe(`${origin}/auth/google/complete?returnTo=${encodeURIComponent(returnTo)}`);
     expect(cookie(response, "__Host-courtside-google-oauth")).toContain("Max-Age=0");
     expect(cookie(response, "__Host-courtside-google-pending")).toContain("Max-Age=900");
     expect(f.exchangeCode).toHaveBeenCalledWith({
@@ -181,13 +181,13 @@ describe("Google OAuth", () => {
     const response = await f.get(callback, headers);
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toBe(linked
-      ? `${webOrigin}${returnTo}` : `${webOrigin}/auth/google/complete`);
+      ? `${webOrigin}${returnTo}` : `${webOrigin}/auth/google/complete?returnTo=${encodeURIComponent(returnTo)}`);
   });
 
   it("keeps the localhost Web origin when Expo is trusted for CORS but no Web origin is configured", async () => {
     const localOrigin = "http://localhost:3000";
     const f = await fixture(true, { origin: localOrigin, allowedOrigins: [expoOrigin] });
-    const { callback, headers } = await web(f);
+    const { callback, headers } = await web(f, "");
     const response = await f.get(callback, headers);
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toBe(`${localOrigin}/auth/google/complete`);

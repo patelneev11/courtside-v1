@@ -1,6 +1,5 @@
 "use client";
 
-import { Text } from "@courtside/ui/web";
 import Link from "next/link";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { api } from "@/lib/api";
@@ -9,6 +8,7 @@ import { Classes } from "./Classes";
 import { CoachDirectory } from "./Coaches";
 import { Courts } from "./Courts";
 import { optionalProfile, useResource } from "./Phase2";
+import { ProductHeader } from "./ProductHeader";
 
 const tabs = ["Courts", "Coaches", "Classes"] as const;
 type Tab = typeof tabs[number];
@@ -40,8 +40,8 @@ export function Book({ initialTab = "Courts", coachFilters }: { initialTab?: Tab
   }
 
   return <>
+    <ProductHeader title="Book" kicker="Courts, coaches and classes" />
     <div className="cs-row cs-between">
-      <Text variant="display">Book</Text>
       <div className="cs-row">
         {account?.roles.includes("player") && <Link className="cs-link cs-action" href="/public-courts">Chicago public courts</Link>}
         <Link className="cs-link cs-action" href="/bookings">My bookings</Link>

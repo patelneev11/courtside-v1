@@ -6,6 +6,7 @@ import { api, uploadAiCoachClip, type ClipJob, type ClipUpload } from "@/lib/api
 import { clipDuration, clipSize, fetchConsentNotice, readClipDuration, retryAt, validateClip, type ClipPolicy, type ConsentNotice } from "@/lib/ai-coach";
 import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
+import { ProductHeader } from "./ProductHeader";
 import { AiCoachFeedback } from "./AiCoachFeedback";
 import { Confirm, Feedback, Locked, Panel, StepTitle } from "./Phase2";
 import "./ai-coach.css";
@@ -130,7 +131,8 @@ const actionInfo = {
 
 export function AiCoach({ policy }: { policy: ClipPolicy | null }) {
   const account = useAccount();
-  return <AiCoachSession key={account?.id} accountId={account?.id} isMinor={!!account?.isMinor} policy={policy} />;
+  const ageRestricted = account?.isMinor !== false;
+  return <AiCoachSession key={JSON.stringify([account?.id, ageRestricted])} accountId={account?.id} isMinor={ageRestricted} policy={policy} />;
 }
 
 function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; isMinor: boolean; policy: ClipPolicy | null }) {
@@ -416,9 +418,9 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   }
 
   return <div ref={root} className="cs-stack" onFocus={(event) => { focused.current = event.target; }}>
-    <Text variant="display">AI Coach</Text>
+    <ProductHeader title="AI Coach" kicker="Your coach, 24/7" />
     <Feedback status={announcement || undefined} />
-    {feedback && current.jobId && !minor ? <AiCoachFeedback jobId={current.jobId} onBack={() => setFeedback(false)} onDenied={(code) => {
+    {feedback && current.jobId && !minor ? <AiCoachFeedback jobId={current.jobId} uploadId={uploadId} onBack={() => setFeedback(false)} onDenied={(code) => {
       if (isMinorCode(code)) setRestriction(code);
       else invalidate(code);
       setFeedback(false);

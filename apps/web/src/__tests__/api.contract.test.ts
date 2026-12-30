@@ -1,9 +1,45 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, uploadAiCoachClip } from "@/lib/api";
+import { api, publicCourtActivity, uploadAiCoachClip } from "@/lib/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const pagination = { cursor: "a/b?", limit: 20 };
+const courtObservation = { openCourts: 1, waitMinutes: 5, surfaceCondition: "dry", courtIssues: [],
+  crowdedness: "light", proximityConsent: true, proximity: { lat: 41.95, lng: -87.7 } } as const;
+const preferences = { optedIn: false, interestedCourtIds: [], sharePlaystyle: false, shareRating: "none" } as const;
+const runInput = { format: "singles", maxPlayers: 2, startsAt: "2027-01-02T12:00:00.000Z", endsAt: "2027-01-02T13:00:00.000Z" } as const;
+it.each([
+  ["/public-courts/a%2Fb/runs?cursor=a%2Fb%3F&limit=20", () => publicCourtActivity.listRuns("a/b", pagination)],
+  ["/public-courts/a%2Fb/matchmaking?runId=c%2Fd&cursor=a%2Fb%3F&limit=20",
+    () => publicCourtActivity.findPartners("a/b", { runId: "c/d", ...pagination })],
+  ["/public-courts/me/matchmaking-preferences", () => publicCourtActivity.getPreferences()],
+])("reads private court activity at %s with cookies", async (path, read) => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({}));
+  vi.stubGlobal("fetch", fetch);
+  await read();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1" + path, { cache: "no-store", credentials: "include" });
+});
+
+it.each([
+  ["POST", "/a%2Fb/check-ins", () => publicCourtActivity.checkIn("a/b", { ...courtObservation, courtIssues: [] }), courtObservation, true],
+  ["POST", "/a%2Fb/runs", () => publicCourtActivity.createRun("a/b", runInput), runInput, true],
+  ["POST", "/a%2Fb/runs/c%2Fd/join", () => publicCourtActivity.joinRun("a/b", "c/d"), undefined, true],
+  ["DELETE", "/a%2Fb/runs/c%2Fd/join", () => publicCourtActivity.leaveRun("a/b", "c/d"), undefined, false],
+  ["PUT", "/me/matchmaking-preferences", () => publicCourtActivity.savePreferences({ ...preferences, interestedCourtIds: [] }), preferences, false],
+])("writes court activity with %s %s and session CSRF", async (method, path, write, body, idempotent) => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ csrfToken: "court-csrf" }))
+    .mockResolvedValueOnce(method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ myStatus: "waitlisted" }));
+  vi.stubGlobal("fetch", fetch);
+  const result = await write();
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/auth/session", { cache: "no-store", credentials: "include" });
+  expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/public-courts" + path, {
+    method, credentials: "include", body: body ? JSON.stringify(body) : undefined,
+    headers: { "X-CSRF-Token": "court-csrf", ...(body && { "Content-Type": "application/json" }),
+      ...(idempotent && { "Idempotency-Key": expect.stringMatching(/^[a-f0-9-]{36}$/) }) },
+  });
+  if (method === "POST" && path.endsWith("/join")) expect(result).toEqual({ myStatus: "waitlisted" });
+});
+
 it.each([
   ["/sessions?cursor=a%2Fb%3F&limit=20", () => api.sessions(pagination)],
   ["/sessions/a%2Fb", () => api.session("a/b")],
@@ -66,12 +102,87 @@ it.each([
 
 it.each([
   ["", () => api.getAiCoachClipJob("a/b")],
-  ["/feedback", () => api.getAiCoachClipFeedback("a/b")],
 ] as const)("reads the private job%s without caching", async (suffix, run) => {
   const fetch = vi.fn().mockResolvedValue(Response.json({ id: "a/b" }));
   vi.stubGlobal("fetch", fetch);
   await expect(run()).resolves.toEqual({ id: "a/b" });
   expect(fetch).toHaveBeenCalledWith(`/api/v1/ai-coach/jobs/a%2Fb${suffix}`, { cache: "no-store" });
+});
+
+const feedback = {
+  jobId: "a/b", summary: "Rotate earlier.", recommendations: [],
+  playbackUrl: "/api/v1/ai-coach/clips/clip/playback?grant=test", playbackExpiresAt: "2099-01-01T00:00:00Z",
+  hud: { durationMs: 1500, frames: [], markers: [] },
+};
+const unavailable = { measurementStatus: "unavailable", value: null };
+const cvHud = {
+  ...feedback.hud, schemaVersion: "cv_v1",
+  videoMetadata: { durationMs: 1500, fps: 24, width: 1280, height: 720, frameCount: 2, supportsByteRanges: true },
+  poseFrames: [
+    { frameIndex: 0, timestampMs: 0, landmarks: [] },
+    { frameIndex: 1, timestampMs: 38.5, landmarks: [{ name: "left_wrist", x: 0.3, y: 0.4, confidence: 0.9 }] },
+  ],
+  strokePhases: [{ phase: "trophy", frameIndex: 1, timestampMs: 38.5, confidence: 0.8 }],
+  biomechanics: {
+    hipRotationDeg: { measurementStatus: "measured", value: -5, frameIndex: 1 },
+    shoulderRotationDeg: unavailable, kneeBendDeg: unavailable, elbowExtensionDeg: unavailable,
+    contactPointHeightM: unavailable, tossOffsetM: unavailable, racketHeadSpeedMps: unavailable,
+    kineticChainTiming: { measurementStatus: "measured", value: [{ segment: "hips", timestampMs: 30.75 }] },
+  },
+};
+
+it.each([feedback.hud, cvHud])("parses private clip feedback without caching ($schemaVersion)", async (hud) => {
+  const payload = { ...feedback, hud };
+  const fetch = vi.fn().mockResolvedValue(Response.json(payload));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.getAiCoachClipFeedback("a/b")).resolves.toEqual(payload);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1/ai-coach/jobs/a%2Fb/feedback", { cache: "no-store" });
+});
+
+it.each([
+  { playbackUrl: "http://media.example.test/clip" },
+  { playbackUrl: "https://media.example.test.evil.test/clip" },
+  { playbackUrl: "https://sample.invalid/clip" },
+  { playbackUrl: "//courtside.invalid/api/v1/ai-coach/clips/clip/playback" },
+  { playbackExpiresAt: "not a date" },
+  { playbackExpiresAt: "2000-01-01T00:00:00Z" },
+])("rejects unsafe playback in otherwise valid feedback (%j)", async (grant) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...feedback, ...grant })));
+  await expect(api.getAiCoachClipFeedback("clip")).rejects.toThrow("Invalid clip playback grant");
+});
+
+it("renews playback separately on the documented clip route, accepting the configured HTTPS origin", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AI_COACH_MEDIA_ORIGIN", "https://media.example.test");
+  const grant = { playbackUrl: "https://media.example.test/clip", expiresAt: feedback.playbackExpiresAt };
+  try {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ ...grant, supportsByteRanges: true, contentType: "video/mp4",
+      byteLength: 1000, durationMs: 1500 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.renewAiCoachClipPlayback("clip")).resolves.toEqual(grant);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/v1/ai-coach/clips/clip/playback", { cache: "no-store" });
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("bounds feedback text, recommendation count and length, and legacy joint labels", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    ...feedback, summary: "s".repeat(2001), recommendations: Array(9).fill("d".repeat(401)),
+    hud: { ...feedback.hud, frames: [{ offsetMs: 0, points: [], racketHeadSpeedMps: null,
+      angles: [{ joint: "j".repeat(1000), degrees: 45 }] }] },
+  })));
+  const parsed = await api.getAiCoachClipFeedback("clip");
+  expect(parsed.summary).toHaveLength(2000);
+  expect(parsed.recommendations).toEqual(Array(8).fill("d".repeat(400)));
+  expect(parsed.hud.frames[0].angles[0].joint).toHaveLength(64);
+});
+
+it.each([
+  { ...cvHud, poseFrames: [] },
+  { ...cvHud, strokePhases: [{ ...cvHud.strokePhases[0], timestampMs: 10 }] },
+  { ...cvHud, biomechanics: { ...cvHud.biomechanics, hipRotationDeg: { ...unavailable, value: 90 } } },
+  { ...cvHud, schemaVersion: "cv_v2" },
+])("rejects malformed or unsupported CV HUDs instead of downgrading to legacy", async (hud) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...feedback, hud })));
+  await expect(api.getAiCoachClipFeedback("a/b")).rejects.toThrow("Invalid clip HUD");
 });
 
 it.each(["AI_COACH_QUOTA_EXHAUSTED", "AI_COACH_USER_SPEND_CAP", "RATE_LIMITED"])("preserves the 429 code %s and Retry-After", async (code) => {

@@ -4,14 +4,66 @@
 .cs-clip-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .cs-clip-overlay circle { fill: var(--cs-color-primary); stroke: var(--cs-color-text); stroke-width: .2; }
 .cs-clip-overlay polyline { fill: none; stroke: var(--cs-color-primary); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.cs-clip-pose line, .cs-clip-pose circle { stroke-width: 2px; stroke-linecap: round; }
+.cs-clip-pose line { stroke: var(--cs-color-text); filter: drop-shadow(0 0 1px var(--cs-color-surface)); }
+.cs-clip-pose circle { fill: var(--cs-color-surface); stroke: var(--cs-color-text); }
 .cs-clip-stage .cs-clip-live { position: absolute; inset: var(--cs-space-xs) var(--cs-space-xs) auto auto; display: flex; flex-wrap: wrap; gap: var(--cs-space-xs) var(--cs-space-md); max-width: calc(100% - 2 * var(--cs-space-xs)); padding: var(--cs-space-xs) var(--cs-space-sm); background: var(--cs-color-surface); border-radius: var(--cs-radius-control); font-size: .75rem; pointer-events: none; }
 .cs-clip-scrubber { min-height: var(--cs-touch-target); accent-color: var(--cs-color-primary); }
 .cs-clip-callouts { padding: var(--cs-space-md); background: var(--cs-color-surface); border: 1px solid var(--cs-color-border); border-radius: var(--cs-radius-control); }
 .cs-clip-callouts h4 { margin: 0 0 var(--cs-space-sm); }
 .cs-clip-callouts dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--cs-space-xs) var(--cs-space-md); }
+.cs-clip-biomechanics { display: grid; gap: var(--cs-space-sm); margin: 0; }
+.cs-clip-biomechanics dd, .cs-clip-biomechanics ol { margin: 0; }
+.cs-clip-biomechanics ol { padding-inline-start: var(--cs-space-lg); }
+.cs-clip-phases button[aria-current="step"] { background: var(--cs-color-primary); color: var(--cs-color-on-primary); border-color: var(--cs-color-primary); }
+.cs-clip-phases button:disabled { opacity: .65; cursor: not-allowed; }
 .cs-clip-takeaways { margin: 0; padding-inline-start: var(--cs-space-lg); display: grid; gap: var(--cs-space-sm); }
 .cs-clip-skeleton { display: grid; gap: var(--cs-space-sm); }
 .cs-clip-skeleton span { height: var(--cs-space-lg); background: var(--cs-color-background); border-radius: var(--cs-radius-control); }
 .cs-clip-skeleton span:last-child { width: 60%; }
 .cs-check.cs-consent { flex-wrap: nowrap; }
 .cs-consent-text { white-space: pre-line; overflow-wrap: anywhere; }
+.cs-jarvis {
+  --hud-text: #e6f5e0; --hud-muted: #bfd8c4; --hud-accent: #dfedb2; --hud-line: #2e5a49;
+  --hud-back: #0a1512; --hud-panel: #10241e; --hud-trace: #ff9b6d;
+  padding: var(--cs-space-lg); color: var(--hud-text); border: 1px solid var(--hud-line); border-radius: 18px;
+  background: radial-gradient(ellipse at 45% 20%, #16362b, var(--hud-back) 70%);
+  font-family: var(--product-mono, var(--cs-font-mono));
+}
+.cs-jarvis h3 { margin: 0; font: inherit; letter-spacing: .12em; text-transform: uppercase; color: var(--hud-accent); }
+.cs-jarvis-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--cs-space-sm); }
+.cs-jarvis-heading h3::before { content: ""; display: inline-block; margin-inline-end: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--hud-accent); box-shadow: 0 0 10px var(--hud-accent); }
+.cs-jarvis-layout { display: grid; gap: var(--cs-space-md); align-items: start; }
+.cs-jarvis .cs-clip-stage { isolation: isolate; border: 1px solid var(--hud-line); border-radius: 12px; overflow: hidden; }
+.cs-jarvis .cs-clip-stage video { border-radius: 0; background: var(--hud-back); }
+.cs-jarvis .cs-clip-stage::after {
+  content: ""; position: absolute; pointer-events: none; inset: 0;
+  background-image: linear-gradient(to right, #b1e3c525 1px, transparent 1px), linear-gradient(to bottom, #b1e3c525 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.cs-jarvis .cs-clip-overlay { z-index: 1; }
+.cs-jarvis .cs-clip-pose :is(line, circle) { stroke: var(--hud-accent); filter: drop-shadow(0 0 3px var(--hud-back)); }
+.cs-jarvis .cs-clip-pose circle { fill: var(--hud-back); }
+.cs-jarvis .cs-clip-overlay:not(.cs-clip-pose) :is(polyline, circle) { stroke: var(--hud-trace); filter: drop-shadow(0 0 3px var(--hud-back)); }
+.cs-jarvis .cs-clip-overlay:not(.cs-clip-pose) circle { fill: var(--hud-trace); }
+.cs-jarvis .cs-clip-live { z-index: 2; background: var(--hud-panel) !important; }
+.cs-jarvis .cs-clip-callouts { background: var(--hud-panel); border-color: var(--hud-line); }
+.cs-jarvis .cs-clip-biomechanics { font-size: 13px; }
+.cs-jarvis .cs-clip-biomechanics > div { border-block-start: 1px solid var(--hud-line); padding-block-start: var(--cs-space-xs); }
+.cs-jarvis .cs-clip-biomechanics dd { color: var(--hud-accent); }
+.cs-jarvis .cs-clip-phases button, .cs-jarvis .cs-jarvis-toggle, .cs-jarvis button[data-courtside-button] {
+  min-height: var(--cs-touch-target); padding: 6px 12px !important; border: 1px solid var(--hud-line) !important;
+  border-radius: 6px !important; color: var(--hud-muted) !important; background: var(--hud-back) !important;
+  font: 600 12px/1.3 var(--product-mono, var(--cs-font-mono)) !important; text-transform: uppercase; letter-spacing: .06em;
+}
+.cs-jarvis .cs-clip-phases button[aria-current="step"], .cs-jarvis .cs-jarvis-toggle[aria-pressed="true"] {
+  background: var(--hud-accent) !important; color: var(--hud-back) !important; border-color: var(--hud-accent) !important;
+  box-shadow: 0 0 12px #dfedb255;
+}
+.cs-jarvis-toggle { cursor: pointer; }
+.cs-jarvis .cs-clip-scrubber { accent-color: var(--hud-accent); }
+.cs-jarvis :focus-visible { outline-color: var(--hud-accent); }
+.cs-jarvis .cs-clip-stage ~ span, .cs-jarvis > span { color: var(--hud-muted) !important; }
+@media (min-width: 980px) {
+  .cs-jarvis-layout[data-telemetry="true"] { grid-template-columns: minmax(0, 2.2fr) minmax(230px, 1fr); }
+}

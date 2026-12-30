@@ -5,6 +5,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAccount } from "./AppShell";
 import { collect, day, futureWindow, money, optionalProfile, Panel, ResourceNotice, time, useResource } from "./Phase2";
+import { ProductHeader } from "./ProductHeader";
 
 export function CoachDashboard() {
   const account = useAccount();
@@ -26,12 +27,14 @@ export function CoachDashboard() {
   }, publicId);
 
   return <>
-    {!coachId ? <Panel>
-      <Text variant="display">Coach access</Text>
+    {!coachId ? <>
+      <ProductHeader title="Coach access" kicker="Classes, availability and profile" />
+      <Panel>
       <Text>This dashboard is available to coach accounts.</Text>
       <div><Link className="cs-link" href="/profile">Back to profile</Link></div>
-    </Panel> : <>
-      <Text variant="display">Coach Dashboard</Text>
+      </Panel>
+    </> : <>
+      <ProductHeader title="Coach Dashboard" kicker="Classes, availability and profile" />
       <ResourceNotice resource={profile} loading="Loading your coach profile…" error="We couldn’t load your coach profile. Try again." />
       {profile.data === null && <Panel>
         <Text>Set up your coach profile to get started.</Text>

@@ -9,6 +9,7 @@ import { useAttempts } from "@/lib/bookingAttempts";
 import { useAccount } from "./AppShell";
 import { BookingJourney, StoredBookingRecovery } from "./BookingJourney";
 import { collect, day, futureWindow, money, Panel, ResourceNotice, time, useResource } from "./Phase2";
+import { ProductHeader } from "./ProductHeader";
 
 const nameOf = (coach: PublicCoach) => coach.displayName || "Tennis coach";
 const cityOf = (coach: PublicCoach) => [coach.homeCity, coach.homeState].filter(Boolean).join(", ");
@@ -73,7 +74,7 @@ export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilte
   const timezone = availability.data?.timezone;
   const removed = coach.error instanceof AuthError && coach.error.code === "COACH_NOT_FOUND";
   if (!coach.data) return <>
-    <Text variant="display">Coach profile</Text>
+    <ProductHeader title="Coach profile" kicker="Coaching and availability" />
     <StoredBookingRecovery attempt={blocking} />
     <ResourceNotice resource={coach} loading="Loading profile…" error={removed ? "This coach is no longer available." : "We couldn’t load this coach. Try again."} />
     <Link className="cs-link" href={backHref}>Back to coaches</Link>
@@ -84,7 +85,7 @@ export function CoachDetails({ id, filters }: { id: string; filters?: CoachFilte
     groups.set(date, [...(groups.get(date) ?? []), item]);
   }
   return <>
-    <Text variant="display">{nameOf(coach.data)}</Text>
+    <ProductHeader title={nameOf(coach.data)} kicker="Coaching and availability" />
     {!review && <StoredBookingRecovery attempt={blocking} />}
     {review && slot ? <BookingJourney selection={{
       ...slot, timezone, label: `Lesson with ${nameOf(coach.data)}`, place: cityOf(coach.data),

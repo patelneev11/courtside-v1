@@ -9,41 +9,12 @@
 .page * { box-sizing: inherit; }
 .page { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
 
-.hero {
-  position: relative; overflow: hidden; color: #F4F4F2; display: flex; flex-direction: column;
-  padding: 40px 48px 0; isolation: isolate;
-  background:
-    radial-gradient(90% 60% at 85% 10%, rgba(224, 109, 68, .55), transparent 60%),
-    linear-gradient(160deg, #245943 0%, #1B4332 45%, #0F261C 100%);
-}
-.hero::before {
-  content: ""; position: absolute; inset: -30%; z-index: -1; pointer-events: none;
-  background: radial-gradient(35% 30% at 30% 70%, rgba(200, 90, 50, .38), transparent 70%);
-  animation: drift 14s ease-in-out infinite alternate;
-}
-@keyframes drift { to { transform: translate3d(14%, -10%, 0); } }
-.hero[data-motion-paused="true"]::before { animation-play-state: paused; }
+.hero { position: relative; overflow: hidden; background: var(--bg); }
+.hero video, .poster { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .rally-control {
-  align-self: flex-start; min-height: 44px; margin-top: 8px; padding: 0 12px;
-  border: 1px solid currentColor; border-radius: 8px; background: none; color: inherit; cursor: pointer;
+  min-height: var(--cs-touch-target); margin-top: var(--cs-space-sm); padding-inline: var(--cs-space-sm);
+  border: 1px solid var(--border); border-radius: var(--cs-radius-control); background: transparent; color: var(--text); cursor: pointer;
 }
-.kicker { font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; margin: 0 0 12px; }
-.headline { font-size: clamp(40px, 5vw, 64px); line-height: 1.02; letter-spacing: -.03em; font-weight: 800; margin: 0; max-width: 9em; }
-.stage { flex: 1; min-height: 260px; position: relative; margin: 0 -48px; }
-.stage svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.court { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.court.court:not(:disabled):is(:hover, :active) { transform: none; box-shadow: none; }
-.court:focus-visible { outline-color: #F4F4F2; outline-offset: -4px; }
-.bench rect { fill: #EFECE6; }
-.bench .leg { fill: #9DB0A6; }
-.court-line { fill: none; stroke: rgba(244, 244, 242, .38); stroke-width: 2.5; }
-.body-near { fill: #F4F4F2; }
-.body-far { fill: #B9C9C0; }
-.kit { fill: #E06D44; }
-.racquet-frame { fill: rgba(244, 244, 242, .14); stroke: #E06D44; stroke-width: 9; }
-.racquet-strings { stroke: rgba(244, 244, 242, .75); stroke-width: 1.4; fill: none; }
-.ball { fill: #D9F24B; }
-.trail { fill: none; stroke: #D9F24B; stroke-width: 5; stroke-linecap: round; opacity: 0; }
 
 .page :global(main) { display: flex; align-items: center; justify-content: center; padding: 40px 24px; }
 .panel { width: 100%; max-width: 420px; animation: rise .52s var(--ease) both; }
@@ -97,14 +68,10 @@
 .foot { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; margin-top: 16px; }
 .link { min-height: 44px; min-width: 44px; padding: 0; border: 0; background: none; color: var(--text); font: 600 16px "Inter", sans-serif; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .link:not(:disabled):hover, .toggle:not(:disabled):hover { box-shadow: none; }
-.note { color: var(--muted); font-size: 13px; line-height: 18px; margin: 8px 0 0; min-height: 18px; }
 
 @media (max-width: 860px) {
   .page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  .hero { height: 256px; padding: calc(20px + env(safe-area-inset-top)) 24px 0; }
-  .kicker { margin-bottom: 6px; }
-  .headline { font-size: 30px; }
-  .stage { min-height: 0; margin: 0 -24px; }
+  .hero { height: min(33svh, 256px); }
   .page :global(main) { align-items: flex-start; padding: 16px 20px calc(32px + env(safe-area-inset-bottom)); }
   .brand { margin-bottom: 14px; }
   .emblem-tile { width: 52px; height: 52px; border-radius: 12px; }

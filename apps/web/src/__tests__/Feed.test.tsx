@@ -50,7 +50,8 @@ it("shows a player-only notice to coach-only accounts without fetching posts or 
   expect(within(screen.getByRole("navigation")).queryByRole("link", { name: "Feed" })).toBeNull();
   expect(screen.getAllByRole("link", { name: "Coach Dashboard" }).map((link) => link.getAttribute("href"))).toEqual(["/coach", "/coach"]);
   expect(screen.queryByRole("button", { name: /Log a session|New post/ })).toBeNull();
-  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/v1/me"]);
+  await waitFor(() => expect(fetch.mock.calls.map(([path]) => path)).toContain("/api/v1/me/entitlements"));
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/v1/me", "/api/v1/me/entitlements"]);
 });
 
 it("displays Feed in the navigation and announces the loading then empty activity and sessions states", async () => {

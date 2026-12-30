@@ -13,12 +13,13 @@ import { PlayLeagues } from "./PlayLeagues";
 import { matchAction, matchDateTime, matchEvent, matchStatus, opponentName, PlayMatchDetail } from "./PlayMatches";
 import { ReportHandoff, type SafetyHandoff } from "./PlaySafety";
 import { competitionRefused, errorCode, PlayNotice, PlayTabs, useKeepFocus } from "./PlayShared";
+import { ProductHeader } from "./ProductHeader";
 
-export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
+export function Play({ initialLeagueId, initialTab = "leagues" }: { initialLeagueId?: string; initialTab?: "leagues" | "challenges" }) {
   const account = useAccount();
   const requestedTab = useSearchParams().get("tab");
-  const tab = requestedTab === "challenges" || requestedTab === "gauntlet" || requestedTab === "leaderboards" ?
-    requestedTab : "leagues";
+  const tab = requestedTab === "leagues" || requestedTab === "challenges" || requestedTab === "gauntlet" || requestedTab === "leaderboards" ?
+    requestedTab : initialTab;
   const [match, setMatch] = useState<{ id: string; tab: typeof tab }>();
   const matchId = match?.tab === tab ? match.id : undefined;
   if (match && !matchId) setMatch(undefined);
@@ -81,7 +82,7 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const otherMatches = items?.filter((match) => match.id !== next?.id) ?? [];
 
   return <div ref={root} className="cs-stack" tabIndex={-1}>
-    <Text variant="display">Play</Text>
+    <ProductHeader title="Challenge" kicker="Leagues, matches and your activity" />
     <PlayNotice resource={overview} loading="Loading Play…" error="We couldn’t load Play." />
     {handoff && <ReportHandoff key={handoff.target.id} handoff={handoff} onDone={() => setHandoff(undefined)} />}
     {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={() => setMatch(undefined)} onHidden={hideFixture}

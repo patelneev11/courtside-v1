@@ -1,5 +1,7 @@
 # Courtside E2E tests
 
+For the next wave, see the [E2E and Jarvis HUD verification plan](wave-e2e-jarvis-hud-plan.md).
+
 ## Phase 1–5 full stack (local only)
 
 From the repository root with Node 24, install dependencies, cache Chromium

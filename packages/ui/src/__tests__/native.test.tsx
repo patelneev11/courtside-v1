@@ -4,7 +4,7 @@ import { createRef, forwardRef, useEffect, useRef } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { AccessibilityInfo, findNodeHandle, Platform, Text as NativeText } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Alert, Avatar, Badge, Button, EmptyState, Icon, Input, Logo, Modal, Pill, RatingBadge, Sheet, Tabs, Text, ThemeProvider, iconNames } from "../native/index.js";
+import { Alert, Avatar, Badge, Button, EmptyState, HudCallout, Icon, Input, LeaderboardRow, Logo, Modal, Pill, Progress, RatingBadge, Sheet, Tabs, Text, ThemeProvider, iconNames } from "../native/index.js";
 import { getTheme } from "../tokens/index.js";
 
 type MockContainer = {
@@ -12,6 +12,7 @@ type MockContainer = {
   accessible?: boolean;
   accessibilityRole?: string;
   accessibilityState?: { selected?: boolean };
+  accessibilityValue?: { min?: number; max?: number; now?: number; text?: string };
   accessibilityViewIsModal?: boolean;
   children?: ReactNode;
   style?: CSSProperties;
@@ -47,7 +48,7 @@ vi.mock("react-native", () => ({
     return <input ref={ref} aria-label={accessibilityLabel} data-hint={accessibilityHint} autoComplete={autoComplete}
       data-keyboard={keyboardType} type={secureTextEntry ? "password" : "text"} style={style} />;
   }),
-  View: ({ accessible, accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityViewIsModal,
+  View: ({ accessible, accessibilityElementsHidden, accessibilityLabel, accessibilityLiveRegion, accessibilityRole, accessibilityValue, accessibilityViewIsModal,
     importantForAccessibility, testID, children, style }: MockContainer & {
     accessibilityElementsHidden?: boolean;
     accessibilityLiveRegion?: "assertive" | "polite";
@@ -56,6 +57,7 @@ vi.mock("react-native", () => ({
   }) => (
     <div role={accessibilityRole === "image" ? "img" : accessibilityRole}
       aria-hidden={accessibilityElementsHidden} data-important-for-accessibility={importantForAccessibility} data-testid={testID}
+      aria-valuemin={accessibilityValue?.min} aria-valuemax={accessibilityValue?.max} aria-valuenow={accessibilityValue?.now} aria-valuetext={accessibilityValue?.text}
       aria-label={accessibilityLabel} aria-live={accessibilityLiveRegion} data-modal={accessibilityViewIsModal} data-accessible={accessible} style={style}>{children}</div>
   ),
   Image: ({ accessible, accessibilityLabel, source, style }: MockContainer & { source: { uri: string } }) => (
@@ -85,6 +87,58 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 afterEach(cleanup);
+
+it("provides determinate and indeterminate native accessibility values", () => {
+  render(<><Progress label="Upload" value={50} /><Progress label="Analyze" />
+    <Progress label="Over" value={110} /><Progress label="Under" value={-10} /><Progress label="Unknown" value={Infinity} /></>);
+  const upload = screen.getByRole("progressbar", { name: "Upload" });
+  expect(upload).toHaveAttribute("aria-valuemin", "0");
+  expect(upload).toHaveAttribute("aria-valuemax", "100");
+  expect(upload).toHaveAttribute("aria-valuenow", "50");
+  expect(screen.getByText("Upload · 50%")).toBeVisible();
+  expect(screen.getByRole("progressbar", { name: "Analyze" })).not.toHaveAttribute("aria-valuenow");
+  expect(screen.getByRole("progressbar", { name: "Unknown" })).toHaveAttribute("aria-valuetext", "In progress");
+  expect(screen.getByRole("progressbar", { name: "Over" })).toHaveAttribute("aria-valuenow", "100");
+  expect(screen.getByRole("progressbar", { name: "Under" })).toHaveAttribute("aria-valuenow", "0");
+});
+
+it.each(["light", "dark"] as const)("renders %s native HUD readings and missing measurements", (mode) => {
+  const { hud } = getTheme(mode);
+  render(<ThemeProvider mode={mode}>
+    <HudCallout label="Knee angle" value={0} unit="°" status="Estimated" />
+    <HudCallout label="Racquet speed" unit="m/s" /><HudCallout label="Hip rotation" status="Out of frame" />
+  </ThemeProvider>);
+  expect(screen.getByText("Knee angle").parentElement).toHaveStyle({ backgroundColor: hud.calloutBg });
+  expect(screen.getByText("0 °")).toHaveStyle({ color: hud.calloutText, fontFamily: "JetBrains Mono" });
+  expect(screen.getByText("Estimated")).toBeVisible();
+  expect(screen.getByText("Not measured")).toBeVisible();
+  expect(screen.getByText("Racquet speed").parentElement).not.toHaveTextContent("m/s");
+  expect(screen.getByText("Out of frame")).toBeVisible();
+});
+
+it("does not display non-finite native HUD readings or their units", () => {
+  render(<><HudCallout label="Angle" value={NaN} unit="°" />
+    <HudCallout label="Speed" value={Infinity} unit="m/s" status="Out of frame" /></>);
+  expect(screen.getByText("Not measured")).toBeVisible();
+  expect(screen.getByText("Out of frame")).toBeVisible();
+  expect(screen.queryByText(/NaN|Infinity|°|m\/s/)).not.toBeInTheDocument();
+});
+
+it.each(["light", "dark"] as const)("renders %s native leaderboard rows with optional interaction", (mode) => {
+  const onPress = vi.fn();
+  render(<ThemeProvider mode={mode}>
+    <LeaderboardRow rank={3} name="Jamie" metric={1500} delta="+20" badge="Established" isCurrentUser onPress={onPress} />
+    <LeaderboardRow rank={4} name="Maya" metric={1400} />
+  </ThemeProvider>);
+  const row = screen.getByRole("button", { name: "#3, Jamie (You), 1500, +20, Established" });
+  expect(row).toHaveStyle({ minHeight: "44px", minWidth: "44px", backgroundColor: getTheme(mode).surface });
+  expect(screen.getByText("1500")).toHaveStyle({ fontFamily: "JetBrains Mono" });
+  expect(screen.getByLabelText("#4, Maya, 1400")).toBeVisible();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  fireEvent.click(row);
+  expect(onPress).toHaveBeenCalledOnce();
+});
 
 it("exposes hero typography as a heading and kicker as regular text", () => {
   render(<><Text variant="hero">Play your match</Text><Text variant="kicker">COURT ONE</Text><Text /></>);
@@ -118,7 +172,7 @@ it("draws each native icon, excludes decorative icons from accessibility, and su
     <Icon name="plus" size={48} color="red" strokeWidth={2} accessibilityLabel="Add booking" />
   </>);
   const decorative = container.querySelectorAll('[data-accessible="false"]');
-  expect(decorative).toHaveLength(20);
+  expect(decorative).toHaveLength(iconNames.length);
   expect(Array.from(decorative).every((icon) => icon.childElementCount > 0)).toBe(true);
   expect(screen.getAllByRole("img")).toHaveLength(1);
   const plus = screen.getByRole("img", { name: "Add booking" });

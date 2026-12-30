@@ -125,7 +125,7 @@ Screens must not guess unresolved policy. Where the pilot contract settles behav
 
 | # | Question | Owner | Spec behavior until answered |
 | --- | --- | --- | --- |
-| 1 | Sign-in methods. PR #11 defines email and password (12–128 characters) and email verification that does not block sign-in. Are Apple/Google or magic link ever wanted? | CEO, Architect | Follow PR #11. No social buttons. |
+| 1 | Sign-in methods. PR #11 defines email and password and email verification that does not block sign-in. Google is specified in [Sign in](foundation.md#5-sign-in); production OAuth and callback support are not in PR #11. | CEO, Architect | Follow PR #11 for production until Google is supported. Show the Google entry in the prototype only until then. |
 | 2 | Is password reset in Foundation? PR #11 has no endpoint; a future one must enforce 12–128. | CEO, Architect | Specified; ship the link only with a working reset endpoint. |
 | 3 | Consent and terms wording, including approval of the birth date helper and under-13 copy. | Founder, Security & Privacy | Consent line is a placeholder. |
 | 4 | Masters booking fee ("~1–2%"), the peak-hour and class priority rules, and cancellation/refund policy. | Founder | All amounts, windows and policy text come from the API. Nothing is hard-coded. |

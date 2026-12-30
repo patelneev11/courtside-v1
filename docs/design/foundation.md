@@ -144,7 +144,11 @@ The link must work when opened on a different device from the one used to sign u
 
 ## 5. Sign in
 
-Title **Sign in**. Fields: Email (`email`, autofill `email`/`username`), Password (`password`, `current-password`). Primary "Sign in". Links: "Forgot password?" (see open decision 2) and "New to Courtside? **Create account**".
+Title **Sign in**. Use the official Courtside logo unchanged and the Courtside gradients on decorative surfaces, with a solid AA-contrast form surface. Fields: Email (`email`, autofill `email`/`username`), Password (`password`, `current-password`). Keep the accessible **Show password** / **Hide password** toggle, paste and password-manager support. Primary **Ace it** submits the form. Links: "Forgot password?" (see open decision 2) and "New to Courtside? **Create account**".
+
+- **Tennis player:** use a filled athletic silhouette, never a stick figure. By default the player serves or rallies a ball; an optional tap or click on the scene can trigger a serve when the player is active. Treat the scene as decoration, never as required form input. Password focus or input stops play and seats the player on a courtside bench; password blur resumes play. Explicit **Hide password** seats the player and **Show password** resumes play. A toggle takes precedence over blur from moving focus to it; the next password focus or input seats the player again. React only to these events, never to password content, length or validity.
+- **Motion:** keep the scene from shifting the form. Give **Ace it** a snappy press using shared motion tokens; keep loading and success tied to the actual sign-in result, not the animation. With reduced motion (Web `prefers-reduced-motion`, iOS Reduce Motion and Android reduced animations), swap static seated/ready poses and use an immediate press state; no ball travel or looping animation.
+- **Google sign-in:** place **Continue with Google** below the email/password action as a separate OAuth option. The standalone prototype demonstrates the entry only and must not collect credentials or claim to authenticate. Production shows the button only after Google OAuth and an approved callback are supported on that platform; cancellation or failure returns to the usable email/password form.
 
 Do not apply the 12-character minimum here; the API accepts 1–128 and decides. Web gets a CSRF token before signing in and uses the session cookie; native keeps its bearer credential in OS secure storage.
 
@@ -225,6 +229,7 @@ Title **You're set up, {display name}**. Body: "Your profile is private. Coachin
 - [ ] Passwords of 11 and 129 characters are refused; 12 and 128 are accepted, including pasted ones.
 - [ ] The birth date appears in no storage, log or analytics event.
 - [ ] Sign-in resumes the same-device draft at the right step; without a draft, unfinished setup starts at step 1. No profile write before Finish or final Skip.
+- [ ] Sign-in player serves or rallies by default, sits on password focus/input or Hide, and resumes on blur or Show. Check keyboard and touch, static poses with reduced motion, and truthful Ace it loading/error feedback. Check the Google prototype entry and the production availability gate.
 - [ ] Finish preserves all earlier answers in the replacement payload; Skip seeds the default rating once, a confirmed band seeds once, and later profile edits preserve other values without reseeding.
 - [ ] Every state above renders in light and dark mode (screenshots on the UI PR).
 - [ ] Each flow is completed with keyboard only, VoiceOver and TalkBack.

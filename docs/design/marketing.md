@@ -4,15 +4,22 @@
 
 - **Widget highlighting and movement:** highlight an existing widget on interaction and use a short, subtle transform that doesn't shift layout. Use `motion.duration.fast` and `motion.easing.standard` from `@courtside/ui/tokens`. Keep keyboard focus visible and leave the highlight static under `prefers-reduced-motion`.
 - **Gradients:** use the original palette on existing decorative surfaces only. Keep copy and controls legible throughout the gradient in both themes; fall back to the original solid surface where contrast would drop. Do not change artwork or add gradient motion.
-- **Public Courts + matchmaking:** in the existing Play & Courtside Elo section (`#play`), add a compact entry to [Chicago Public Courts](public-courts.md). Use the public directory API for real Chicago park names, surfaces and aggregate conditions; show **No recent check-ins** when there is no current report. Explain that open-play runs count the host, cap singles at two and doubles at four, and offer a waitlist when full. Explain that Courtside can match eligible players by playstyle and comparable UTR or Courtside Elo. Link to the product for spots remaining, joining and partner recommendations; the runs and matchmaking APIs require screened-adult eligibility, so never expose live run capacity, recommendations or identities on the public page. Keep the existing sign-in flow and show no sample parks, conditions or players.
+- **Public Courts + matchmaking:** give [Chicago Public Courts](public-courts.md) a compact, integrated feature block in the existing Play & Courtside Elo section (`#play`), not a detached widget. Match the surrounding Roland-Garros palette, type scale, spacing, card alignment and restrained dark glass; keep park information on a solid reading surface. Lead with park, surface and conditions; put runs and matchmaking in supporting copy. Use the public directory API for real Chicago park names, surfaces and aggregate conditions; show **No recent check-ins** when there is no current report. Explain that open-play runs count the host, cap singles at two and doubles at four, and offer a waitlist when full. Explain that Courtside can match eligible players by playstyle and comparable UTR or Courtside Elo. Link to the product for spots remaining, joining and partner recommendations; the runs and matchmaking APIs require screened-adult eligibility, so never expose live run capacity, recommendations or identities on the public page. Show no sample parks, conditions or players.
+- **Gauntlet:** replace only its tennis icon with a crisp racket mark using Courtside's clean geometry. Keep the visible Gauntlet label and treat the icon as decorative. No stick figures; the official Courtside logo does not change.
 
-Signed-out visitors see **Sign in** linking to [/sign-in](foundation.md#5-sign-in); signed-in visitors still see marketing, with **Open App** linking to `/home` in the same header slot. Use a real link with the existing secondary button treatment, leaving **Get on court** as the primary CTA.
+For signed-out visitors, **Get on court** is the single navigation CTA and links directly to [/sign-in](foundation.md#5-sign-in). Do not render a separate **Sign in** button. Signed-in visitors still see marketing, with **Open App** linking to `/home` in that same slot. Use a real link with the existing primary CTA treatment.
 
 | Width | Product entry placement |
 | --- | --- |
-| Over 1050 CSS px | In the existing header actions, alongside the theme switch and primary CTA. |
-| 761–1050 CSS px | Keep it in the compact header actions while preserving the existing navigation and CTA behavior. |
-| 760 CSS px and under | Keep the text link visible next to the theme switch, even though the approved CSS hides the horizontal navigation and header primary CTA. Scope any CSS exception to this product entry. |
+| Over 1050 CSS px | In the existing header actions, alongside the theme switch. |
+| 761–1050 CSS px | Keep the single CTA in the compact header actions. |
+| 760 CSS px and under | Keep the CTA visible next to the theme switch even where the horizontal navigation is hidden. |
+
+## Pricing FAQ
+
+Immediately below Pricing, stack question rows vertically with all answers collapsed by default. Cover which plans offer a free trial and its duration, when and how to cancel before renewal, what happens if you forget to cancel, any obligations or commitments, and which features each plan includes. Use approved terms for trial eligibility, charges, renewal, cancellation and refunds; don't invent promises or imply a trial on every tier.
+
+Make each question a full-width button inside a heading, with a decorative `+` when closed and `-` when open. Click, tap, Enter or Space toggles that answer and smoothly expands or collapses the panel; keep focus on its question. Set `aria-expanded` to the current state and `aria-controls` to the answer panel's ID. Hide collapsed answers from assistive technology and keyboard navigation. Keep a visible focus indicator and a 44 × 44 minimum target. Switch states without animation when reduced motion is enabled.
 
 ## Routing
 
@@ -31,5 +38,5 @@ Signed-out visitors see **Sign in** linking to [/sign-in](foundation.md#5-sign-i
 | Empty | N/A. The approved static content and product entry are present even without an authenticated session. |
 | Loading | The link uses normal navigation. The destination owns form loading; no marketing spinner. |
 | Error | The browser or product sign-in page handles navigation/network failure. Back returns to a usable marketing page; no change to marketing copy. |
-| Success | Sign in opens the product sign-in screen; Open App opens `/home`. The approved content and section links are unchanged. |
-| Locked by tier | N/A. Marketing and the sign-in link are public. |
+| Success | Get on court opens the product sign-in screen; Open App opens `/home`. The approved section links are unchanged. |
+| Locked by tier | N/A. Marketing and Get on court are public. |

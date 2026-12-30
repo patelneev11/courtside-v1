@@ -327,12 +327,12 @@ paths:
             the normalized email matches an account with non-null emailVerified,
             links the Google sub, starts a cookie session and redirects to returnTo.
             An unverified matching account is not linked and redirects to
-            /login?error=ACCOUNT_LINK_REQUIRED without a session. A new Google user
+            /sign-in?error=ACCOUNT_LINK_REQUIRED without a session. A new Google user
             redirects to /auth/google/complete (the web registration page) with a
             pending cookie only; no account or session is created yet.
           headers:
             Location:
-              description: Validated returnTo, /login?error=ACCOUNT_LINK_REQUIRED or /auth/google/complete.
+              description: Validated returnTo, /sign-in?error=ACCOUNT_LINK_REQUIRED or /auth/google/complete.
               schema: { type: string }
             Set-Cookie:
               description: >-

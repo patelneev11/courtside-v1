@@ -17,6 +17,6 @@ Use the [OpenAPI contract](../api/openapi.yaml) for both clients. Web uses OAuth
 
 Configure `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the API, with optional `GOOGLE_MOBILE_CLIENT_IDS` for additional mobile token audiences and `GOOGLE_OAUTH_REDIRECT_URI` for the registered web callback URI. Inject the secret from the environment's secret manager; never put it in source code or client bundles.
 
-Resolve an existing Google provider link by `sub` first. Without that link, automatically link only if the normalized email matches a Courtside account whose email is already verified. Never auto-link an unverified matching account.
+Resolve an existing Google provider link by `sub` first. Without that link, automatically link only if the normalized email matches a Courtside account whose email is already verified. Never auto-link an unverified matching account; the browser callback redirects to `/sign-in?error=ACCOUNT_LINK_REQUIRED`.
 
 For new users, issue a short-lived, single-use pending credential (an HttpOnly cookie on web, a token on mobile), not an account or session. Before creating the account and starting a session, require the date of birth (at least 13 overall and at least 18 for coaches), a player or coach role, and acceptance of the Terms and Privacy Policy. Browser registration uses the pre-session CSRF token.

@@ -30,12 +30,40 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
   const otherEmail = `Other-${suffix}@Example.test`;
   const sessionEmail = `session-${suffix}@example.test`;
   const rejectedEmail = `rejected-${suffix}@example.test`;
+  const googleEmail = `google-${suffix}@example.test`;
+  const googleOtherEmail = `google-other-${suffix}@example.test`;
 
   afterAll(async () => {
     try {
-      await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [[email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail]]);
+      await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [
+        [email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail, googleEmail, googleOtherEmail],
+      ]);
     } finally {
       await Promise.all([auth.end(), app.end(), service.end()]);
+    }
+  });
+
+  it("persists Google registration atomically and consumes state once across concurrent requests", async () => {
+    const registration = { role: "player", name: null, passwordHash: null, isMinor: true } as const;
+    const now = new Date();
+    await store.register({ ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, googleSubject: suffix });
+    expect(await store.getUserByAccount("google", suffix)).toMatchObject({ email: googleEmail, emailVerified: now });
+    expect(await store.getUserByEmail(googleEmail)).toMatchObject({ passwordHash: null, isMinor: true, ageScreenedAt: now });
+    await expect(store.register({ ...registration, email: googleOtherEmail, googleSubject: suffix }))
+      .rejects.toMatchObject({ code: "OAUTH_LINK_REQUIRED" });
+    expect(await store.getUserByEmail(googleOtherEmail)).toBeNull();
+    const verified = await store.register({ ...registration, email: googleOtherEmail, emailVerified: now });
+    const subjects = [`${suffix}-first`, `${suffix}-second`];
+    const linked = await Promise.all(subjects.map((sub) => store.linkGoogleAccount(verified.id, googleOtherEmail, sub)));
+    expect(linked.filter(Boolean)).toHaveLength(1);
+    expect(await store.getUserByAccount("google", subjects[linked.indexOf(true)])).toMatchObject({ id: verified.id });
+    const expiry = new Date(Date.now() + 60_000);
+    const state = createHash("sha256").update(suffix).digest("hex");
+    try {
+      expect((await Promise.all([store.consumeGoogleState(state, expiry), store.consumeGoogleState(state, expiry)]))
+        .filter(Boolean)).toHaveLength(1);
+    } finally {
+      await auth.query("DELETE FROM app.verification_tokens WHERE token = $1", [state]);
     }
   });
 

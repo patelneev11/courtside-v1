@@ -19,7 +19,10 @@ export type UserUpdate = Pick<AdapterUser, "id"> & Partial<AdapterUser>;
 export type Registration = {
   name: string | null;
   email: string;
-  passwordHash: string;
+  passwordHash: string | null;
+  emailVerified?: Date | null;
+  image?: string | null;
+  googleSubject?: string;
   role: SignupRole;
   isMinor: boolean;
   ageScreenedAt?: Date | null;
@@ -44,6 +47,8 @@ export interface AuthStore {
   getUserByEmail(email: string): Promise<UserRecord | null>;
   getUserByAccount(provider: string, accountId: string): Promise<AdapterUser | null>;
   linkAccount(account: AdapterAccount): Promise<void>;
+  linkGoogleAccount(userId: string, email: string, subject: string): Promise<boolean>;
+  consumeGoogleState(stateHash: string, expires: Date): Promise<boolean>;
   unlinkAccount(provider: string, accountId: string): Promise<void>;
   getAccount(userId: string): Promise<AccountRecord | null>;
   updateAccount(userId: string, input: AccountUpdate): Promise<AccountRecord | null>;

@@ -2,6 +2,7 @@ import type { AdapterAccount, AdapterSession, AdapterUser, VerificationToken } f
 import type { Pool, PoolClient } from "pg";
 import { hashSessionToken } from "../auth/session.js";
 import type { AccountUpdate, CoachProfile, PlayerProfile, PublicCoachProfile } from "../client/generated.js";
+import { ApiError } from "../schemas/auth.js";
 import { initialRating, type CoachProfileFields, type PlayerProfileFields } from "../schemas/profile.js";
 import { serviceConnection } from "./service-transaction.js";
 import {
@@ -63,11 +64,19 @@ export class PostgresAuthStore implements AuthStore {
     try {
       return await this.transaction(async (client) => {
         const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
-          `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at)
-           VALUES ($1, $2, $3, $4, now()) RETURNING ${accountColumns}`,
-          [input.email, input.name, input.passwordHash, input.isMinor],
+          `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at, email_verified, image)
+           VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE $6 END, $7, $8) RETURNING ${accountColumns}`,
+          [input.email, input.name, input.passwordHash, input.isMinor, input.ageScreenedAt === undefined,
+            input.ageScreenedAt, input.emailVerified ?? null, input.image ?? null],
         );
         await client.query("INSERT INTO app.user_roles (user_id, role) VALUES ($1, $2)", [user.id, input.role]);
+        if (input.googleSubject !== undefined) {
+          const inserted = await client.query(
+            `INSERT INTO app.accounts (user_id, type, provider, provider_account_id) VALUES ($1, 'oauth', 'google', $2)
+             ON CONFLICT (provider, provider_account_id) DO NOTHING`, [user.id, input.googleSubject],
+          );
+          if (!inserted.rowCount) throw new ApiError("OAUTH_LINK_REQUIRED");
+        }
         return accountRecord(user, [input.role]);
       });
     } catch (error) {
@@ -140,6 +149,38 @@ export class PostgresAuthStore implements AuthStore {
         [account.userId, account.type, account.provider, account.providerAccountId, account.refresh_token,
           account.access_token, account.expires_at, account.token_type, account.scope, account.id_token, account.session_state],
       );
+    });
+  }
+
+  async linkGoogleAccount(userId: string, email: string, subject: string) {
+    return this.transaction(async (client) => {
+      const user = await client.query(
+        "SELECT id FROM app.users WHERE id = $1 AND lower(email) = lower($2) AND email_verified IS NOT NULL FOR UPDATE",
+        [userId, email],
+      );
+      if (!user.rowCount) return false;
+      const { rows } = await client.query<{ subject: string }>(
+        "SELECT provider_account_id AS subject FROM app.accounts WHERE provider = 'google' AND user_id = $1", [userId],
+      );
+      if (rows.length) return rows.some((account) => account.subject === subject);
+      const inserted = await client.query(
+        `INSERT INTO app.accounts (user_id, type, provider, provider_account_id) VALUES ($1, 'oauth', 'google', $2)
+         ON CONFLICT (provider, provider_account_id) DO NOTHING`, [userId, subject],
+      );
+      return Boolean(inserted.rowCount);
+    });
+  }
+
+  async consumeGoogleState(stateHash: string, expires: Date) {
+    return this.transaction(async (client) => {
+      const identifier = "courtside:google:used-state";
+      await client.query("DELETE FROM app.verification_tokens WHERE identifier = $1 AND expires <= now()", [identifier]);
+      const inserted = await client.query(
+        `INSERT INTO app.verification_tokens (identifier, token, expires)
+         SELECT $1, $2, $3::timestamptz WHERE $3::timestamptz > now() ON CONFLICT (identifier, token) DO NOTHING`,
+        [identifier, stateHash, expires],
+      );
+      return Boolean(inserted.rowCount);
     });
   }
 

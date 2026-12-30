@@ -42,6 +42,33 @@ with any PostgreSQL URL fails at startup). Runtime configuration:
   work), and Expo Web (`http://localhost:8081`, `http://127.0.0.1:8081`).
 - `PORT`: listener port (defaults to 3001).
 
+### Google Sign-in
+
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for the Google OAuth web
+client in the API environment. With either missing, the four Google auth
+endpoints return `503 OAUTH_NOT_CONFIGURED`; password auth is unaffected.
+Register `GOOGLE_REDIRECT_URI` with Google (defaults to
+`AUTH_URL`'s origin plus `/api/v1/auth/google/callback`). The Web client starts
+at `GET /api/v1/auth/google/start` with an optional same-origin relative
+`next` path, and Google returns to `GET /api/v1/auth/google/callback`.
+
+`POST /api/v1/auth/google/mobile` accepts a Google ID token or a PKCE code
+exchange. `GOOGLE_MOBILE_CLIENT_IDS` is an optional comma-separated ID-token
+audience allowlist (default: the web client ID). Code exchange also requires
+an exact match in the comma-separated `GOOGLE_MOBILE_REDIRECT_URIS` allowlist
+(empty by default). Mobile PKCE uses the web client if it is in the audience
+allowlist, otherwise it requires exactly one allowed native client ID.
+
+Existing Google links are resolved by Google subject. Automatic email linking
+requires both an existing verified Courtside email and a verified address that
+Google is authoritative for (Gmail or a matching Google Workspace domain).
+Other email collisions require explicit account recovery/linking rather than
+silently creating a duplicate or changing the password account. New users must
+complete `POST /api/v1/auth/google/complete` with their role, date of birth
+and terms acceptance before an account or session is created. The Web client
+redirects new users to `/onboarding/google` and uses the onboarding cookie;
+mobile passes the token returned in the `202` response.
+
 ### Local PostgreSQL 16 dev startup
 
 ```sh

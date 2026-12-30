@@ -3,6 +3,7 @@ import type { AdapterAccount, AdapterSession, AdapterUser, VerificationToken } f
 import { hashSessionToken } from "../auth/session.js";
 import type { AccountUpdate, CoachProfile, PlayerProfile } from "../client/generated.js";
 import { initialRating, type CoachProfileFields, type PlayerProfileFields } from "../schemas/profile.js";
+import { ApiError } from "../schemas/auth.js";
 import {
   accountRecord, adapterUser, EmailAlreadyExists, entitlements, publicCoach,
   type AccountRecord, type AuthStore, type CoachOpenings, type CoachSearch, type EntitlementRecord, type OpeningSearch,
@@ -14,6 +15,7 @@ export class MemoryAuthStore implements AuthStore {
   private sessions = new Map<string, Pick<AdapterSession, "userId" | "expires">>();
   private accounts = new Map<string, AdapterAccount>();
   private verificationTokens = new Map<string, VerificationToken>();
+  private googleStates = new Map<string, number>();
   private roles = new Map<string, Role[]>();
   private playerProfiles = new Map<string, PlayerProfile>();
   private coachProfiles = new Map<string, CoachProfile>();
@@ -24,12 +26,18 @@ export class MemoryAuthStore implements AuthStore {
 
   async register(input: Registration) {
     const now = new Date();
+    const googleKey = input.googleSubject === undefined ? undefined : JSON.stringify(["google", input.googleSubject]);
+    if (googleKey && this.accounts.has(googleKey)) throw new ApiError("OAUTH_LINK_REQUIRED");
     const user = this.insertUser({
-      id: randomUUID(), name: input.name, email: input.email, emailVerified: null, passwordHash: input.passwordHash,
+      id: randomUUID(), name: input.name, email: input.email, emailVerified: input.emailVerified ?? null,
+      image: input.image ?? null, passwordHash: input.passwordHash,
       isMinor: input.isMinor, ageScreenedAt: input.ageScreenedAt === undefined ? now : input.ageScreenedAt,
       createdAt: now, updatedAt: now,
     });
     this.roles.set(user.id, [input.role]);
+    if (googleKey) this.accounts.set(googleKey, {
+      userId: user.id, type: "oauth", provider: "google", providerAccountId: input.googleSubject!,
+    });
     return accountRecord(user, [input.role]);
   }
 
@@ -81,6 +89,25 @@ export class MemoryAuthStore implements AuthStore {
 
   async linkAccount(account: AdapterAccount) {
     this.accounts.set(JSON.stringify([account.provider, account.providerAccountId]), account);
+  }
+
+  async linkGoogleAccount(userId: string, email: string, subject: string) {
+    const user = this.findUserByEmail(email);
+    if (user?.id !== userId || !user.emailVerified) return false;
+    const key = JSON.stringify(["google", subject]);
+    const existing = this.accounts.get(key);
+    if (existing) return existing.userId === userId;
+    if ([...this.accounts.values()].some((account) => account.provider === "google" && account.userId === userId)) return false;
+    this.accounts.set(key, { userId, type: "oauth", provider: "google", providerAccountId: subject });
+    return true;
+  }
+
+  async consumeGoogleState(stateHash: string, expires: Date) {
+    const now = Date.now();
+    for (const [key, end] of this.googleStates) if (end <= now) this.googleStates.delete(key);
+    if (expires.getTime() <= now || this.googleStates.has(stateHash)) return false;
+    this.googleStates.set(stateHash, expires.getTime());
+    return true;
   }
 
   async unlinkAccount(provider: string, accountId: string) {

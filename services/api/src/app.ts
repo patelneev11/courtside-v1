@@ -4,6 +4,8 @@ import { isIP } from "node:net";
 import type { StripeAdapter } from "@courtside/integrations";
 import { activityRoutes } from "./activity-routes.js";
 import { coachRoutes, type CoachOptions } from "./ai-coach-routes.js";
+import { createGoogleOAuth, type GoogleOAuth } from "./auth/google-provider.js";
+import { googleRoute, googleRoutes } from "./auth/google-routes.js";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "./auth/password.js";
 import { createAuthRateLimiter, type AuthRateLimitOptions } from "./auth/rate-limit.js";
 import {
@@ -20,7 +22,7 @@ import type { PostgresCoachRunner } from "./db/postgres-coach-runner.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import { postgresCoachRoutes } from "./postgres-coach-routes.js";
 import type { BookStore } from "./db/book-store.js";
-import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
+import { EmailAlreadyExists, publicAccount, type AccountRecord, type AuthStore } from "./db/types.js";
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { mutations, paginator } from "./phase-http.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
@@ -36,6 +38,7 @@ type ApiOptions = {
   origin: string;
   allowedOrigins?: string[];
   authSecret: string;
+  googleOAuth?: GoogleOAuth | null;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
   activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
@@ -79,6 +82,7 @@ async function readJson(request: IncomingMessage) {
 
 export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
+  googleOAuth = createGoogleOAuth(origin),
   activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
   sandboxClipUpload = false,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
@@ -90,6 +94,10 @@ export function createApiServer({
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
+  const limitGoogle = {
+    start: createAuthRateLimiter(rateLimit), callback: createAuthRateLimiter(rateLimit),
+    mobile: createAuthRateLimiter(rateLimit), complete: createAuthRateLimiter(rateLimit),
+  };
   const limitClipUpload = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
   const limitJoin = createAuthRateLimiter(booking?.joinRateLimit);
@@ -152,6 +160,21 @@ export function createApiServer({
     if (!account) throw new ApiError("UNAUTHENTICATED");
     return account;
   }
+
+  async function issueSession(account: AccountRecord, transport: "cookie" | "bearer") {
+    const sessionToken = randomBytes(32).toString("base64url");
+    const { expires } = await adapter.createSession({
+      sessionToken, userId: account.id, expires: new Date(Date.now() + sessionMaxAge * 1000),
+    });
+    const session = { account: publicAccount(account), expiresAt: expires,
+      csrfToken: transport === "cookie" ? sessionCsrfToken(sessionToken) : null };
+    return { session, sessionToken };
+  }
+
+  const google = googleRoutes({
+    store, origin, authSecret, oauth: googleOAuth, readJson, isTrustedOrigin, rejectForeignOrigin,
+    issueSession, sessionCookie: cookie, sessionMaxAge, json,
+  });
 
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
@@ -238,6 +261,12 @@ export function createApiServer({
         return json(response, 200, { status: "ok" });
       }
 
+      const googleAction = googleRoute(method, path);
+      if (googleAction) {
+        return await google(googleAction, request, response, url.searchParams,
+          () => enforceRateLimit(response, limitGoogle[googleAction](clientIp(request))));
+      }
+
       if (method === "POST" && path === "/api/v1/auth/signup") {
         if (sessionCookieToken(request) !== undefined && !isTrustedOrigin(request.headers.origin)) {
           throw new ApiError("CSRF_INVALID");
@@ -275,12 +304,7 @@ export function createApiServer({
         const valid = await verifyPassword(password, record?.passwordHash ?? dummyPasswordHash);
         if (!record?.passwordHash || !valid) throw new ApiError("INVALID_CREDENTIALS");
         const account = await getAccount(record.id);
-        const sessionToken = randomBytes(32).toString("base64url");
-        const { expires } = await adapter.createSession({
-          sessionToken, userId: account.id, expires: new Date(Date.now() + sessionMaxAge * 1000),
-        });
-        const session = { account: publicAccount(account), expiresAt: expires,
-          csrfToken: transport === "cookie" ? sessionCsrfToken(sessionToken) : null };
+        const { session, sessionToken } = await issueSession(account, transport);
         if (transport === "bearer") return json(response, 200, { transport, session, accessToken: sessionToken });
         response.setHeader("Set-Cookie", [cookie(sessionToken, sessionMaxAge), bootstrapCookie("", 0)]);
         return json(response, 200, { transport, session });

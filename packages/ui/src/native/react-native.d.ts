@@ -15,6 +15,8 @@ type Style = {
   color?: string;
   flex?: number;
   flexDirection?: "row" | "column";
+  flexGrow?: number;
+  flexShrink?: number;
   flexWrap?: "wrap";
   fontFamily?: string;
   fontSize?: number;
@@ -39,15 +41,16 @@ type Style = {
   tintColor?: string;
   top?: number;
   transform?: { rotate: string }[];
-  width?: number | "100%";
+  width?: number | `${number}%`;
 };
 type AccessibilityProps = {
   accessible?: boolean;
   accessibilityHint?: string;
   accessibilityLabel?: string;
   accessibilityLiveRegion?: "assertive" | "polite";
-  accessibilityRole?: "alert" | "button" | "header" | "image" | "tab" | "tablist";
+  accessibilityRole?: "alert" | "button" | "header" | "image" | "progressbar" | "tab" | "tablist";
   accessibilityState?: { busy?: boolean; disabled?: boolean; selected?: boolean };
+  accessibilityValue?: { min?: number; max?: number; now?: number; text?: string };
   accessibilityElementsHidden?: boolean;
   accessibilityViewIsModal?: boolean;
   importantForAccessibility?: "no-hide-descendants";

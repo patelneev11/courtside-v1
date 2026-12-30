@@ -1,6 +1,6 @@
 import { fonts, typeScale } from "./tokens/index.js";
 import type { Theme } from "./tokens/index.js";
-import type { AlertProps, BadgeProps, ButtonProps, TextProps } from "./types.js";
+import type { AlertProps, BadgeProps, ButtonProps, HudCalloutProps, LeaderboardRowProps, TextProps } from "./types.js";
 
 export function typography(variant: NonNullable<TextProps["variant"]>) {
   const scale = typeScale[variant];
@@ -37,6 +37,18 @@ export function selectionColors(theme: Theme, selected: boolean) {
 }
 
 export const avatarSizes = { sm: 32, md: 44, lg: 64 } as const;
+
+export function progressValue(value?: number) {
+  return value === undefined || !Number.isFinite(value) ? undefined : Math.min(100, Math.max(0, value));
+}
+
+export function hudValue(value: HudCalloutProps["value"]) {
+  return typeof value === "number" && !Number.isFinite(value) ? undefined : value;
+}
+
+export function leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge }: LeaderboardRowProps) {
+  return [`#${rank}`, isCurrentUser ? `${name} (You)` : name, metric, delta, badge].filter((item) => item != null).join(", ");
+}
 
 export function avatarInitials(name: string) {
   return Array.from(name.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase())

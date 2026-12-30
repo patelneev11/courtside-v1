@@ -97,3 +97,25 @@ export type RatingBadgeProps = {
   provisional?: boolean;
   accessibilityLabel?: string;
 };
+
+export type ProgressProps = { label: string; value?: number };
+
+export type HudCalloutProps = {
+  label: string;
+  /** Map unavailable measurements to undefined. */
+  value?: number | string;
+  /** Displayed only when value is present. */
+  unit?: string;
+  status?: string;
+};
+
+export type LeaderboardRowProps = {
+  rank: number;
+  name: string;
+  avatarSrc?: string;
+  metric: number | string;
+  delta?: string;
+  badge?: string;
+  isCurrentUser?: boolean;
+  onPress?: () => void;
+};

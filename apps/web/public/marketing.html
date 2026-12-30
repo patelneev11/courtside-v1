@@ -682,7 +682,7 @@ svg { display:block; max-width:100% }
         <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" hidden><path d="M21 13.4A9 9 0 0 1 10.6 3 9 9 0 1 0 21 13.4Z"/></svg>
         <span>Day</span>
       </button>
-      <a class="button primary kinetic nav-cta" href="/sign-in">Get on court <i data-icon="arrowRight"></i></a>
+      <a class="button primary kinetic nav-cta" href="/sign-in"><span>Get on court</span> <i data-icon="arrowRight"></i></a>
     </div>
   </div>
 </header>
@@ -1356,6 +1356,16 @@ svg { display:block; max-width:100% }
   form.addEventListener("reset", () => showMatches());
   filterMatches();
 })();
+</script>
+<script>
+if (location.protocol !== "file:") {
+  fetch("/api/v1/auth/session", { cache: "no-store" }).then(response => {
+    if (!response.ok) return;
+    const cta = document.querySelector(".nav-cta");
+    cta.href = "/home";
+    cta.querySelector("span").textContent = "Open App";
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>

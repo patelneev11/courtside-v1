@@ -716,7 +716,10 @@ AS $$
     date_bin(interval '1 hour', s.starts_at, '2000-01-01 00:00:00+00'::timestamptz),
     s.status IN ('cancelled', 'completed') OR s.ends_at <= now(),
     s.waitlist_count,
-    date_bin(interval '1 hour', s.ends_at, '2000-01-01 00:00:00+00:00'::timestamptz)
+    CASE
+      WHEN date_trunc('hour', s.ends_at AT TIME ZONE 'UTC') = s.ends_at AT TIME ZONE 'UTC' THEN s.ends_at
+      ELSE (date_trunc('hour', s.ends_at AT TIME ZONE 'UTC') + interval '1 hour') AT TIME ZONE 'UTC'
+    END
   FROM app.public_court_sessions s
   JOIN app.public_parks p ON p.id = s.park_id
   JOIN app.public_court_cities c ON c.slug = p.city_slug

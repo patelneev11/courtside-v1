@@ -507,7 +507,24 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE stat
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE player_id <> app.current_user_id()', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery WHERE status = ''full'' AND spots_remaining = 0', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery
-  WHERE waitlist_count = 1 AND ends_at = date_trunc(''hour'', now()) + interval ''2 hours''', 1);
+  WHERE waitlist_count = 1 AND ends_at = date_trunc(''hour'', now()) + interval ''3 hours''', 1);
+SAVEPOINT same_hour_run;
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_court_sessions
+SET starts_at = date_trunc('hour', now(), 'UTC') + interval '1 hour 13 minutes',
+  ends_at = date_trunc('hour', now(), 'UTC') + interval '1 hour 43 minutes'
+WHERE id = '46700000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery
+  WHERE starts_at = date_trunc(''hour'', now(), ''UTC'') + interval ''1 hour''
+    AND ends_at = starts_at + interval ''1 hour''', 1);
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_court_sessions SET ends_at = date_trunc('hour', now(), 'UTC') + interval '2 hours'
+WHERE id = '46700000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery
+  WHERE ends_at = date_trunc(''hour'', now(), ''UTC'') + interval ''2 hours''', 1);
+ROLLBACK TO SAVEPOINT same_hour_run;
 SELECT pg_temp.expect_error('SELECT host_id FROM app.public_court_runs_discovery', '42703');
 SELECT pg_temp.expect_error('SELECT court_id FROM app.public_court_runs_discovery', '42703');
 SAVEPOINT inactive_run_venue;

@@ -70,7 +70,7 @@ export function Play({ initialLeagueId, initialTab = "leagues" }: { initialLeagu
   const otherMatches = items?.filter((match) => match.id !== next?.id) ?? [];
 
   return <div ref={root} className="cs-stack" tabIndex={-1}>
-    <Text variant="display">Challenges</Text>
+    <Text variant="display">Play</Text>
     <PlayNotice resource={overview} loading="Loading Play…" error="We couldn’t load Play." />
     {handoff && <ReportHandoff key={handoff.target.id} handoff={handoff} onDone={() => setHandoff(undefined)} />}
     {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={back} onHidden={hideFixture}

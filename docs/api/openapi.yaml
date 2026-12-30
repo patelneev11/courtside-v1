@@ -314,7 +314,10 @@ paths:
       security:
         - sessionCookie: []
       parameters:
-        - $ref: '#/components/parameters/CsrfTokenHeader'
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 1 }
       requestBody:
         content:
           application/json:

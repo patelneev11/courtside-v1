@@ -302,7 +302,8 @@ export function postgresPublicCourtCompetition(appPool: Pool, secret: string): P
           ratingGap(requester.elo, candidate.courtsideRating, ELO_RANGE)),
       }));
       const result = paginate(ranked, ({ playstyleTier, distance, candidate }) => [playstyleTier, distance, candidate.playerId],
-        1, ["park-partners-by-fit-v3", actorId, courtId, runId, criteria, requestedPlaystyle, requesterUtr, requester.elo], page);
+        (a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]),
+        ["park-partners-by-fit-v3", actorId, courtId, runId, criteria, requestedPlaystyle, requesterUtr, requester.elo], page);
       return { items: result.items.map(({ candidate: { courtsideRating, selfReportedUtr, ...candidate } }) => ({
         ...candidate, ...(courtsideRating !== null && { courtsideRating }),
         ...(selfReportedUtr !== null && { selfReportedUtr: Number(selfReportedUtr) }),

@@ -101,6 +101,89 @@ if [[ $(printf '%s\n' "$after_0005" | wc -l) -ne 4 ||
 fi
 echo 'Testing 0005 Elo precision and row-level security'
 run_sql < "$db_dir/tests/rls_0005.sql"
+leaderboard_video_schema_snapshot() {
+  store_schema_snapshot
+  run_sql -At -c "
+    SELECT c.relname, c.reloptions, pg_get_viewdef(c.oid)
+    FROM pg_class c WHERE c.relnamespace = 'app'::regnamespace AND c.relkind = 'v' ORDER BY 1;
+    SELECT pg_get_indexdef(indexrelid), indisvalid
+    FROM pg_index WHERE indrelid IN (to_regclass('app.leaderboard_point_ledger'),
+      to_regclass('app.clip_analysis_frames'), to_regclass('app.public_parks'),
+      to_regclass('app.public_park_courts'), to_regclass('app.public_court_checkins'),
+      to_regclass('app.public_court_sessions'), to_regclass('app.public_court_participants'),
+      to_regclass('app.public_court_matchmaking_opt_ins')) ORDER BY 1;
+    SELECT pg_get_functiondef('app.purge_clip(uuid)'::regprocedure);"
+}
+before_0006=$(leaderboard_video_schema_snapshot)
+echo 'Applying 0006_leaderboards_and_ai_video.up.sql'
+run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.up.sql"
+after_0006=$(leaderboard_video_schema_snapshot)
+echo 'Checking verified Chicago public parks seed idempotency'
+run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
+public_directory_snapshot() {
+  run_sql -At -c "SELECT to_jsonb(c) FROM app.public_court_cities c ORDER BY slug;
+    SELECT to_jsonb(p) FROM app.public_parks p ORDER BY slug;
+    SELECT to_jsonb(c) FROM app.public_park_courts c ORDER BY park_id, court_number;"
+}
+public_directory=$(public_directory_snapshot)
+run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
+if ! diff <(echo "$public_directory") <(public_directory_snapshot); then
+  echo 'FAIL: Chicago public parks seed changed the directory on reload' >&2
+  exit 1
+fi
+check_chicago_directory() {
+  if [[ $(run_sql -At -c "
+    SELECT count(*) FROM app.public_parks WHERE city_slug = 'chicago';
+    SELECT count(*) FROM app.public_park_courts c JOIN app.public_parks p ON p.id = c.park_id
+      WHERE p.city_slug = 'chicago' AND c.surface = p.surface AND c.venue_type = p.venue_type;
+    SELECT count(*) FROM app.public_court_checkins;
+    SELECT count(*) FROM app.public_court_sessions;
+    SELECT count(*) FROM app.public_court_participants;
+    SELECT count(*) FROM app.leaderboard_point_ledger;") != $'8\n56\n0\n0\n0\n0' ]]; then
+    echo 'FAIL: Chicago seed is missing parks or courts or created player activity' >&2
+    exit 1
+  fi
+  echo 'PASS: Chicago seed populated 8 parks and 56 courts with zero player activity'
+}
+check_chicago_directory
+echo 'Testing 0006 leaderboards, AI video and public courts row-level security'
+run_sql < "$db_dir/tests/rls_0006.sql"
+run_sql -c "
+  INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at, is_published, club_id)
+  SELECT '0006 downgrade ' || m, m, 'weekly', target, now(), now() + interval '1 week', true,
+    CASE WHEN m = 'club_hours' THEN '20000000-0000-4000-8000-000000000001'::uuid END
+  FROM (VALUES ('court_time_minutes', 90), ('club_hours', 1), ('sessions_count', 1),
+    ('verified_wins', 1), ('streak_days', 1)) f(m, target);
+  INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at)
+  VALUES ('0006 minute floor', 'court_time_minutes', 'weekly', 0.10, now(), now() + interval '1 week');
+  INSERT INTO app.challenge_participants (challenge_id, player_id, progress)
+  SELECT id, '00000000-0000-4000-8000-000000000001', 50.20
+  FROM app.challenges WHERE title = '0006 downgrade court_time_minutes';"
+echo 'Rolling back 0006_leaderboards_and_ai_video'
+run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.down.sql"
+if ! diff <(echo "$before_0006") <(echo "$(leaderboard_video_schema_snapshot)"); then
+  echo 'FAIL: 0006 rollback did not restore the 0005 schema' >&2
+  exit 1
+fi
+echo 'PASS: 0006 rollback restores the 0005 schema, grants, policies and clip purge'
+if [[ $(run_sql -At -c "SELECT string_agg(metric, ',' ORDER BY title) FROM app.challenges
+    WHERE title LIKE '0006 downgrade %'") != 'court_hours,court_hours,sessions,sessions,skill_score' ]]; then
+  echo 'FAIL: 0006 rollback did not preserve and downgrade all five challenge rows' >&2
+  exit 1
+fi
+echo 'PASS: 0006 rollback preserves five committed challenge rows with legacy metrics'
+if [[ $(run_sql -At -c "
+    SELECT c.target, cp.progress, c.is_published
+    FROM app.challenges c JOIN app.challenge_participants cp ON cp.challenge_id = c.id
+    WHERE c.title = '0006 downgrade court_time_minutes';
+    SELECT target FROM app.challenges WHERE title = '0006 minute floor' AND metric = 'court_hours';
+    SELECT string_agg(is_published::text, ',' ORDER BY title) FROM app.challenges
+    WHERE title IN ('0006 downgrade club_hours', '0006 downgrade sessions_count',
+      '0006 downgrade streak_days', '0006 downgrade verified_wins');") != $'1.50|0.84|t\n0.01\ntrue,true,false,false' ]]; then
+  echo 'FAIL: 0006 rollback did not convert minute units or unpublish incompatible metrics' >&2
+  exit 1
+fi
+echo 'PASS: 0006 rollback converts minute targets and progress to hours and unpublishes incompatible metrics'
 run_sql -c "
   UPDATE app.player_profiles SET courtside_rating = 1516.123456789
     WHERE user_id = '00000000-0000-4000-8000-000000000001';
@@ -161,6 +244,15 @@ if ! diff <(echo "$after_0005") <(elo_schema_snapshot) ||
   echo 'FAIL: 0005 reapply did not restore the widened Elo schema' >&2
   exit 1
 fi
+echo 'Reapplying 0006_leaderboards_and_ai_video.up.sql'
+run_sql < "$db_dir/migrations/0006_leaderboards_and_ai_video.up.sql"
+if ! diff <(echo "$after_0006") <(echo "$(leaderboard_video_schema_snapshot)"); then
+  echo 'FAIL: 0006 reapply did not restore the 0006 schema' >&2
+  exit 1
+fi
+echo 'PASS: 0006 reapply restores leaderboard, AI video and public courts schemas'
+run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
+check_chicago_directory
 demo_counts() {
   run_sql -At -c "
     SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),

@@ -11,11 +11,14 @@ import {
   sessionCookieName, sessionCsrfToken, sessionMaxAge,
 } from "./auth/session.js";
 import { BookingService } from "./booking.js";
+import { challengeRoutes } from "./challenge-routes.js";
 import { coachConnectRoutes, type CoachConnectService } from "./coach-connect-routes.js";
+import { MemoryCompeteStore } from "./compete/memory-store.js";
 import { identifyCompete, parseAction, type CompeteStore } from "./compete/routes.js";
 import { createCourtsideAuthAdapter } from "./db/adapter.js";
 import { MemoryActivityStore, type ActivityStore, type PhaseReceipts } from "./db/activity-store.js";
 import { SandboxCoachStore } from "./db/ai-coach-store.js";
+import { MemoryChallengeStore, type ChallengeStore } from "./db/challenge-store.js";
 import type { PostgresCoachRunner } from "./db/postgres-coach-runner.js";
 import type { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import { postgresCoachRoutes } from "./postgres-coach-routes.js";
@@ -40,6 +43,7 @@ type ApiOptions = {
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
   activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
+  challenges?: ChallengeStore;
   postgresCoach?: PostgresCoachStore;
   postgresCoachRunner?: PostgresCoachRunner;
   coachConnect?: CoachConnectService;
@@ -81,11 +85,11 @@ async function readJson(request: IncomingMessage) {
 
 export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
-  activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
+  activity = new MemoryActivityStore(), challenges, phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
   sandboxClipUpload = false, publicCourts,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
 }: ApiOptions) {
-  if ((postgresCoach || !(activity instanceof MemoryActivityStore)) && !phaseReceipts) {
+  if ((postgresCoach || !(activity instanceof MemoryActivityStore) || (challenges && !(challenges instanceof MemoryChallengeStore))) && !phaseReceipts) {
     throw new Error("phaseReceipts is required when PostgreSQL activity or coach stores are configured.");
   }
   const trustedOrigins = new Set([origin, ...(allowedOrigins ?? [])].map((value) => new URL(value).origin));
@@ -117,7 +121,22 @@ export function createApiServer({
     : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, { ...coach, store: memoryCoachStore });
   const connectRoutes = coachConnectRoutes(coachConnect, mutate, booking?.store);
   const parksRoutes = publicCourts && publicCourtRoutes(publicCourts, authSecret, clientIp);
-  const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
+  const page = paginator(authSecret);
+  const loadAccount = (id: string) => store.getAccount(id);
+  if (activity instanceof MemoryActivityStore) {
+    activity.useScoringSources({
+      book: booking?.store,
+      ...(compete instanceof MemoryCompeteStore ? {
+        matches: () => compete.confirmedMatches(), blocked: (a, b) => compete.hasBlock(a, b),
+      } : {}),
+    });
+  }
+  const challengeStore = challenges ?? (activity instanceof MemoryActivityStore ? new MemoryChallengeStore() : undefined);
+  const routes = [
+    ...activityRoutes(activity, loadAccount, mutate, page),
+    ...(challengeStore ? challengeRoutes(challengeStore, activity, loadAccount, mutate, page) : []),
+    ...coaching.routes,
+  ];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
   const bootstrapCookie = (value: string, maxAge: number) =>
@@ -501,8 +520,9 @@ export function createApiServer({
         const { user, session } = await requireSession(request, adapter);
         const actor = await getAccount(user.id);
         requireRole(actor.roles, "player");
-        if (method !== "GET" && request.headers.authorization === undefined) {
-          requireCsrf(request, sessionCsrfToken(session.sessionToken));
+        if (method !== "GET") {
+          if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+          else rejectForeignOrigin(request);
         }
         const result = await route.run({ request, response, url, actor, readJson: () => readJson(request) }, match[1] ?? "");
         if (result.location) response.setHeader("Location", result.location);

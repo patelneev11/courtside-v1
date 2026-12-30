@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { isAbsolute } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +10,10 @@ const root = new URL('../../', import.meta.url);
 const api = 'http://127.0.0.1:3001';
 const web = 'http://localhost:3000';
 const mobile = 'http://127.0.0.1:8081';
+const noSampleData = process.argv.includes('--no-sample-data') || process.env.MVP_NO_SAMPLE_DATA === '1';
+const mvpEnv = { MVP_NO_SAMPLE_DATA: noSampleData ? '1' : '0' };
+const videoStorageDir = process.env.AI_COACH_VIDEO_STORAGE_DIR
+  || fileURLToPath(new URL('.mvp-data/ai-coach-videos', root));
 const dbUrl = (role) => `postgresql://mvp_${role}:local-${role}@127.0.0.1:5433/courtside_mvp`;
 const children = new Set();
 const shutdown = new AbortController();
@@ -50,17 +56,22 @@ process.once('SIGINT', () => stop('SIGINT'));
 process.once('SIGTERM', () => stop('SIGTERM'));
 
 try {
+  if (!isAbsolute(videoStorageDir)) throw new Error('AI_COACH_VIDEO_STORAGE_DIR must be an absolute path.');
   const webRequire = createRequire(new URL('apps/web/package.json', root));
   const mobileRequire = createRequire(new URL('apps/mobile/package.json', root));
   const node = process.execPath;
   const next = webRequire.resolve('next/dist/bin/next');
   const expo = mobileRequire.resolve('expo/bin/cli');
-  await run('docker', ['compose', '-f', 'compose.mvp.yml', 'up', '-d', '--wait', '--wait-timeout', '90']);
+  mkdirSync(videoStorageDir, { recursive: true });
+  await run('docker', ['compose', '-f', 'compose.mvp.yml', 'up', '-d', '--wait', '--wait-timeout', '90'], '.', mvpEnv);
   for (const workspace of ['integrations', 'competition', 'ai-coach', 'ui', 'api']) {
     await run(node, [process.env.npm_execpath, 'run', 'build', '-w', `@courtside/${workspace}`]);
   }
 
   const apiExit = run(node, ['dist/server.js'], 'services/api/', {
+    ...mvpEnv,
+    AI_COACH_VIDEO_STORAGE_DIR: videoStorageDir,
+    AI_COACH_CV_WORKER_URL: process.env.AI_COACH_CV_WORKER_URL ?? '',
     AUTH_URL: web,
     AUTH_SECRET: randomBytes(32).toString('hex'),
     AUTH_DATABASE_URL: dbUrl('auth'),

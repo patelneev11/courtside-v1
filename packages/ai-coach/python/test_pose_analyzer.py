@@ -138,6 +138,28 @@ class AdrContractTest(unittest.TestCase):
                 with patch.object(pose_analyzer, "MODEL_SHA256", hashlib.sha256(model.read_bytes()).hexdigest()):
                     self.assertEqual(pose_analyzer.model_file(), str(model))
 
+    def test_cli_supervisor_creates_missing_export_parents(self):
+        with TemporaryDirectory() as home:
+            output = Path(home) / "exports" / "overlay.mp4"
+            screenshots = output.parent / "frames" / "keyframes"
+            args = SimpleNamespace(video="unused", render_hud=output, render_screenshots=screenshots,
+                                   stated_injuries_count=0, max_fps=None, clip_duration_ms=None, timeout_ms=500)
+
+            def worker(command, **_):
+                video = Path(command[command.index("--render-hud") + 1])
+                images = Path(command[command.index("--render-screenshots") + 1])
+                video.write_bytes(b"overlay")
+                (images / "contact.png").write_bytes(b"screenshot")
+                return SimpleNamespace(stdout=b'{"jarvisHud": {}}')
+
+            with patch.object(pose_analyzer.subprocess, "run", side_effect=worker), patch.object(pose_analyzer.sys, "stdout"):
+                pose_analyzer.supervise(args)
+
+            self.assertEqual(output.read_bytes(), b"overlay")
+            self.assertEqual((screenshots / "contact.png").read_bytes(), b"screenshot")
+            self.assertEqual(set(output.parent.iterdir()), {output, screenshots.parent})
+            self.assertEqual(list(screenshots.iterdir()), [screenshots / "contact.png"])
+
     def test_cli_rejects_remote_url_and_local_playlist_before_native_decode(self):
         with TemporaryDirectory() as home:
             playlist = Path(home) / "video.mp4"

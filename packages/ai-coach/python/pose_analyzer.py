@@ -430,6 +430,7 @@ def supervise(args):
                 command.extend(("--" + flag.replace("_", "-"), str(value)))
         staged_video = staged_images = None
         if args.render_hud:
+            args.render_hud.parent.mkdir(parents=True, exist_ok=True)
             directory = Path(cleanup.enter_context(TemporaryDirectory(dir=args.render_hud.parent)))
             staged_video = directory / args.render_hud.name
             command.extend(("--render-hud", str(staged_video)))

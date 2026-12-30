@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
-import { unstable_doesProxyMatch } from "next/experimental/testing/server";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { expect, it } from "vitest";
 import next from "../../next.config";
 import { config, proxy } from "../proxy";
@@ -23,7 +23,7 @@ it("scopes marketing egress and permits its exact inline scripts", async () => {
 });
 
 it("nonces Next documents without intercepting the landing, assets or API", () => {
-  const testPath = (url: string) => unstable_doesProxyMatch({ config, nextConfig: {}, url });
+  const testPath = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
   for (const url of ["/", "/marketing.html", "/api/v1/auth/session", "/_next/static/main.js"]) expect(testPath(url)).toBe(false);
   for (const url of ["/sign-in", "/public-courts", "/play"]) expect(testPath(url)).toBe(true);
   const url = "https://courtside.test/public-courts";

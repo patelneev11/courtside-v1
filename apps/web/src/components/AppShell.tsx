@@ -10,7 +10,7 @@ import { Feedback, useResource } from "./Phase2";
 import "./phase2.css";
 
 const navigation = [
-  ["Home", "/home"], ["Book", "/book"], ["Challenges", "/play"], ["Public Courts", "/public-courts"], ["AI Coach", "/ai-coach"],
+  ["Home", "/home"], ["Book", "/book"], ["Public Courts", "/public-courts"], ["Challenges", "/play"], ["AI Coach", "/ai-coach"],
   ["Feed", "/feed"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
 ] as const;
 
@@ -32,7 +32,8 @@ export function AppNav({ account }: { account: Account }) {
   const compact = useSyncExternalStore(subscribeCompact, isCompact, () => false);
   const items = navigation.filter(([, href]) => (href !== "/coach" || isCoach) &&
     ((href !== "/play" && href !== "/feed" && href !== "/public-courts") || isPlayer));
-  const primary = compact ? items.filter(([, href]) => href === "/home" || href === "/book" || href === "/play" || href === "/public-courts") : items;
+  const primary = compact ? ["/home", "/book", "/play", "/public-courts"].flatMap((path) =>
+    items.filter(([, href]) => href === path)) : items;
   const more = items.filter(([, href]) => href !== "/home" && href !== "/book" && href !== "/public-courts");
   const link = (name: string, href: string, url = href, markCurrent = true) => {
     const current = pathname === href || pathname.startsWith(href + "/") ||

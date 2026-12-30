@@ -41,6 +41,7 @@
 .cs-court-directory { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-sm); }
 .cs-court-directory li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--cs-space-sm); padding-block: var(--cs-space-sm); border-block-end: 1px solid var(--cs-color-border); }
 .cs-court-directory li > div { display: grid; gap: var(--cs-space-xs); }
+.cs-court-directory button.cs-action { background: var(--cs-color-surface); cursor: pointer; }
 .cs-court-map-frame { overflow: hidden; border-radius: var(--cs-radius-card); border: 1px solid var(--cs-glass-border, var(--cs-color-border)); }
 .cs-court-map.leaflet-container { z-index: 0; height: clamp(19rem, 55svh, 34rem); background: var(--cs-color-background); }
 .cs-court-map .leaflet-control-attribution { background: var(--cs-color-surface); color: var(--cs-color-text); }

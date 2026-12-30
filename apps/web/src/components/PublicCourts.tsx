@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Input, Text } from "@courtside/ui/web";
+import { Button, Input, Pill, Text } from "@courtside/ui/web";
 import { useCallback, useMemo, useState } from "react";
 import courts from "@/lib/chicago-public-courts.json";
 import { getPublicCourt, listPublicCourts, type PublicCourt } from "@/lib/public-courts";
@@ -94,8 +94,8 @@ export function PublicCourts() {
       {!live.data && <Text variant="caption">Showing the official Chicago Park District directory snapshot{live.loading ? " while checking the live directory" : ""}. Neighborhood, surface, venue and lighting filters require verified details.</Text>}
       <div role="status">{matching.length ? `${matching.length} ${matching.length === 1 ? "court location" : "court locations"}` : "No courts match your search."}</div>
       <div role="group" aria-label="Court view" className="cs-cta">
-        <Button variant="secondary" aria-pressed={view === "list"} onPress={() => setView("list")}>List</Button>
-        <Button variant="secondary" aria-pressed={view === "map"} onPress={() => { setUnavailable(false); setView("map"); }}>Map</Button>
+        <Pill selected={view === "list"} onPress={() => setView("list")}>List</Pill>
+        <Pill selected={view === "map"} onPress={() => { setUnavailable(false); setView("map"); }}>Map</Pill>
       </div>
       {unavailable && <p role="alert">Map unavailable. Use the court directory below.</p>}
       {view === "map" && <PublicCourtsMap locations={matching} onUnavailable={mapFailed} />}
@@ -109,9 +109,9 @@ export function PublicCourts() {
           <div className="cs-cta">
             <a className="cs-link" href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${latitude},${longitude}`)}`} aria-label={`Get directions to ${name}`}>Get directions</a>
             <a className="cs-link" href={sourceUrl} aria-label={`Park details for ${name}`}>Park details</a>
-            {facts && <Button variant="secondary" aria-expanded={selected === slug} onPress={() => setSelected(selected === slug ? undefined : slug)}>
+            {facts && <button type="button" className="cs-link cs-action" aria-expanded={selected === slug} onClick={() => setSelected(selected === slug ? undefined : slug)}>
               {selected === slug ? "Hide court details" : "View court details"}
-            </Button>}
+            </button>}
           </div>
           {facts && selected === slug && <CourtDetails court={facts} />}
         </li>)}

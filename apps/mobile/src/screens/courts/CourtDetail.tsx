@@ -7,6 +7,7 @@ import { checkIn, createRun, joinRun, leaveRun, listPartners, listRuns,
 import { Progress } from "../../design/components";
 import { Card } from "../../design/glass";
 import { bookingKey } from "../booking-attempt";
+import { zonedInstant } from "../class-form";
 import { code, usePlayRead } from "../play-data";
 import { PlayError } from "../PlayControls";
 import { badges, courtCount, matchesPlayer, words, type PlayerFilters } from "./court-facts";
@@ -121,7 +122,9 @@ function Sessions({ token, court }: { token: string; court: PublicCourt }) {
   const [time, setTime] = useState("");
   const [message, setMessage] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const startsAt = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}$/.test(time) ? new Date(`${date}T${time}`) : undefined;
+  // The typed time is the park's, wherever the player's device is.
+  const instant = zonedInstant(date, time, court.timezone ?? "America/Chicago");
+  const startsAt = instant ? new Date(instant) : undefined;
   const valid = !!startsAt && startsAt.getTime() > Date.now();
 
   async function write(action: () => Promise<string>) {
@@ -195,10 +198,10 @@ function Partners({ token, court, players }: { token: string; court: PublicCourt
   );
 }
 
-export function CourtDetail({ token, court, live, eligible, players, onClose }: {
-  token: string; court: PublicCourt; live: boolean; eligible: boolean; players: PlayerFilters; onClose: () => void;
+export function CourtDetail({ token, court, live, eligible, players, onStatus, onClose }: {
+  token: string; court: PublicCourt; live: boolean; eligible: boolean; players: PlayerFilters;
+  onStatus: (status: LiveStatus | null) => void; onClose: () => void;
 }) {
-  const [status, setStatus] = useState(court.liveStatus);
   return (
     <Card>
       <View style={{ gap: spacing.md }}>
@@ -215,9 +218,9 @@ export function CourtDetail({ token, court, live, eligible, players, onClose }: 
           <Text>Access: {court.access ? words(court.access) : "Not listed"}</Text>
         </View>
         {live ? <>
-          <Conditions status={status} court={court} />
+          <Conditions status={court.liveStatus} court={court} />
           {eligible && <>
-            <CheckInForm token={token} court={court} onSaved={setStatus} />
+            <CheckInForm token={token} court={court} onSaved={onStatus} />
             <Sessions token={token} court={court} />
             <Partners token={token} court={court} players={players} />
           </>}

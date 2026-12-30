@@ -198,6 +198,61 @@ it("shows only real empty states on Home for a new player", async () => {
   expect(go).toHaveBeenCalledWith("Book");
 });
 
+it("saves a session at the park's local time", async () => {
+  liveRoutes();
+  view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Test Park, 4 courts/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Start a session" }));
+  fireEvent.change(screen.getByLabelText("Date (YYYY-MM-DD)", { exact: false }), { target: { value: "2099-06-01" } });
+  fireEvent.change(screen.getByLabelText("Start time (HH:MM, 24-hour)", { exact: false }), { target: { value: "10:00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create 1-hour session" }));
+  expect(await screen.findByText("Session created.")).toBeTruthy();
+  const create = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith("/runs") && init?.method === "POST")!;
+  expect(JSON.parse(String(create[1]!.body))).toMatchObject({ startsAt: "2099-06-01T15:00:00.000Z", endsAt: "2099-06-01T16:00:00.000Z" });
+});
+
+it("updates the map and keeps the park's report after a check-in", async () => {
+  vi.stubGlobal("navigator", { geolocation: { getCurrentPosition: (done: (position: unknown) => void) => done({ coords: { latitude: 41.9, longitude: -87.6 } }) } });
+  routes((url) => url.pathname.endsWith("/check-ins") ? Response.json({ liveStatus: {
+      openCourts: 0, waitMinutes: 30, surfaceCondition: "wet", courtIssues: [], crowdedness: "full", checkInCountLast60m: 1,
+      lastCheckInAt: "2030-01-01T00:00:00Z", isStale: false } })
+    : url.pathname.endsWith("/cities") ? page([{ citySlug: "chicago", city: "Chicago", cityStatus: "active" }])
+      : url.pathname.includes("/public-courts/") ? page() : page([park]));
+  view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Test Park, 4 courts/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
+  fireEvent.change(screen.getByLabelText("Open courts (0 to 4)", { exact: false }), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Wait in minutes", { exact: false }), { target: { value: "30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Surface: Wet" }));
+  fireEvent.click(screen.getByRole("button", { name: "Crowd: Full" }));
+  fireEvent.click(screen.getByRole("button", { name: "Share location and submit" }));
+  expect(await screen.findByRole("button", { name: "Map pin, Test Park, 4 courts, Reported full" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Test Park, 4 courts, .*Reported full$/ }));
+  expect(screen.getByText("0 of 4 courts open · 30 min wait")).toBeTruthy();
+});
+
+it("reads every page for Home and leaves past matches and future sessions out", async () => {
+  const match = (id: string, name: string, startsAt: string) => ({ id, status: "scheduled", scheduledStartsAt: startsAt, scheduledEndsAt: null,
+    playerA: { userId: "u", displayName: "Me" }, playerB: { userId: id, displayName: name } });
+  const logged = (startsAt: number) => ({ id: String(startsAt), startsAt: new Date(startsAt).toISOString(), endsAt: new Date(startsAt + 3_600_000).toISOString() });
+  routes((url) => {
+    const second = url.searchParams.has("cursor");
+    if (url.pathname.endsWith("/rating-history")) return page([], { courtsideRating: 1500, ratingConfidence: "provisional" });
+    if (url.pathname.endsWith("/matches")) return second ? page([match("b", "Upcoming Uma", "2099-01-01T00:00:00Z")])
+      : page([match("a", "Past Pat", "2020-01-01T00:00:00Z")], { nextCursor: "2" });
+    if (url.pathname.endsWith("/bookings")) return second
+      ? page([{ id: "k", status: "confirmed", startsAt: "2099-01-01T00:00:00Z" }]) : page([], { nextCursor: "2" });
+    if (url.pathname.endsWith("/sessions")) return page([logged(Date.now() - 86_400_000), logged(Date.now() + 86_400_000)]);
+    return page();
+  });
+  view(<HomeScreen token="t" userId="u" isMinor={false} safetyRevision={0} go={() => undefined} />);
+  expect(await screen.findByText("You vs. Upcoming Uma")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "View bookings" })).toBeTruthy();
+  expect(await screen.findByText("1.0")).toBeTruthy();
+  expect(screen.getByText("session")).toBeTruthy();
+});
+
 it("keeps minors off the Challenge leaderboard without requesting it", async () => {
   routes(() => page());
   view(<ChallengeScreen token="t" userId="u" isMinor active safetyRevision={0} activity={null} />);
@@ -317,6 +372,8 @@ it("maps allowlisted app links and ignores unsafe next paths", () => {
   for (const next of ["//evil.test", "https://evil.test/app/book", "/%2Fevil", "/app\\book"])
     expect(parseAppLink(`courtside://sign-in?next=${next}`)).toEqual({ screen: "sign-in", tab: "Home" });
   expect(parseAppLink("https://courtside.example/pricing")).toBeUndefined();
+  expect(parseAppLink("https://courtside.example/#state=s&id_token=t")).toEqual({ screen: "sign-in", tab: "Home" });
+  expect(parseAppLink("https://courtside.example/#pricing")).toBeUndefined();
 });
 
 it("reads CV pose frames, stroke phases and biomechanics into the HUD", async () => {

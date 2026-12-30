@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { Button, Input, Pill, Text, useTheme } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
-import { listCities, listCourts, type City } from "../api/public-courts";
+import { listCities, listCourts, type City, type PublicCourt } from "../api/public-courts";
 import { listLeaderboard, listRatingHistory } from "../api/ratings";
 import { Card, useCardStyle } from "../design/glass";
 import { Shimmer } from "../design/motion";
@@ -68,9 +68,18 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
   const [selectedId, setSelectedId] = useState<string>();
   const [filters, setFilters] = useState<CourtFilters>({});
   const query = search.trim().toLowerCase();
-  const matches = courts.data?.filter((court) => `${court.parkName} ${court.neighborhood ?? ""}`.toLowerCase().includes(query)
-    && matchesCourt(court, filters)) ?? [];
-  const selected = matches.find((court) => court.id === selectedId);
+  const visible = (court: PublicCourt, text: string, chosen: CourtFilters) =>
+    `${court.parkName} ${court.neighborhood ?? ""}`.toLowerCase().includes(text) && matchesCourt(court, chosen);
+  const matches = courts.data?.filter((court) => visible(court, query, filters)) ?? [];
+  // A check-in can move the open park out of the filters; it stays open until the player changes them.
+  const selected = courts.data?.find((court) => court.id === selectedId);
+
+  function narrow(text: string, chosen: CourtFilters) {
+    if (selected && !visible(selected, text.trim().toLowerCase(), chosen)) setSelectedId(undefined);
+    setSearch(text);
+    setFilters(chosen);
+    setShown(pageSize);
+  }
 
   if (courts.loading) return <Shimmer label="Loading courts" rows={5} />;
   if (courts.error || !courts.data) return <PlayError onRetry={courts.retry}>Couldn't load courts.</PlayError>;
@@ -78,12 +87,12 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
     <View style={{ gap: spacing.lg }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }} accessibilityLabel="Court filters">
         {courtChips.map(({ label, key, value }) => <Pill key={label} selected={filters[key] === value} accessibilityLabel={`Show: ${label}`}
-          onPress={() => { setFilters({ ...filters, [key]: filters[key] === value ? undefined : value }); setShown(pageSize); }}>{label}</Pill>)}
+          onPress={() => narrow(search, { ...filters, [key]: filters[key] === value ? undefined : value })}>{label}</Pill>)}
       </ScrollView>
       {city.citySlug === "chicago" && <CityMap courts={matches} selected={selected} onSelect={setSelectedId} />}
       <Text variant="label">{matches.reduce((sum, court) => sum + court.courtCount, 0)} courts in {matches.length} parks</Text>
       {!live && <Text variant="caption">This server doesn't report capacity, surface or conditions yet, so those filters have nothing to show.</Text>}
-      <Input label="Search by park or neighborhood" value={search} onChangeText={(value) => { setSearch(value); setShown(pageSize); }} />
+      <Input label="Search by park or neighborhood" value={search} onChangeText={(value) => narrow(value, filters)} />
       {eligible && <View style={{ gap: spacing.sm }}>
         <Text variant="subheading">Match players</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }} accessibilityLabel="Playstyle">
@@ -95,7 +104,8 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
         <Text variant="caption">{live ? "Pick a park to see its players." : "Filters the hitting partners below."}</Text>
       </View>}
       {selected && <CourtDetail key={selected.id} token={token} court={selected} live={live} eligible={eligible}
-        players={players} onClose={() => setSelectedId(undefined)} />}
+        players={players} onClose={() => setSelectedId(undefined)}
+        onStatus={(liveStatus) => courts.replace(courts.data!.map((court) => court.id === selected.id ? { ...court, liveStatus } : court))} />}
       {!matches.length && <>
         <Text>No courts match that search.</Text>
         <Button variant="secondary" onPress={() => { setSearch(""); setFilters({}); }}>Clear search and filters</Button>

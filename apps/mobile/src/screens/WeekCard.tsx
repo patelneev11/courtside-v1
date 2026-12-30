@@ -21,7 +21,11 @@ export function Stat({ value, label }: { value: string; label: string }) {
 export function WeekCard({ token }: { token: string }) {
   const read = useCallback(() => listActivitySessions(token, { limit: 100 }), [token]);
   const sessions = usePlayRead(read);
-  const recent = sessions.data?.items.filter((item) => Date.parse(item.startsAt) >= Date.now() - weekMs) ?? [];
+  const now = Date.now();
+  const recent = sessions.data?.items.filter((item) => {
+    const startedAt = Date.parse(item.startsAt);
+    return startedAt >= now - weekMs && startedAt <= now;
+  }) ?? [];
   const hours = recent.reduce((sum, item) => sum + (Date.parse(item.endsAt) - Date.parse(item.startsAt)) / 3_600_000, 0);
 
   return (

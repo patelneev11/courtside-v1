@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
+import { Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import type { CoachProfile, Entitlements, PlayerProfile } from "../api/profiles";
@@ -28,6 +29,9 @@ vi.mock("../screens/HomeScreen", async (importOriginal) => ({
   ...await importOriginal<typeof import("../screens/HomeScreen")>(),
   HomeScreen: () => null,
 }));
+
+// Signing in serves an ace (about 1.2s) before the app opens.
+configure({ asyncUtilTimeout: 4000 });
 
 const fetchMock = vi.fn<typeof fetch>();
 const password = "tennis-password";
@@ -108,6 +112,17 @@ afterEach(() => {
 });
 
 describe("mobile authentication", () => {
+  it("finishes a Google redirect that returns to the web root", async () => {
+    window.sessionStorage.setItem("courtside.google", JSON.stringify({ state: "s", nonce: "n" }));
+    window.location.hash = "#state=s&id_token=idt";
+    fetchMock.mockResolvedValue(apiError("ACCOUNT_LINK_REQUIRED", 409));
+    // react-native-web reads the page URL once at import; a real redirect is a fresh page load.
+    vi.spyOn(Linking, "getInitialURL").mockResolvedValueOnce(window.location.href);
+    render(<App />);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/auth/google/mobile"))).toBe(true));
+    expect(window.location.hash).toBe("");
+  });
+
   it("opens with a signed-out Welcome after checking storage, without sending an anonymous request", async () => {
     render(<App />);
     expect(screen.getByText("Loading…")).toBeTruthy();
@@ -416,7 +431,7 @@ describe("mobile authentication", () => {
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
       body: JSON.stringify({ email: account.email, password, transport: "bearer" }),
     }));
-    expect((await screen.findByLabelText<HTMLInputElement>("Display name, required", undefined, { timeout: 4000 })).value).toBe(account.name);
+    expect((await screen.findByLabelText<HTMLInputElement>("Display name, required")).value).toBe(account.name);
     expect(screen.getByText(account.email)).toBeTruthy();
     expect(screen.getByText("Coach")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
@@ -824,7 +839,7 @@ describe("authenticated mobile shell and profile", () => {
     fetchMock.mockResolvedValueOnce(Response.json({ ...login, accessToken: "new-session", session: { ...session, account: nextAccount } }))
       .mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     fireEvent.click(button("Ace it"));
-    expect(await screen.findByRole("button", { name: "Continue to app" }, { timeout: 4000 })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue to app" })).toBeTruthy();
     await act(async () => { oldSave.resolve(Response.json({ ...playerProfile, displayName: "Previous account edit" })); });
     expect(button("Continue to app")).toBeTruthy();
     expect(screen.queryByText("Previous account edit")).toBeNull();

@@ -16,6 +16,17 @@ import { WeekCard } from "./WeekCard";
 
 type Read<T> = { data?: T; loading: boolean; error?: unknown; retry: () => void };
 
+async function everyPage<T>(list: (cursor?: string) => Promise<{ items: T[]; nextCursor: string | null }>) {
+  const items: T[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await list(cursor);
+    items.push(...page.items);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  return { items };
+}
+
 export function Section<T>({ title, read, failure, children }: {
   title: string; read: Read<T>; failure: string; children: (data: T) => ReactNode;
 }) {
@@ -48,8 +59,8 @@ export function RatingTrend({ ratings }: { ratings: number[] }) {
 export function HomeScreen({ token, userId, isMinor, safetyRevision, go }: {
   token: string; userId: string; isMinor: boolean; safetyRevision: number; go: (tab: string) => void;
 }) {
-  const readMatches = useCallback(() => listMatches(token, { limit: 20 }), [token]);
-  const readBookings = useCallback(() => listBookings(token, { limit: 20 }), [token]);
+  const readMatches = useCallback(() => everyPage((cursor) => listMatches(token, { cursor, limit: 100 })), [token]);
+  const readBookings = useCallback(() => everyPage((cursor) => listBookings(token, { cursor, limit: 100 })), [token]);
   const readRating = useCallback(() => listRatingHistory(token, { limit: 8 }), [token]);
   const readFeed = useCallback(() => listFeed(token, { limit: 3 }), [token]);
   const matches = usePlayRead(isMinor ? undefined : readMatches, safetyRevision);
@@ -63,7 +74,10 @@ export function HomeScreen({ token, userId, isMinor, safetyRevision, go }: {
       <Reveal>
       {!isMinor && <Section title="Next match" read={matches} failure="We couldn't load your matches.">
         {(data) => {
-          const next = data.items.filter((item) => item.status === "scheduled" || item.status === "unscheduled")
+          const next = data.items.filter((item) => {
+              const until = item.scheduledEndsAt ?? item.scheduledStartsAt;
+              return (item.status === "scheduled" || item.status === "unscheduled") && (!until || Date.parse(until) >= Date.now());
+            })
             .sort((a, b) => (a.scheduledStartsAt ? Date.parse(a.scheduledStartsAt) : Number.MAX_VALUE)
               - (b.scheduledStartsAt ? Date.parse(b.scheduledStartsAt) : Number.MAX_VALUE))[0];
           return <>

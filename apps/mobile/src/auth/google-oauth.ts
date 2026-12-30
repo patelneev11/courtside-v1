@@ -6,6 +6,8 @@ const authorize = "https://accounts.google.com/o/oauth2/v2/auth";
 const scope = "openid email profile";
 const storageKey = "courtside.google";
 
+// Android OAuth clients reject this custom-scheme redirect until "Custom URI scheme" is enabled for them
+// in Google Cloud Console.
 function clientId() {
   return (Platform.OS === "web" ? process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
     : Platform.OS === "ios" ? process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID
@@ -44,7 +46,7 @@ export function startGoogleSignIn(onCredential: (credential: GoogleCredential) =
   if (!id || !state || !nonce || !verifier) return false;
   if (Platform.OS === "web") {
     window.sessionStorage.setItem(storageKey, JSON.stringify({ state, nonce }));
-    const query = new URLSearchParams({ client_id: id, redirect_uri: `${window.location.origin}/sign-in`,
+    const query = new URLSearchParams({ client_id: id, redirect_uri: `${window.location.origin}/`,
       response_type: "id_token", scope, state, nonce, prompt: "select_account" });
     window.location.assign(`${authorize}?${query}`);
     return true;

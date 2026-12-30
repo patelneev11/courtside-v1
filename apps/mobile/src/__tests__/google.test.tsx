@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { startGoogleSignIn } from "../auth/google-oauth";
 import { sha256Base64Url } from "../auth/sha256";
 import { SignInScreen } from "../screens/SignInScreen";
 
@@ -37,6 +38,14 @@ const sent = (call: number) => JSON.parse(fetchMock.mock.calls[call]![1].body);
 // Expected value from `openssl dgst -sha256`.
 it("computes the PKCE S256 challenge", () => {
   expect(sha256Base64Url("dBjftJeZ4CVP-mB92K27uhbUJU1gwzMTrSDw1YDBKjk")).toBe("GaNY_2CLuv0tOAhWRuy-k6NFJjHGaK4rqaMpyaV1umY");
+});
+
+it("sends web sign-in back to the root page", () => {
+  vi.stubEnv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "web.apps.googleusercontent.com");
+  const assign = vi.fn();
+  vi.stubGlobal("window", { location: { origin: "https://app.example", assign }, sessionStorage: { setItem: vi.fn() } });
+  expect(startGoogleSignIn(vi.fn(), vi.fn())).toBe(true);
+  expect(new URL(assign.mock.calls[0]![0]).searchParams.get("redirect_uri")).toBe("https://app.example/");
 });
 
 it("says Google sign-in is unavailable without a client ID", () => {

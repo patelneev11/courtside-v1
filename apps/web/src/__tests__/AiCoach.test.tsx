@@ -33,8 +33,8 @@ const result: ClipFeedback = {
   hud: {
     durationMs: 3_000,
     frames: [
-      { offsetMs: 0, points: [{ landmark: "wrist", x: .1, y: .2 }, { landmark: "ankle", x: .7, y: .8 }], angles: [{ joint: "kneeBend", degrees: 43 }], racketHeadSpeedMps: null },
-      { offsetMs: 1_000, points: [], angles: [], racketHeadSpeedMps: 15 },
+      { offsetMs: 0, points: [{ landmark: "wrist", x: .1, y: .2 }, { landmark: "racket_head", x: .25, y: .5 }], angles: [{ joint: "kneeBend", degrees: 43 }], racketHeadSpeedMps: null },
+      { offsetMs: 1_000, points: [{ landmark: "racket_head", x: .5, y: .75 }], angles: [], racketHeadSpeedMps: 15 },
       { offsetMs: 2_000, points: [], angles: [], racketHeadSpeedMps: null },
     ],
     markers: [{ offsetMs: 0, phase: "unit_turn" }, { offsetMs: 1_000, phase: "contact" }, { offsetMs: 2_000, phase: "follow_through" }],
@@ -81,11 +81,13 @@ it("shows the current AI Coach nav link and blocks upload when limits are not co
   expect(screen.getByRole("link", { name: "AI Coach" }).getAttribute("aria-current")).toBe("page");
   expect(screen.getByText("Clip limits are unavailable right now.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Choose a clip" })).toBeNull();
-  expect(disabled("Analyze a clip")).toBe(true);
+  expect(screen.queryByLabelText("Choose video file")).toBeNull();
 });
 
 it("shows limits and rejects unsupported, oversized and overlong clips before transfer", async () => {
   render(<AiCoach policy={policy} />);
+  expect(screen.getByText(/Upload a video of your swing/)).toBeTruthy();
+  expect(button("Choose a clip")).toBeTruthy();
   expect(screen.getByText(/Up to 100 B. Up to 5 seconds/)).toBeTruthy();
   select(new File(["clip"], "clip.txt", { type: "text/plain" }));
   expect(screen.getByText("Choose a supported video file.")).toBeTruthy();
@@ -377,7 +379,10 @@ it.each([
 it("plays only on request, seeks by frame and phase, draws a HUD and preserves text when the video fails", async () => {
   seed();
   vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
-  vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue(result);
+  vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue({
+    ...result,
+    hud: { ...result.hud, frames: result.hud.frames.slice(0, 2) },
+  });
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   const view = render(<AiCoach policy={policy} />);
@@ -391,19 +396,41 @@ it("plays only on request, seeks by frame and phase, draws a HUD and preserves t
   expect(play).not.toHaveBeenCalled();
   click("Play clip");
   expect(play).toHaveBeenCalledOnce();
-  click("Biomechanical HUD");
   expect(button("Biomechanical HUD").getAttribute("aria-pressed")).toBe("true");
-  expect(view.container.querySelector(".cs-clip-silhouette")?.tagName).toBe("path");
+  expect(view.container.querySelector(".cs-clip-overlay circle")?.getAttribute("cx")).toBe("25");
+  expect(view.container.querySelector(".cs-clip-overlay path")).toBeNull();
+  click("Biomechanical HUD");
+  expect(view.container.querySelector(".cs-clip-overlay")).toBeNull();
+  click("Biomechanical HUD");
   click("Next frame");
   expect(video.currentTime).toBe(1);
+  expect(view.container.querySelector(".cs-clip-overlay polyline")?.getAttribute("points")).toBe("25,50 50,75");
+  expect(view.container.querySelector(".cs-clip-overlay circle")?.getAttribute("cx")).toBe("50");
+  expect(within(screen.getByLabelText("Current frame measurements")).getByText("15 m/s")).toBeTruthy();
+  let onFrame: VideoFrameRequestCallback | undefined;
+  video.requestVideoFrameCallback = vi.fn((receive) => { onFrame = receive; return 1; });
+  video.cancelVideoFrameCallback = vi.fn();
+  fireEvent.play(video);
+  act(() => onFrame?.(0, { mediaTime: 0 } as VideoFrameCallbackMetadata));
+  expect(view.container.querySelector(".cs-clip-overlay polyline")).toBeNull();
+  expect(within(screen.getByLabelText("Current frame measurements")).getByText("43°")).toBeTruthy();
+  act(() => onFrame?.(0, { mediaTime: 2.5 } as VideoFrameCallbackMetadata));
+  expect(view.container.querySelector(".cs-clip-overlay polyline")?.getAttribute("points")).toBe("25,50 50,75");
+  expect(view.container.querySelector(".cs-clip-overlay circle")).toBeNull();
+  expect(screen.queryByLabelText("Current frame measurements")).toBeNull();
+  fireEvent.pause(video);
+  expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1);
+  video.currentTime = 1;
+  fireEvent.seeked(video);
   click("Previous frame");
   expect(video.currentTime).toBe(0);
   click(/^Follow-through,/);
   expect(video.currentTime).toBe(2);
   fireEvent.change(screen.getByRole("slider", { name: "Clip position" }), { target: { value: "1500" } });
   expect(video.currentTime).toBe(1.5);
-  expect(screen.getByText("43°")).toBeTruthy();
-  expect(screen.getByText("15 m/s")).toBeTruthy();
+  const callouts = within(screen.getByRole("list", { name: "Movement callouts" }));
+  expect(callouts.getByText("43°")).toBeTruthy();
+  expect(callouts.getByText("15 m/s")).toBeTruthy();
   expect(screen.getAllByText("Not measured").length).toBeGreaterThan(0);
   fireEvent.error(video);
   expect(screen.getByText("We couldn't play your clip.")).toBeTruthy();

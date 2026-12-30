@@ -8,10 +8,13 @@ From the repository root with Node 24, install dependencies, cache Chromium
 (`npx --no-install playwright install chromium`), and run `npm run build`.
 Start the standalone API in loopback PostgreSQL mode (leave `BOOKING_SANDBOX`
 and `STRIPE_SECRET_KEY` unset), and start Next with its API rewrite pointed to
-that server. Apply migrations 0001–0005 and all three seed files to a **disposable**
-PostgreSQL 16 database. Run:
+that server. Use the repository's `compose.mvp.yml` Postgres service with a fresh
+volume to apply the migrations and seeds to a **disposable** PostgreSQL 16
+database. Export mobile web in development mode so the app allows the loopback
+HTTP API origin. From the repository root, run:
 
 ```sh
+npm run build -w @courtside/mobile -- --platform web --dev
 export E2E_WEB_BASE_URL=http://127.0.0.1:3000
 export E2E_API_BASE_URL=http://127.0.0.1:3001
 export E2E_DATABASE_URL='<local fixture-owner connection URL>'
@@ -27,9 +30,10 @@ disposable database. Use a fresh local API or let its 60-second auth rate limit
 reset between runs. Keep port 4000 free for the in-test Expo web proxy; use
 an export built with the default mobile API origin (`http://localhost:4000`).
 The test makes no external provider calls: it signs a synthetic booking webhook,
-and verifies the standalone AI Coach entitlement refusal separately from the
-real Postgres routes/worker running with a test-only upload completion and
-deterministic analyzer. This opt-in suite does not change root self-tests.
+and verifies the standalone AI Coach upload grant under loopback sandbox terms
+separately from the real Postgres routes/worker running with a test-only upload
+completion and deterministic analyzer. This opt-in suite does not change root
+self-tests.
 
 ## Foundation sign-up smoke tests
 

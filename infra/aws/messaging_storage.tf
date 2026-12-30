@@ -75,6 +75,16 @@ resource "aws_secretsmanager_secret" "runtime" {
   depends_on = [terraform_data.staging_only]
 }
 
+resource "aws_secretsmanager_secret" "api_db" {
+  for_each = {
+    AUTH_DATABASE_URL    = "auth"
+    APP_DATABASE_URL     = "app"
+    SERVICE_DATABASE_URL = "service"
+  }
+  name       = "${local.name}/api/database/${each.value}"
+  depends_on = [terraform_data.staging_only]
+}
+
 resource "aws_iam_role" "github_deploy" {
   name       = "${local.name}-github-deploy"
   depends_on = [terraform_data.staging_only]

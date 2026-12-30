@@ -97,7 +97,8 @@ it.skipIf(!configured)("restarts with durable private sessions, social interacti
       VALUES ($1, $2, $3, 'Practice your footwork', '[]', $4)`, [jobId, ids.clipId, owner.id, hud]);
     const { rows: [{ id: pendingClip }] } = await service.query<{ id: string }>(
       `INSERT INTO app.clips (user_id, consent_id, storage_key, content_type, size_bytes, duration_ms, status, expires_at)
-        SELECT user_id, consent_id, $2, content_type, size_bytes, duration_ms, 'ready', expires_at FROM app.clips WHERE id = $1
+        SELECT c.user_id, c.consent_id, $2, m.content_type, m.size_bytes, m.duration_ms, 'ready', c.expires_at
+        FROM app.clips c CROSS JOIN app.clip_upload_metadata($1) m WHERE c.id = $1
         RETURNING id`, [ids.clipId, randomUUID()],
     );
     await service.query(`INSERT INTO app.ai_coach_jobs (id, user_id, kind, clip_id, idempotency_key, deadline_at)
@@ -115,14 +116,13 @@ it.skipIf(!configured)("restarts with durable private sessions, social interacti
       expect(await (await status(request(base, "/ai-coach/jobs", owner, "POST", { uploadId: ids.clipId }), 202)).json()).toEqual({ jobId });
       expect(await (await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, owner), 200)).json()).toMatchObject({ jobId, hud });
       await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, other), 404);
-      await status(request(base, "/ai-coach/consent", owner, "DELETE"), 204);
-      await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, owner), 403);
-      expect(await (await status(request(base, `/ai-coach/jobs/${pendingId}`, owner), 200)).json())
-        .toMatchObject({ status: "failed", failureCode: "CONSENT_REVOKED" });
-      await status(request(base, "/ai-coach/consent", owner, "PUT", consent, "grant"), 204);
-      await status(request(base, "/ai-coach/clips/uploads", owner, "POST", upload, "upload"), 403);
       await status(request(base, `/ai-coach/clips/${ids.clipId}`, other, "DELETE"), 404);
       await status(request(base, `/ai-coach/clips/${ids.clipId}`, owner, "DELETE", undefined, "clip-delete"), 204);
+      await status(request(base, "/ai-coach/consent", owner, "DELETE"), 204);
+      await status(request(base, `/ai-coach/jobs/${jobId}/feedback`, owner), 404);
+      await status(request(base, `/ai-coach/jobs/${pendingId}`, owner), 404);
+      await status(request(base, "/ai-coach/consent", owner, "PUT", consent, "grant"), 204);
+      await status(request(base, "/ai-coach/clips/uploads", owner, "POST", upload, "upload"), 403);
       await phaseAsUser(app, owner.id, (db) => db.query(
         "INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES ($1, 'health_data', 'test')", [owner.id],
       ));

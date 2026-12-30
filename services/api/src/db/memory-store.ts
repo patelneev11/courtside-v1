@@ -3,6 +3,7 @@ import type { AdapterAccount, AdapterSession, AdapterUser, VerificationToken } f
 import { hashSessionToken } from "../auth/session.js";
 import type { AccountUpdate, CoachProfile, PlayerProfile } from "../client/generated.js";
 import { initialRating, type CoachProfileFields, type PlayerProfileFields } from "../schemas/profile.js";
+import { ApiError } from "../schemas/auth.js";
 import {
   accountRecord, adapterUser, EmailAlreadyExists, entitlements, publicCoach,
   type AccountRecord, type AuthStore, type CoachOpenings, type CoachSearch, type EntitlementRecord, type OpeningSearch,
@@ -12,8 +13,12 @@ import {
 export class MemoryAuthStore implements AuthStore {
   private users = new Map<string, UserRecord>();
   private sessions = new Map<string, Pick<AdapterSession, "userId" | "expires">>();
+  private googleSessionSubjects = new Map<string, string>();
   private accounts = new Map<string, AdapterAccount>();
   private verificationTokens = new Map<string, VerificationToken>();
+  private googleStates = new Map<string, number>();
+  private googleRegistrations = new Map<string, number>();
+  private nextGoogleCleanup = 0;
   private roles = new Map<string, Role[]>();
   private playerProfiles = new Map<string, PlayerProfile>();
   private coachProfiles = new Map<string, CoachProfile>();
@@ -24,12 +29,25 @@ export class MemoryAuthStore implements AuthStore {
 
   async register(input: Registration) {
     const now = new Date();
+    const google = input.google;
+    const googleKey = google && JSON.stringify(["google", google.subject]);
+    if (google) {
+      for (const [key, end] of this.googleRegistrations) if (end <= now.getTime()) this.googleRegistrations.delete(key);
+      if (google.expiresAt <= now || this.googleRegistrations.has(google.pendingHash)) throw new ApiError("PENDING_TOKEN_INVALID");
+    }
+    if (googleKey && this.accounts.has(googleKey)) throw new EmailAlreadyExists();
     const user = this.insertUser({
-      id: randomUUID(), name: input.name, email: input.email, emailVerified: null, passwordHash: input.passwordHash,
+      id: randomUUID(), name: input.name, email: input.email, emailVerified: input.emailVerified ?? null,
+      image: input.image ?? null, passwordHash: input.passwordHash,
       isMinor: input.isMinor, ageScreenedAt: input.ageScreenedAt === undefined ? now : input.ageScreenedAt,
       createdAt: now, updatedAt: now,
+      ...(input.terms && { termsVersion: input.terms.version, acceptedTermsAt: input.terms.acceptedAt }),
     });
     this.roles.set(user.id, [input.role]);
+    if (google && googleKey) {
+      this.accounts.set(googleKey, { userId: user.id, type: "oauth", provider: "google", providerAccountId: google.subject });
+      this.googleRegistrations.set(google.pendingHash, google.expiresAt.getTime());
+    }
     return accountRecord(user, [input.role]);
   }
 
@@ -83,8 +101,79 @@ export class MemoryAuthStore implements AuthStore {
     this.accounts.set(JSON.stringify([account.provider, account.providerAccountId]), account);
   }
 
+  async attachGoogleSubject(userId: string, subject: string, authorizingToken: string) {
+    const session = this.sessions.get(hashSessionToken(authorizingToken));
+    if (!session || session.userId !== userId || session.expires.getTime() <= Date.now()) {
+      throw new ApiError("UNAUTHENTICATED");
+    }
+    const key = JSON.stringify(["google", subject]);
+    const existing = this.accounts.get(key);
+    if (existing) return existing.userId === userId;
+    this.accounts.set(key, { userId, type: "oauth", provider: "google", providerAccountId: subject });
+    return true;
+  }
+
+  async createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date) {
+    this.recordGoogleMobileUse(binding, nonceHash, expires);
+  }
+
+  async checkGoogleMobileNonce(binding: string, nonceHash: string, codeHash?: string) {
+    const nonce = this.verificationTokens.get(JSON.stringify([binding, nonceHash]));
+    return Boolean(nonce && nonce.expires.getTime() > Date.now()
+      && (!codeHash || this.recordGoogleMobileUse("courtside:google:mobile-code", codeHash, nonce.expires)));
+  }
+
+  async consumeGoogleMobileNonce(binding: string, nonceHash: string, tokenHash: string, tokenExpiry: Date) {
+    const key = JSON.stringify([binding, nonceHash]);
+    const nonce = this.verificationTokens.get(key);
+    this.verificationTokens.delete(key);
+    return Boolean(nonce && nonce.expires.getTime() > Date.now()
+      && this.recordGoogleMobileUse("courtside:google:mobile-token", tokenHash, tokenExpiry));
+  }
+
+  private recordGoogleMobileUse(identifier: string, token: string, expires: Date) {
+    const now = Date.now();
+    if (now >= this.nextGoogleCleanup) {
+      this.nextGoogleCleanup = now + 60_000;
+      let remaining = 256;
+      for (const [key, row] of this.verificationTokens) {
+        if (row.identifier.startsWith("courtside:google:mobile") && row.expires.getTime() <= now) {
+          this.verificationTokens.delete(key);
+          if (--remaining === 0) break;
+        }
+      }
+    }
+    const key = JSON.stringify([identifier, token]);
+    const existing = this.verificationTokens.get(key);
+    if (expires.getTime() <= now || (existing && existing.expires.getTime() > now)) return false;
+    this.verificationTokens.set(key, { identifier, token, expires });
+    return true;
+  }
+
+  async consumeGoogleState(stateHash: string, expires: Date) {
+    const now = Date.now();
+    for (const [key, end] of this.googleStates) if (end <= now) this.googleStates.delete(key);
+    if (expires.getTime() <= now || this.googleStates.has(stateHash)) return false;
+    this.googleStates.set(stateHash, expires.getTime());
+    return true;
+  }
+
+  async revokeGoogleRegistration(pendingHash: string, expires: Date) {
+    if (expires.getTime() <= Date.now() || this.googleRegistrations.has(pendingHash)) return false;
+    this.googleRegistrations.set(pendingHash, expires.getTime());
+    return true;
+  }
+
   async unlinkAccount(provider: string, accountId: string) {
     this.accounts.delete(JSON.stringify([provider, accountId]));
+    if (provider === "google") {
+      for (const [hash, subject] of this.googleSessionSubjects) {
+        if (subject === accountId) {
+          this.sessions.delete(hash);
+          this.googleSessionSubjects.delete(hash);
+        }
+      }
+    }
   }
 
   async getAccount(userId: string) {
@@ -187,8 +276,14 @@ export class MemoryAuthStore implements AuthStore {
       this.entitlementRecords.get(id));
   }
 
-  async createSession({ sessionToken, userId, expires }: AdapterSession) {
-    this.sessions.set(hashSessionToken(sessionToken), { userId, expires });
+  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string, replacedToken?: string) {
+    const hash = hashSessionToken(sessionToken);
+    if (googleSubject !== undefined) {
+      if (this.accounts.get(JSON.stringify(["google", googleSubject]))?.userId !== userId) throw new ApiError("UNAUTHENTICATED");
+      this.googleSessionSubjects.set(hash, googleSubject);
+    }
+    if (replacedToken !== undefined) this.removeSession(replacedToken);
+    this.sessions.set(hash, { userId, expires });
     return { sessionToken, userId, expires };
   }
 
@@ -208,7 +303,13 @@ export class MemoryAuthStore implements AuthStore {
   }
 
   async deleteSession(token: string) {
-    this.sessions.delete(hashSessionToken(token));
+    this.removeSession(token);
+  }
+
+  private removeSession(token: string) {
+    const hash = hashSessionToken(token);
+    this.sessions.delete(hash);
+    this.googleSessionSubjects.delete(hash);
   }
 
   async createVerificationToken(token: VerificationToken) {

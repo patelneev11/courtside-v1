@@ -43,6 +43,92 @@ with any PostgreSQL URL fails at startup). Runtime configuration:
   work), and Expo Web (`http://localhost:8081`, `http://127.0.0.1:8081`).
 - `PORT`: listener port (defaults to 3001).
 
+### Google Sign-in
+
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for the Google OAuth web
+client in the API environment, not in the client bundle. With either missing,
+web start and callback return `503 GOOGLE_OAUTH_NOT_CONFIGURED`; password
+auth is unaffected. Completion requires a previously issued pending credential.
+Register `GOOGLE_OAUTH_REDIRECT_URI` with Google (defaults to
+`AUTH_URL`'s origin plus `/api/v1/auth/google/callback`). The Web client starts
+at `GET /api/v1/auth/google/start` with an optional same-origin relative
+`returnTo` path (defaults to `/`, maximum 2048 characters). It must start with
+a single slash, stay on the same origin, and contain no backslashes or control
+characters. Google returns to
+`GET /api/v1/auth/google/callback`.
+When Web proxies the API, start OAuth and set `GOOGLE_OAUTH_REDIRECT_URI`
+on the same Web origin so the browser sends the host-only transaction cookie
+(`__Host-courtside-google-oauth`). The transaction cookie is authenticated and
+encrypted; it expires within 10 minutes and the state is single-use. The
+2,048-character limit also has a sealed-cookie byte cap; large multibyte paths
+that exceed it receive `400 VALIDATION_ERROR`. A dedicated, randomly generated
+`GOOGLE_OAUTH_CREDENTIAL_KEY` (32 bytes encoded as unpadded base64url) is
+required when Google OAuth is enabled. Falling back to `AUTH_SECRET` is
+allowed only in explicit sandbox/test mode; a loopback PostgreSQL API
+still requires the dedicated key. A missing or invalid key disables Google
+OAuth routes (`503 GOOGLE_OAUTH_NOT_CONFIGURED`) without preventing API startup.
+The callback redirects on that origin, which must match `AUTH_URL`'s origin or
+an entry in `CORS_ORIGINS`.
+After valid state, a denied Google consent request redirects to
+`/sign-in?error=OAUTH_CANCELLED`.
+
+`POST /api/v1/auth/google/mobile/start` accepts `{ platform, mode, intent? }`
+and returns `{ nonce, expiresAt }`. It binds the single-use nonce to the platform, mode and intent
+for at most 10 minutes. After obtaining a Google ID token or PKCE code using
+that nonce, call `POST /api/v1/auth/google/mobile` with the same `platform`
+(`ios` or `android`), `mode`, and `nonce`, plus `idToken` for `id_token`,
+or `code`, `codeVerifier` and `redirectUri` for iOS-only `pkce`. Android
+Credential Manager uses `id_token` with `GOOGLE_CLIENT_ID` as its audience,
+paired in Google Cloud with the Android package and signing certificate.
+iOS ID tokens use `GOOGLE_IOS_CLIENT_ID` by default (or `GOOGLE_CLIENT_ID` if
+the iOS client ID is absent). If the iOS SDK uses the Web client as
+`serverClientID` alongside an iOS PKCE client, set
+`GOOGLE_IOS_ID_TOKEN_AUDIENCE` to `GOOGLE_CLIENT_ID`'s value. ID-token requests
+have no redirect URI. iOS PKCE uses `GOOGLE_IOS_CLIENT_ID` and checks the
+exact URI against the comma-separated `GOOGLE_IOS_REDIRECT_URIS` allowlist.
+A temporary Google provider outage returns `503 GOOGLE_OAUTH_UNAVAILABLE`.
+
+Only a previously linked Google subject can sign in to an existing account.
+A matching email address alone never links, even if verified. The browser redirects to
+`/sign-in?error=ACCOUNT_LINK_REQUIRED` and mobile receives `409 ACCOUNT_LINK_REQUIRED`.
+Sign in to the existing Courtside account first. With a browser session, call
+`POST /api/v1/auth/google/link/start` with an allowlisted Origin and the
+session's `X-CSRF-Token` from `GET /api/v1/auth/session`. Navigate to the
+returned `authorizationUrl`; the callback requires a cookie session for the
+original account and defaults to `/settings/account?linked=google`.
+For native linking, start a fresh transaction with `intent: "link"`, then
+submit the same exchange payload to `POST /api/v1/auth/google/link` with an
+active session for that account. Cookie requests to either native link step
+need an allowlisted Origin and the session's CSRF token. Linking does not start
+a new session and never moves a subject owned by another account
+(`GOOGLE_ALREADY_LINKED`). Unlinking revokes sessions issued through that
+Google link and leaves password sessions and other Google links' sessions
+intact. PostgreSQL uses migration 0007's `oauth_account_id` cascade when available.
+Google sessions issued on older schemas retain their revocation markers across
+the upgrade. Cookie sign-in replaces only the session in the incoming request.
+
+New users must submit their role, date of birth, `termsVersion`, and `acceptedTerms: true` to
+`POST /api/v1/auth/google/complete` before an account or session is created.
+Set `GOOGLE_OAUTH_TERMS_VERSION` to the currently published Terms/Privacy
+version. Completion rejects missing or mismatched versions with
+`400 VALIDATION_ERROR`. Acceptance is recorded in memory and in PostgreSQL.
+Apply migration `0007_google_oauth` before enabling Google registration or
+sign-in on PostgreSQL. If the consent columns or the validated
+`sessions(oauth_account_id, user_id)` → `accounts(id, user_id)`
+`ON DELETE CASCADE` foreign key are missing, registration and Google session
+issuance return `503 SERVICE_UNAVAILABLE` without creating an account or session.
+The browser redirects to `/auth/google/complete` with
+`__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
+`X-CSRF-Token` from `GET /api/v1/auth/csrf` and its matching cookie. Mobile
+receives `202 pending_registration` and submits `transport: "bearer"` and
+the returned `pendingToken`. Both transports use encrypted pending credentials
+that expire within 10 minutes, can be revoked, and are consumed atomically
+with account creation. Successful completion returns `201 LoginResult`.
+Under-13 or underage coach denials revoke the credential immediately.
+The API uses the date of birth only to screen for eligibility; it never logs or
+stores it. Players aged 13–17 start without a public profile, public
+participation, or shared location.
+
 ### Local PostgreSQL 16 dev startup
 
 ```sh

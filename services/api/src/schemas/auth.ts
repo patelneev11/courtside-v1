@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const emailPattern = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i;
-const email = z.string().trim().max(254).pipe(z.email({ pattern: emailPattern })).transform((value) => value.toLowerCase());
+export const email = z.string().trim().max(254).pipe(z.email({ pattern: emailPattern })).transform((value) => value.toLowerCase());
 
 const credentials = z.object({
   email,
@@ -54,6 +54,15 @@ const errors = {
   SAFETY_TARGET_NOT_FOUND: [404, "Safety target not found"],
   BLOCK_NOT_FOUND: [404, "Block not found"],
   ROLE_INELIGIBLE: [403, "Coaches must be at least 18"],
+  GOOGLE_OAUTH_NOT_CONFIGURED: [503, "Google sign-in is not configured"],
+  GOOGLE_OAUTH_UNAVAILABLE: [503, "Google sign-in is temporarily unavailable"],
+  OAUTH_STATE_INVALID: [400, "Invalid or expired Google sign-in state"],
+  OAUTH_CODE_EXCHANGE_FAILED: [400, "Google authorization code exchange failed"],
+  GOOGLE_TOKEN_INVALID: [400, "Invalid Google credentials"],
+  GOOGLE_EMAIL_UNVERIFIED: [400, "Google email must be verified"],
+  ACCOUNT_LINK_REQUIRED: [409, "Google sign-in cannot automatically link this account"],
+  GOOGLE_ALREADY_LINKED: [409, "This Google account is already linked to another account"],
+  PENDING_TOKEN_INVALID: [400, "Invalid or expired Google registration token"],
   RATE_LIMITED: [429, "Too many attempts"],
   SESSION_NOT_FOUND: [404, "Activity session not found"],
   SESSION_CONFLICT: [409, "Activity overlaps an existing session or already uses its booking"],

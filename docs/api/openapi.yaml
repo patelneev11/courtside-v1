@@ -108,8 +108,8 @@ paths:
     get:
       operationId: getLoginCsrfToken
       tags: [Auth]
-      summary: Bootstrap CSRF protection for browser login
-      description: Only for browser cookie login. Fetch with browser credentials enabled before submitting credentials. Credentialed cross-origin access is restricted to approved web origins.
+      summary: Bootstrap CSRF protection for browser sign-in
+      description: For browser cookie login and Google registration completion. Fetch with browser credentials enabled before submitting credentials. Credentialed cross-origin access is restricted to approved web origins.
       security: []
       responses:
         '200':
@@ -257,6 +257,454 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
           description: 'VALIDATION_ERROR or VERIFICATION_TOKEN_INVALID'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/google/start:
+    get:
+      operationId: startGoogleOAuth
+      tags: [Auth]
+      summary: Start Google sign-in in a browser
+      description: >-
+        Generates cryptographically random state, nonce and PKCE code_verifier for the
+        OAuth authorization code flow. Uses authenticated encryption (AEAD) to store
+        the transaction and validated returnTo in the browser cookie; the code_verifier
+        is never stored in plaintext in the cookie. This operation only starts
+        sign-in and cannot initiate account linking.
+      security: []
+      parameters:
+        - name: returnTo
+          in: query
+          description: >-
+            Same-origin path beginning with a single /. The server rejects URL
+            schemes, protocol-relative paths, backslashes and control characters
+            (U+0000–U+001F and U+007F), and verifies that the resolved redirect
+            stays on the same origin.
+          schema: { type: string, pattern: '^/(?![/\\])[^\u0000-\u001F\u007F\\]*$', maxLength: 2048, default: / }
+      responses:
+        '302':
+          description: Redirect to the Google authorization endpoint.
+          headers:
+            Location:
+              description: >-
+                Google authorization URL with client_id, redirect_uri, response_type=code,
+                scope=openid email profile, state, nonce, the S256 code_challenge and
+                code_challenge_method=S256.
+              schema: { type: string, format: uri }
+            Set-Cookie:
+              description: AEAD-encrypted __Host-courtside-google-oauth transaction cookie (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain). Maximum lifetime is 10 minutes, enforced by the server.
+              schema: { type: string }
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED'
+  /auth/google/link/start:
+    post:
+      operationId: startGoogleWebLink
+      tags: [Auth]
+      summary: Start linking Google from browser account settings
+      description: >-
+        Requires an active browser cookie session, an allowlisted Origin and
+        the session-bound X-CSRF-Token from GET /auth/session. Generates
+        cryptographically random state, nonce and PKCE code_verifier and binds
+        them, the validated returnTo, intent=link and the authenticated account.id
+        (linkUserId) in the AEAD-encrypted transaction cookie. The first-party
+        web client then navigates to the returned Google authorization URL.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleWebLinkStartInput'
+      responses:
+        '200':
+          description: Google authorization URL and its matching browser transaction.
+          headers:
+            Set-Cookie:
+              description: AEAD-encrypted __Host-courtside-google-oauth transaction cookie (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain). Maximum lifetime is 10 minutes, enforced by the server.
+              schema: { type: string }
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoogleWebLinkStartResult'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'CSRF_INVALID'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED'
+  /auth/google/callback:
+    get:
+      operationId: completeGoogleOAuthCallback
+      tags: [Auth]
+      summary: Handle the Google browser callback
+      description: >-
+        Validates state against the __Host-courtside-google-oauth transaction cookie
+        before handling the provider response. Always clears the transaction cookie,
+        including on failure. Exchanges the authorization code with the stored PKCE
+        code_verifier using GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET. Uses Google's
+        rotating OIDC JWKS (https://www.googleapis.com/oauth2/v3/certs) to verify the
+        ID token signature. Checks sub, iss, aud, exp and nonce, and requires
+        email_verified to be true. After valid state, access_denied redirects to
+        /sign-in?error=OAUTH_CANCELLED without creating a session; other provider
+        errors or missing codes return OAUTH_CODE_EXCHANGE_FAILED. For a stored
+        link intent from POST /auth/google/link/start, first require an active
+        cookie session matching linkUserId.
+        After token verification, atomically attach the Google provider and sub
+        to that account only, without replacing a link owned by another account.
+        An existing link to the same account is a no-op. Never start a new session
+        or create an account for link intent.
+      security:
+        - {}
+        - sessionCookie: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+        - name: code
+          in: query
+          description: Authorization code returned by Google on consent.
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+        - name: error
+          in: query
+          description: OAuth error returned by Google instead of an authorization code.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '302':
+          description: >-
+            An existing (provider=google, providerAccountId=sub) link starts an Auth.js
+            cookie session and redirects to returnTo. Without an existing Google sub
+            link, any matching normalized email redirects to
+            /sign-in?error=ACCOUNT_LINK_REQUIRED without linking or starting a session,
+            regardless of email verification. Sign in with existing Courtside
+            credentials and start a fresh authorization from authenticated account
+            settings using POST /auth/google/link/start. After linking, retry
+            Google sign-in. A new Google user redirects to /auth/google/complete
+            with a pending cookie only. Denied consent redirects to
+            /sign-in?error=OAUTH_CANCELLED. Link intent redirects to returnTo on
+            success or /settings/account?error=GOOGLE_ALREADY_LINKED if the Google
+            sub belongs to another account.
+          headers:
+            Location:
+              description: Validated returnTo, /sign-in?error=ACCOUNT_LINK_REQUIRED, /sign-in?error=OAUTH_CANCELLED, /auth/google/complete or /settings/account?error=GOOGLE_ALREADY_LINKED.
+              schema: { type: string }
+            Set-Cookie:
+              description: >-
+                Clears the transaction cookie and, when applicable, sets the Auth.js
+                session cookie or the signed, server-enforced single-use
+                __Host-courtside-google-pending cookie (Secure, HttpOnly, SameSite=Lax,
+                Path=/, no Domain; maximum lifetime 10 minutes).
+              schema: { type: string }
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          description: 'OAUTH_STATE_INVALID or OAUTH_CODE_EXCHANGE_FAILED or GOOGLE_TOKEN_INVALID (signature or claims) or GOOGLE_EMAIL_UNVERIFIED'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/ClearGoogleOAuthCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 'UNAUTHENTICATED (link intent requires an active cookie session for linkUserId)'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/ClearGoogleOAuthCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 'RATE_LIMITED'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/ClearGoogleOAuthCookie'
+            Retry-After:
+              description: Seconds to wait before trying again.
+              required: true
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED or GOOGLE_OAUTH_UNAVAILABLE (transient Google token endpoint or JWKS outage)'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/ClearGoogleOAuthCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /auth/google/mobile/start:
+    post:
+      operationId: startGoogleMobileOAuth
+      tags: [Auth]
+      summary: Start a native Google sign-in transaction
+      description: >-
+        Issues a cryptographically random nonce before contacting Google and stores
+        it server-side bound to the platform, mode and intent. With intent=link,
+        also binds the nonce to the authenticated account.id; cookie callers need
+        an allowlisted Origin and session-bound X-CSRF-Token. A sign-in nonce
+        cannot authorize linking and a link nonce cannot authorize sign-in.
+        Android supports id_token only. The transaction expires within 10 minutes
+        and can be consumed only once.
+      security:
+        - {}
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [platform, mode]
+              properties:
+                platform: { type: string, enum: [ios, android] }
+                mode: { type: string, enum: [id_token, pkce] }
+                intent: { type: string, enum: [signin, link], default: signin }
+              if:
+                properties:
+                  mode: { const: pkce }
+              then:
+                properties:
+                  platform: { const: ios }
+      responses:
+        '200':
+          description: Use this nonce in the Google authorization request and the subsequent exchange.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nonce, expiresAt]
+                properties:
+                  nonce: { type: string, minLength: 1, maxLength: 256 }
+                  expiresAt: { type: string, format: date-time }
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED (link intent requires an active session)'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'CSRF_INVALID (cookie link intent)'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED'
+  /auth/google/mobile:
+    post:
+      operationId: exchangeGoogleMobileAuth
+      tags: [Auth]
+      summary: Sign in or begin Google registration on mobile
+      description: >-
+        Requires a live server-issued sign-in nonce matching the platform, mode
+        and verified ID token nonce. Use the SDK, audience and redirect rules in
+        GoogleMobileAuthInput. For iOS PKCE, the client checks state before exchange
+        and Google validates the S256 code verifier. Verify the ID token signature with Google's rotating
+        OIDC JWKS (https://www.googleapis.com/oauth2/v3/certs); validate sub, iss,
+        exp and iat, and require email_verified to be true.
+        Atomically consume the transaction after verifying the Google identity,
+        including when the outcome is ACCOUNT_LINK_REQUIRED. Reject invalid or
+        replayed transactions with GOOGLE_TOKEN_INVALID.
+        Accept tokens issued within the last 10 minutes and retain replay markers
+        for token jti (or verified sub, nonce and iat) until token expiry. Reserve
+        each PKCE code before exchange and retain its replay marker until at least
+        the end of the transaction's 10-minute window.
+        Only an existing Google sub link can start a session. A normalized email
+        match without that link returns ACCOUNT_LINK_REQUIRED regardless of email
+        verification. Sign in with existing Courtside credentials, obtain a fresh
+        nonce with intent=link from POST /auth/google/mobile/start, then complete
+        Google authorization and submit it to POST /auth/google/link from account
+        settings before retrying Google sign-in.
+        On native cancellation, return to sign-in without calling this endpoint.
+        Does not set or depend on browser cookies.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleMobileAuthInput'
+      responses:
+        '200':
+          description: Bearer session for an existing account linked to the Google sub.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BearerLogin'
+        '202':
+          description: Pending registration for a new Google user; no account or session has been created.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GooglePendingRegistrationResult'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR or GOOGLE_TOKEN_INVALID (signature, claims, transaction or replay) or OAUTH_CODE_EXCHANGE_FAILED (PKCE exchange) or GOOGLE_EMAIL_UNVERIFIED'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'ACCOUNT_LINK_REQUIRED (matching email account has no link to this Google sub)'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED or GOOGLE_OAUTH_UNAVAILABLE (transient Google token endpoint or JWKS outage)'
+  /auth/google/link:
+    post:
+      operationId: linkGoogleAccount
+      tags: [Auth]
+      summary: Link Google to the authenticated account
+      description: >-
+        Requires an active session. Cookie requests require an allowlisted Origin
+        and session-bound X-CSRF-Token. Start a fresh authorization with
+        POST /auth/google/mobile/start and intent=link. Apply the same Google
+        token verification, platform checks and replay prevention as
+        POST /auth/google/mobile, but require a link nonce bound to the active
+        account.id. After verifying the Google identity, consume the nonce once
+        and atomically attach (provider=google, providerAccountId=sub) to that
+        account only. An existing link to the same account is a no-op. Never
+        move a link from another account, match by email, or start a new session.
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleMobileAuthInput'
+      responses:
+        '204':
+          description: Google is linked to the authenticated account.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR or GOOGLE_TOKEN_INVALID or OAUTH_CODE_EXCHANGE_FAILED or GOOGLE_EMAIL_UNVERIFIED'
+        '401':
+          $ref: '#/components/responses/Error'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'CSRF_INVALID'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_ALREADY_LINKED (Google sub belongs to another account)'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED or GOOGLE_OAUTH_UNAVAILABLE'
+  /auth/google/complete:
+    post:
+      operationId: completeGoogleRegistration
+      tags: [Auth]
+      summary: Complete registration for a new Google user
+      description: >-
+        Requires age eligibility, a player or coach role, and acceptance of the Terms
+        and Privacy Policy before account creation. Requires a valid, non-future
+        dateOfBirth and calculates age in calendar years as of the current UTC date
+        (see phase-1-2-design.md age-screening rules). Never persists or logs dateOfBirth; stores only
+        age_screened_at and is_minor from age screening. Accounts for players aged
+        13–17 default to private profile, participation and location settings.
+        The server rejects expired, revoked or used pending credentials and consumes
+        the credential atomically with account creation, preventing replay of either
+        the pending cookie or the bearer pendingToken. On AGE_INELIGIBLE (under 13)
+        or ROLE_INELIGIBLE (coach under 18), immediately revokes the credential and
+        purges the pending record and prefill profile data. Automatically purges them
+        at the 10-minute expiry if unused. Clients discard pending data on either
+        terminal denial or expiry. Requires the active published Terms/Privacy
+        version and records it with acceptedTermsAt on success. Starts a session
+        using the requested transport. Cookie transport requires an
+        allowlisted browser Origin and the X-CSRF-Token from GET /auth/csrf with its
+        matching cookie. Bearer transport does not use cookies.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleCompleteRegistrationInput'
+      responses:
+        '201':
+          description: Account created and signed in.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              description: For cookie transport, sets the Auth.js session cookie and clears the pending registration cookie.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR or PENDING_TOKEN_INVALID'
+        '403':
+          description: 'AGE_INELIGIBLE or ROLE_INELIGIBLE or CSRF_INVALID'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Set-Cookie:
+              description: Clears __Host-courtside-google-pending on AGE_INELIGIBLE or ROLE_INELIGIBLE for cookie transport.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: 'EMAIL_IN_USE'
         '429':
           $ref: '#/components/responses/RateLimited'
   /me:
@@ -3211,6 +3659,10 @@ components:
       scheme: bearer
       description: Revocable opaque Auth.js session credential for native clients.
   headers:
+    ClearGoogleOAuthCookie:
+      description: Expires __Host-courtside-google-oauth with the original Path=/ and no Domain.
+      required: true
+      schema: { type: string }
     NoStore:
       description: Private data or credentials must not be stored by caches.
       required: true
@@ -3220,7 +3672,7 @@ components:
       name: X-CSRF-Token
       in: header
       required: false
-      description: Required for cookie login and cookie-authenticated mutations, with an allowlisted Origin. Not required for bearer requests.
+      description: Required for cookie login, cookie Google registration completion and cookie-authenticated mutations, with an allowlisted Origin. Not required for bearer requests.
       schema: { type: string, minLength: 1 }
     City:
       name: city
@@ -3475,6 +3927,120 @@ components:
       properties:
         email: { type: string, format: email }
         token: { type: string, minLength: 1, writeOnly: true }
+    GoogleWebLinkStartInput:
+      type: object
+      additionalProperties: false
+      properties:
+        returnTo:
+          type: string
+          pattern: '^/(?![/\\])[^\u0000-\u001F\u007F\\]*$'
+          maxLength: 2048
+          default: /settings/account?linked=google
+          description: Same-origin path subject to the same validation as GET /auth/google/start.
+    GoogleWebLinkStartResult:
+      type: object
+      required: [authorizationUrl]
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+          description: >-
+            Google authorization URL with client_id, redirect_uri, response_type=code,
+            scope=openid email profile, prompt=select_account, state, nonce,
+            code_challenge and code_challenge_method=S256.
+    GoogleMobileAuthInput:
+      oneOf:
+        - $ref: '#/components/schemas/GoogleMobileIdTokenInput'
+        - $ref: '#/components/schemas/GoogleMobilePkceInput'
+      discriminator:
+        propertyName: mode
+        mapping:
+          id_token: '#/components/schemas/GoogleMobileIdTokenInput'
+          pkce: '#/components/schemas/GoogleMobilePkceInput'
+    GoogleMobileIdTokenInput:
+      type: object
+      description: >-
+        No redirect URI. Android uses Credential Manager with Google Sign-In and
+        requests an ID token for the Web OAuth client (GOOGLE_CLIENT_ID), paired
+        with an Android OAuth client registered for the app package and signing
+        certificate fingerprint in Google Cloud. iOS uses the Google Sign-In SDK
+        and the iOS OAuth client (GOOGLE_IOS_CLIENT_ID) as audience, or the Web
+        client (GOOGLE_CLIENT_ID) when configured as serverClientID. Require the
+        audience configured for the SDK and the declared platform.
+      additionalProperties: false
+      required: [mode, platform, idToken, nonce]
+      properties:
+        mode: { type: string, const: id_token }
+        platform: { type: string, enum: [ios, android] }
+        idToken: { type: string, minLength: 1, maxLength: 4096, writeOnly: true }
+        nonce: { type: string, minLength: 1, maxLength: 256, description: Nonce issued by POST /auth/google/mobile/start. }
+    GoogleMobilePkceInput:
+      type: object
+      description: >-
+        iOS only. Use Expo AuthSession with ASWebAuthenticationSession, the iOS
+        OAuth client (GOOGLE_IOS_CLIENT_ID), S256 PKCE, the server-issued nonce
+        and locally checked state. Exchange using the same client and require
+        that client ID as the ID token audience.
+      additionalProperties: false
+      required: [mode, platform, code, codeVerifier, redirectUri, nonce]
+      properties:
+        mode: { type: string, const: pkce }
+        platform: { type: string, const: ios }
+        code: { type: string, minLength: 1, maxLength: 2048, writeOnly: true }
+        codeVerifier: { type: string, minLength: 43, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$', writeOnly: true }
+        redirectUri:
+          type: string
+          format: uri
+          description: iOS reversed-client-ID redirect URI; must exactly match GOOGLE_IOS_REDIRECT_URIS or return 400 VALIDATION_ERROR.
+        nonce: { type: string, minLength: 1, maxLength: 256, description: Nonce issued by POST /auth/google/mobile/start. }
+    GooglePendingRegistrationResult:
+      type: object
+      required: [status, pendingToken, expiresAt, prefill]
+      properties:
+        status: { type: string, const: pending_registration }
+        pendingToken:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Server-enforced single-use credential to complete Google registration. Expires within 10 minutes and can be revoked by the server.
+        expiresAt: { type: string, format: date-time }
+        prefill:
+          type: object
+          required: [email, name, image]
+          properties:
+            email: { type: string, format: email }
+            name: { type: [string, 'null'] }
+            image: { type: [string, 'null'], format: uri }
+    GoogleCompleteRegistrationInput:
+      type: object
+      additionalProperties: false
+      required: [transport, role, dateOfBirth, acceptedTerms, termsVersion]
+      properties:
+        transport: { type: string, enum: [cookie, bearer] }
+        pendingToken:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          writeOnly: true
+          description: Required for bearer transport. For cookie transport the server reads the credential from __Host-courtside-google-pending.
+        role: { type: string, enum: [player, coach] }
+        dateOfBirth:
+          type: string
+          format: date
+          writeOnly: true
+          description: A valid, non-future date relative to the current UTC date. Used only for age screening. Never persisted or logged; only age_screened_at and is_minor are stored.
+        acceptedTerms: { type: boolean, const: true, description: Acceptance of the Terms and Privacy Policy. }
+        termsVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Must match the active published Terms/Privacy version; stale or unknown values return 400 VALIDATION_ERROR. Recorded with acceptedTermsAt.
+        name: { type: string, maxLength: 120 }
+      if:
+        properties:
+          transport: { const: bearer }
+      then:
+        required: [pendingToken]
     Account:
       type: object
       required: [id, email, emailVerified, roles, name, image, isMinor, createdAt, updatedAt]

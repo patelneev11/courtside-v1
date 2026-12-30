@@ -64,6 +64,7 @@ if (BOOKING_SANDBOX === "true") {
     coachConnect: createSandboxCoachConnectService(origin),
     coach: { termsFor: () => SANDBOX_COACH_TERMS, provider },
     clipVideo,
+    googleOAuthSandbox: true,
     booking: {
       store: new MemoryBookStore({ clubs: [{
         ...club, id, name: "Sandbox Tennis Club", adapter,

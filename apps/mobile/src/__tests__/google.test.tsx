@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cookieSession } from "../api/client";
 import { sha256Base64Url } from "../auth/sha256";
 import { SignInScreen } from "../screens/SignInScreen";
+import { setLogoutPending } from "../api/pending-logout";
 
 vi.mock("react-native", async (original) => ({ ...await original<typeof import("react-native")>(), findNodeHandle: () => null }));
 vi.mock("expo-secure-store", () => ({ setItemAsync: vi.fn(), getItemAsync: vi.fn(), deleteItemAsync: vi.fn(async () => undefined) }));
@@ -124,6 +125,19 @@ it("asks the API whether web sign-in is available before leaving the page", asyn
   expect(url(0)).toBe("https://sandbox.example.com/api/v1/auth/google/start?returnTo=%2F");
 });
 
+it("won't restart web Google sign-in while an unfinished sign-out can't be completed", async () => {
+  setLogoutPending(true);
+  fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+  view();
+  press();
+  expect(await screen.findByText(/couldn't finish signing you out/)).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(url(0)).toBe("https://sandbox.example.com/api/v1/auth/session");
+  expect(localStorage.getItem("courtside.cookie-session")).toBeNull();
+  expect(localStorage.getItem("courtside.logout-pending")).toBe("1");
+  setLogoutPending(false);
+});
+
 it("says Google sign-in is unavailable on a device build without a client ID", async () => {
   Platform.OS = "android";
   vi.stubEnv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "");
@@ -197,6 +211,17 @@ it("finishes a web registration with the cookie and CSRF token only", async () =
   expect(init.headers["X-CSRF-Token"]).toBe("boot");
   expect(init.headers.Authorization).toBeUndefined();
   expect(sent(1)).toEqual({ role: "player", dateOfBirth: "2000-01-02", transport: "cookie", acceptedTerms: true, termsVersion: "2026-12-v1" });
+});
+
+it.each([
+  ["?google_auth=sign-in&error=ACCOUNT_LINK_REQUIRED", /then link Google from your account settings/],
+  ["?google_auth=complete", "Date of birth (YYYY-MM-DD)"],
+])("handles the Google return a static host forwards as /%s", async (query, shown) => {
+  window.history.replaceState(null, "", `/${query}`);
+  view();
+  if (typeof shown === "string") expect(await screen.findByLabelText(shown, { exact: false })).toBeTruthy();
+  else expect(await screen.findByText(shown)).toBeTruthy();
+  expect(window.location.search).toBe("");
 });
 
 it("explains an error the web callback returns with", async () => {

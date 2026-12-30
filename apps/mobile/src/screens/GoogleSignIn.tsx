@@ -3,7 +3,7 @@ import { Platform, Pressable, View } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { Alert, Button, Card, Icon, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
-import { ApiError, type BearerLogin, type SignUpRole } from "../api/auth";
+import { ApiError, finishPendingLogout, type BearerLogin, type SignUpRole } from "../api/auth";
 import { completeGoogle, exchangeGoogle, type PendingGoogle } from "../api/google";
 import { expectCookieSession } from "../api/session-storage";
 import { nativeGoogleCredential, nativeGoogleReady, startWebGoogle, webGoogleReturn, type GoogleCredential } from "../auth/google-oauth";
@@ -153,6 +153,11 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
     setBusy(true);
     try {
       if (Platform.OS === "web") {
+        if (!await finishPendingLogout()) {
+          setNotice("We couldn't finish signing you out. Check your connection and try again.");
+          setBusy(false);
+          return;
+        }
         expectCookieSession();
         // The page is leaving for Google, so the button stays busy.
         if (await startWebGoogle()) return;

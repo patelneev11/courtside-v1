@@ -452,6 +452,16 @@ describe("mobile authentication", () => {
     }));
     await waitFor(() => expect(screen.getByRole("heading", { name: /Tennis\s*lives\s*here\./ })).toBeTruthy());
     expect(clearAccessToken).toHaveBeenCalledOnce();
+
+    // The cookie may still be live, so the person is told and the retry revokes it.
+    expect(screen.getByRole("alert").textContent).toContain("may still be signed in");
+    fetchMock.mockResolvedValueOnce(Response.json({ ...session, csrfToken: "again" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    fireEvent.click(button("Retry sign out"));
+    await waitFor(() => expect(screen.queryByText(/may still be signed in/)).toBeNull());
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/logout$/), expect.objectContaining({
+      headers: { Accept: "application/json", "X-CSRF-Token": "again" },
+    }));
   });
 
   it.each([

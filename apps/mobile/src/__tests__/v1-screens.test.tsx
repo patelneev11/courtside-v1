@@ -82,6 +82,10 @@ it("groups city court rows into parks", () => {
   expect(parkName("HAMILTON (ALEXANDER)")).toBe("Alexander Hamilton");
   expect(["ASHE (ARTHUR) BEACH", "BELL (GEORGE,JR.)", "MCKINLEY (WILLIAM)"].map(parkName)).toEqual(["Arthur Ashe Beach", "George Bell Jr.", "William McKinley"]);
   expect(groupParks(rows).map((item) => [item.parkName, item.courtCount])).toEqual([["Abraham Lincoln", 1], ["Alexander Hamilton", 2]]);
+  // Neighbouring parks stay apart, at about 11 m precision.
+  const near = groupParks([{ park: "A", park_no: "1", x_coord: "-87.654321", y_coord: "41.891234" },
+    { park: "B", park_no: "2", x_coord: "-87.651111", y_coord: "41.893456" }]);
+  expect(near.map((park) => [park.lat, park.lng])).toEqual([[41.8912, -87.6543], [41.8935, -87.6511]]);
 });
 
 it("falls back to the city directory and hides live features the server does not have", async () => {
@@ -389,6 +393,9 @@ it("says when the server has no challenges API", async () => {
 it("maps allowlisted app links and ignores unsafe next paths", () => {
   expect(parseAppLink("courtside://sign-in?plan=masters")).toEqual({ screen: "sign-in", tab: "Home" });
   expect(parseAppLink("https://courtside.example/sign-up?next=/app/public-courts")).toEqual({ screen: "sign-up", tab: "Courts" });
+  for (const query of ["sign-in&", "complete"]) {
+    expect(parseAppLink(`https://courtside.example/?google_auth=${query}`)).toEqual({ screen: "sign-in", tab: "Home" });
+  }
   expect(parseAppLink("courtside://app/challenge")).toEqual({ screen: "app", tab: "Challenges" });
   for (const next of ["//evil.test", "https://evil.test/app/book", "/%2Fevil", "/app\\book"])
     expect(parseAppLink(`courtside://sign-in?next=${next}`)).toEqual({ screen: "sign-in", tab: "Home" });

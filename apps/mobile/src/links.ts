@@ -28,10 +28,13 @@ export function parseAppLink(url: string): AppLink | undefined {
   // courtside://sign-in has no host; https://host/sign-in does.
   const location = /^https?:/i.test(url) ? rest.slice(rest.indexOf("/") < 0 ? rest.length : rest.indexOf("/")) : `/${rest.replace(/^\/+/, "")}`;
   const [path, query = ""] = location.split("#")[0].split(/\?(.*)/s);
-  const next = new URLSearchParams(query).get("next");
+  const params = new URLSearchParams(query);
+  // Static hosts reach the Google callback paths through `public/`, which forwards them to the root.
   const route = path.replace(/\/+$/, "");
+  const forwarded = !route && params.has("google_auth");
+  const next = params.get("next");
   // The API's Google callback sends new web accounts here to finish registering.
-  if (route === "/auth/google/complete") return { screen: "sign-in", tab: "Home" };
+  if (forwarded || route === "/auth/google/complete") return { screen: "sign-in", tab: "Home" };
   if (route === "/sign-in" || route === "/sign-up") return { screen: route === "/sign-in" ? "sign-in" : "sign-up", tab: productTab(next) };
   if (route === "/app" || route.startsWith("/app/")) return { screen: "app", tab: productTab(route) };
 }

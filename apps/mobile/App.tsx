@@ -3,12 +3,13 @@ import { Linking, Platform, useColorScheme, ScrollView, StyleSheet, View } from 
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold } from "@expo-google-fonts/inter";
 import { StatusBar } from "expo-status-bar";
-import { Button, ScreenContainer, ThemeProvider } from "@courtside/ui/native";
+import { Alert, Button, ScreenContainer, ThemeProvider } from "@courtside/ui/native";
 import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
-import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
+import { ApiError, finishPendingLogout, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { getPlayerProfile, type PlayerProfile } from "./src/api/profiles";
-import { setCsrfToken } from "./src/api/client";
+import { cookieSession, setCsrfToken } from "./src/api/client";
+import { setLogoutPending } from "./src/api/pending-logout";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { AiCoachScreen } from "./src/screens/AiCoachScreen";
 import { AppShell } from "./src/screens/AppShell";
@@ -56,6 +57,7 @@ export default function App() {
   const [skippedSetup, setSkippedSetup] = useState(false);
   const [justSetUp, setJustSetUp] = useState(false);
   const [expiredFeed, setExpiredFeed] = useState<{ accountId: string; route: FeedRoute; skippedSetup: boolean }>();
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const [link, setLink] = useState<{ tab: string; id: number }>();
   const ageBlocked = useRef(false);
   ageBlocked.current = signupAgeBlocked;
@@ -112,6 +114,12 @@ export default function App() {
     let active = true;
     async function restoreSession() {
       try {
+        // A session the person signed out of is never restored, only revoked.
+        const revoked = await finishPendingLogout();
+        if (!revoked) {
+          if (active) setLogoutFailed(true);
+          return;
+        }
         const accessToken = await readAccessToken();
         if (!active || !accessToken) return;
         const session = await getSession(accessToken);
@@ -144,7 +152,12 @@ export default function App() {
   async function leaveAccount() {
     if (session) {
       // Signing out on this device never waits on the server agreeing to revoke.
-      await signOut(session.accessToken).catch(() => undefined);
+      await signOut(session.accessToken).catch((error: unknown) => {
+        // Only the server can end a cookie session, so a failed browser sign-out is remembered and retried.
+        if (session.accessToken !== cookieSession || (error instanceof ApiError && error.code === "UNAUTHENTICATED")) return;
+        setLogoutPending(true);
+        setLogoutFailed(true);
+      });
       await clearAccessToken().catch(() => undefined);
       setCsrfToken(undefined);
     }
@@ -194,6 +207,10 @@ export default function App() {
       <ThemeProvider mode={mode}>
         <SafeAreaView style={{ flex: 1, backgroundColor: getTheme(mode).background }}>
           <StatusBar style={mode === "dark" ? "light" : "dark"} />
+          {!session && logoutFailed && <View style={{ padding: spacing.sm, gap: spacing.sm }}>
+            <Alert variant="error">Courtside couldn't confirm you're signed out, so this browser may still be signed in.</Alert>
+            <Button variant="secondary" onPress={() => void finishPendingLogout().then((done) => setLogoutFailed(!done))}>Retry sign out</Button>
+          </View>}
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
             <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Challenges" : link?.tab ?? "Home"} request={link}
               extra={[
@@ -275,6 +292,7 @@ export default function App() {
                   } else {
                     setExpiredFeed(undefined);
                   }
+                  setLogoutFailed(false);
                   updateSession(login);
                 }}
                 onAgeBlocked={() => { setSignupAgeBlocked(true); setScreen("sign-up"); }}

@@ -74,8 +74,12 @@ export async function startWebGoogle() {
 export function webGoogleReturn() {
   if (Platform.OS !== "web") return undefined;
   const { pathname, search } = window.location;
-  const error = pathname === "/sign-in" ? new URLSearchParams(search).get("error") : null;
-  const registration = pathname === "/auth/google/complete";
+  const params = new URLSearchParams(search);
+  const path = pathname.replace(/(.)\/+$/, "$1");
+  // `public/` forwards both callback paths to the root on static hosts without a fallback route.
+  const forwarded = path === "/" ? params.get("google_auth") : null;
+  const error = path === "/sign-in" || forwarded === "sign-in" ? params.get("error") : null;
+  const registration = path === "/auth/google/complete" || forwarded === "complete";
   if (!error && !registration) return undefined;
   window.history.replaceState(null, "", "/");
   return { error, registration };

@@ -74,6 +74,19 @@ describe("Foundation auth API", () => {
       }));
     });
 
+  it("holds a bearer token in memory when a cross-site API never gets its CSRF cookie back", async () => {
+    vi.mocked(Platform).OS = "web";
+    vi.stubEnv("EXPO_PUBLIC_API_URL", "https://api.other.example");
+    fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }))
+      .mockResolvedValueOnce(apiError("CSRF_INVALID", 403))
+      .mockResolvedValueOnce(Response.json(login));
+    await expect(signIn(credentials)).resolves.toEqual(login);
+    expect(fetchMock).toHaveBeenLastCalledWith("https://api.other.example/api/v1/auth/login", expect.objectContaining({
+      body: JSON.stringify({ ...credentials, transport: "bearer" }),
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+    }));
+  });
+
   it("refuses cleartext loopback outside development builds", async () => {
     vi.stubGlobal("__DEV__", false);
     vi.stubEnv("EXPO_PUBLIC_API_URL", "http://localhost:4000");

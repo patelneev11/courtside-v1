@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -123,7 +124,10 @@ class CourtsideClipPlayerView(context: Context, appContext: AppContext) : ExpoVi
   }
 
   fun seek(ms: Int) {
-    if (prepared) player?.seekTo(ms)
+    if (!prepared) return
+    // The default stops at the previous keyframe, which can miss the requested swing frame.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) player?.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
+    else player?.seekTo(ms)
   }
 
   override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {

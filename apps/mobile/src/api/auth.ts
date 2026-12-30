@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 import { ApiError, apiRequest, cookieSession, setCsrfToken } from "./client";
+import { logoutPending, setLogoutPending } from "./pending-logout";
 
 export { ApiError } from "./client";
 
@@ -59,11 +60,20 @@ export async function cookieRequest(path: string, body: object): Promise<BearerL
   const session = data?.session;
   if (data?.transport !== "cookie" || !isSession(session)) throw new ApiError(status, "INVALID_SESSION", "Invalid session response.");
   setCsrfToken(session.csrfToken);
+  // The new cookie replaces whatever an unfinished sign-out left behind.
+  setLogoutPending(false);
   return { transport: "bearer", accessToken: cookieSession, session };
 }
 
 export async function signIn(input: SignInInput): Promise<BearerLogin> {
-  if (Platform.OS === "web") return cookieRequest("/auth/login", input);
+  if (Platform.OS === "web") {
+    try {
+      return await cookieRequest("/auth/login", input);
+    } catch (error) {
+      // An API on another site never gets its SameSite=Strict CSRF cookie back. The token is then held in memory only.
+      if (!(error instanceof ApiError && error.code === "CSRF_INVALID")) throw error;
+    }
+  }
   return bearerLogin(await apiRequest("/auth/login", { method: "POST", body: { ...input, transport: "bearer" } }));
 }
 
@@ -78,4 +88,18 @@ export async function getSession(token: string): Promise<Session> {
 export async function signOut(token: string) {
   const { status } = await apiRequest("/auth/logout", { method: "POST", token });
   if (status !== 204) throw new ApiError(status, "INVALID_LOGOUT", "Invalid logout response.");
+}
+
+/** Retries a web sign-out the server never confirmed. False while the cookie may still be live. */
+export async function finishPendingLogout() {
+  if (!logoutPending()) return true;
+  try {
+    // Also recovers the session's CSRF token, which a reload forgets.
+    await getSession(cookieSession);
+    await signOut(cookieSession);
+  } catch (error) {
+    if (!(error instanceof ApiError && error.code === "UNAUTHENTICATED")) return false;
+  }
+  setLogoutPending(false);
+  return true;
 }

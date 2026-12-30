@@ -11,6 +11,8 @@ activity health consent, adds AI Coach retry and spend accounting, supports aban
 idempotency reservation recovery, and adds coarse service location reads and enrollment retries.
 Migration 0005 stores profile, partner matching and rating history Elo as double precision,
 matching the Elo computation without rounding to two decimal places on write.
+Migration 0007 persists Google registration terms acceptance and records which OAuth account
+issued a session (ADR 0013). Neither field is backfilled for existing records.
 Run these commands from `packages/db` against a disposable sandbox database only.
 The connection applying the migration needs permission to create roles and schema objects
 and to install the trusted `btree_gist` extension if it is absent;
@@ -22,11 +24,13 @@ psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0002_book_and_profile.u
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.up.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0007_google_oauth.up.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0001_pilot_city_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0002_pilot_city_book_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f seeds/0003_pilot_city_compete_social_ai_seed.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "SET app.allow_demo_seed = 'true'" \
   -f seeds/0004_pilot_city_demo_seed.sql
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0007_google_oauth.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0005_widen_elo_columns.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0004_phase4_5_store_fixes.down.sql
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f migrations/0003_compete_social_ai.down.sql
@@ -61,9 +65,10 @@ loopback `AUTH_URL` and `BOOKING_SANDBOX` unset. Its
 `npm test` uses and removes a disposable Docker `postgres:16-alpine` instance by default.
 Set `DATABASE_URL` to test a **fresh, disposable local database** using `psql` instead.
 The test applies 0001–0003, loads the northwest Chicago suburbs fixtures twice, asserts
-RLS before and after applying 0004 and checks Elo precision and permissions after applying 0005.
-It checks that rolling back 0005, 0004 and 0003 restores their preceding schemas, rolls back the
-rest in reverse order and reapplies all five. It then loads all four seeds twice and checks the
+RLS before and after applying 0004, checks Elo precision and permissions after applying 0005,
+and tests Google registration, unlinking and RLS after applying 0007.
+It checks that rolling back 0007, 0005, 0004 and 0003 restores their preceding schemas, rolls back the
+rest in reverse order and reapplies the migrations. It then loads all four seeds twice and checks the
 demo data. The external database is left with seeded `app` tables.
 Rolling back every migration removes the schema and its grants, leaving the cluster-wide group roles in place.
 
@@ -89,6 +94,13 @@ columns; this isn't the stock PostgreSQL adapter's SQL layout.
 | `app.sessions` | `id`, `session_token` (`sessionToken`), `user_id` (`userId`), `expires` |
 | `app.verification_tokens` | `identifier`, `token`, `expires`; consume by `(identifier, token)` |
 | `app.user_roles` | `user_id`, `role`, `granted_at`; provision the authorized `player` or `coach` role before profile creation |
+
+For Google registration, insert `app.users.terms_version` with server-stamped
+`accepted_terms_at` in the registration transaction. For Google sign-in on either transport,
+set `app.sessions.oauth_account_id` to the linked `app.accounts.id` for the session's user;
+leave it null for non-OAuth sign-in. Unlink by deleting the account link, which cascades to its
+sessions in the same transaction. Do not delete all sessions for the user. These fields are
+only available to the Auth.js database role among runtime roles.
 
 Use dedicated server-side connections with separate credentials: an Auth.js connection
 assuming `courtside_auth` for adapter queries (including user creation, session lookup and

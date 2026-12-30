@@ -600,12 +600,7 @@ CREATE POLICY public_court_sessions_insert_own ON app.public_court_sessions
   );
 CREATE POLICY public_court_sessions_update_own ON app.public_court_sessions
   FOR UPDATE TO courtside_app USING (host_id = app.current_user_id())
-  WITH CHECK (
-    host_id = app.current_user_id() AND app_private.is_adult(host_id)
-    AND EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id)
-    AND (court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c
-      WHERE c.id = public_court_sessions.court_id AND c.is_active))
-  );
+  WITH CHECK (host_id = app.current_user_id() AND app_private.is_adult(host_id));
 CREATE POLICY public_court_sessions_delete_own ON app.public_court_sessions
   FOR DELETE TO courtside_app USING (host_id = app.current_user_id());
 CREATE POLICY public_court_sessions_service_read ON app.public_court_sessions
@@ -739,7 +734,8 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Public court session host is ineligible' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF NOT EXISTS (
+  IF (TG_OP = 'INSERT' OR NEW.park_id IS DISTINCT FROM OLD.park_id OR NEW.court_id IS DISTINCT FROM OLD.court_id)
+    AND NOT EXISTS (
     SELECT FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
     WHERE p.id = NEW.park_id AND p.is_active AND c.is_active AND c.rollout_status = 'active'
       AND (NEW.format <> 'group' OR NEW.max_players <= p.max_group_run_players)
@@ -810,7 +806,14 @@ BEGIN
     waitlist_count = waitlist_count - (OLD.status = 'waitlisted')::integer
   WHERE id = OLD.session_id RETURNING * INTO run;
 
-  IF FOUND AND OLD.status = 'joined' AND run.status = 'open' AND run.ends_at > clock_timestamp() THEN
+  IF FOUND AND OLD.status = 'joined' AND run.status = 'open' AND run.ends_at > clock_timestamp()
+    AND EXISTS (
+      SELECT FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
+      WHERE p.id = run.park_id AND p.is_active AND c.is_active AND c.rollout_status = 'active'
+        AND (run.court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts pc
+          WHERE pc.id = run.court_id AND pc.park_id = p.id AND pc.is_active))
+    )
+  THEN
     SELECT cp.player_id INTO promoted FROM app.public_court_participants cp
     WHERE cp.session_id = run.id AND cp.status = 'waitlisted'
       AND app_private.is_adult(cp.player_id) AND app_private.is_adult(run.host_id)

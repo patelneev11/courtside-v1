@@ -119,7 +119,7 @@ function redirect(response: ServerResponse, path: string) {
 
 type Options = {
   store: AuthStore;
-  origin: string;
+  webOrigin: string;
   authSecret: string;
   oauth: GoogleOAuth | null | undefined;
   readJson(request: IncomingMessage): Promise<unknown>;
@@ -134,9 +134,13 @@ type Options = {
 };
 
 export function googleRoutes({
-  store, origin, authSecret, oauth, readJson, isTrustedOrigin, rejectForeignOrigin,
+  store, webOrigin, authSecret, oauth, readJson, isTrustedOrigin, rejectForeignOrigin,
   issueSession, sessionCookie, sessionMaxAge, json,
 }: Options) {
+  function redirectToWeb(response: ServerResponse, path: string) {
+    return redirect(response, new URL(path, webOrigin).href);
+  }
+
   async function identity(token: string, audiences: string[], expectedNonce?: string) {
     const result = claimsPayload.safeParse(await oauth!.verifyIdToken(token));
     if (!result.success || !audiences.includes(result.data.aud) || result.data.exp <= Date.now() / 1000
@@ -178,7 +182,7 @@ export function googleRoutes({
     limit();
     const { config } = oauth;
     if (route === "start") {
-      const next = safeNext(params, origin);
+      const next = safeNext(params, webOrigin);
       const state = randomToken();
       const nonce = randomToken();
       const codeVerifier = randomToken();
@@ -208,11 +212,11 @@ export function googleRoutes({
       if (account) {
         const { sessionToken } = await issueSession(account, "cookie");
         response.appendHeader("Set-Cookie", sessionCookie(sessionToken, sessionMaxAge));
-        return redirect(response, flow.next);
+        return redirectToWeb(response, flow.next);
       }
       const value = seal("cookie", { ...profile, next: flow.next, exp: Date.now() + onboardingMaxAge * 1000 }, authSecret);
       response.appendHeader("Set-Cookie", flowCookie(onboardingCookie, value, onboardingMaxAge));
-      return redirect(response, `/onboarding/google${flow.next === "/" ? "" : `?next=${encodeURIComponent(flow.next)}`}`);
+      return redirectToWeb(response, `/onboarding/google${flow.next === "/" ? "" : `?next=${encodeURIComponent(flow.next)}`}`);
     }
 
     if (route === "mobile") {

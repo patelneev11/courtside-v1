@@ -39,6 +39,7 @@ type ApiOptions = {
   allowedOrigins?: string[];
   authSecret: string;
   googleOAuth?: GoogleOAuth | null;
+  googleWebOrigin?: string;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
   activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
@@ -82,7 +83,7 @@ async function readJson(request: IncomingMessage) {
 
 export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
-  googleOAuth = createGoogleOAuth(origin),
+  googleOAuth = createGoogleOAuth(origin), googleWebOrigin = process.env.GOOGLE_WEB_ORIGIN?.trim(),
   activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
   sandboxClipUpload = false,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
@@ -91,6 +92,19 @@ export function createApiServer({
     throw new Error("phaseReceipts is required when PostgreSQL activity or coach stores are configured.");
   }
   const trustedOrigins = new Set([origin, ...(allowedOrigins ?? [])].map((value) => new URL(value).origin));
+  let webOrigin = origin;
+  if (googleOAuth) {
+    if (googleWebOrigin) {
+      const configured = URL.parse(googleWebOrigin);
+      if (!configured || !["https:", "http:"].includes(configured.protocol)
+        || configured.href !== `${configured.origin}/` || !trustedOrigins.has(configured.origin)) {
+        throw new Error("GOOGLE_WEB_ORIGIN must be a trusted origin (AUTH_URL or CORS_ORIGINS).");
+      }
+      webOrigin = configured.origin;
+    } else {
+      webOrigin = [...trustedOrigins].find((value) => value !== origin && /^https?:\/\//.test(value)) ?? origin;
+    }
+  }
   const adapter = createCourtsideAuthAdapter(store);
   const limit = createAuthRateLimiter(rateLimit);
   const limitCsrf = createAuthRateLimiter(rateLimit);
@@ -172,7 +186,7 @@ export function createApiServer({
   }
 
   const google = googleRoutes({
-    store, origin, authSecret, oauth: googleOAuth, readJson, isTrustedOrigin, rejectForeignOrigin,
+    store, webOrigin, authSecret, oauth: googleOAuth, readJson, isTrustedOrigin, rejectForeignOrigin,
     issueSession, sessionCookie: cookie, sessionMaxAge, json,
   });
 

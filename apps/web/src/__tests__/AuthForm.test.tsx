@@ -363,7 +363,7 @@ describe("signed-in screen", () => {
     expect(fetch.mock.calls[0][0]).toBe("/api/v1/me");
     expect(screen.getByRole("heading", { name: "Welcome, Sam" })).toBeTruthy();
     expect(screen.getAllByRole("link").filter((link) => link.closest("nav")).map((link) => link.getAttribute("href")))
-      .toEqual(["/home", "/book", "/play", "/ai-coach", "/feed", "/profile", "/coach"]);
+      .toEqual(["/home", "/book", "/play?tab=challenges", "/ai-coach", "/feed", "/profile", "/coach"]);
   });
 
   it("restores heading focus after the loading heading disappears on sign-in navigation", async () => {

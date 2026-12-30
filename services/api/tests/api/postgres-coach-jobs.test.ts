@@ -451,6 +451,13 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await ledger(jobId)).toEqual([]);
   });
 
+  it("expires a queued delivery after its processing metadata is no longer visible", async () => {
+    const { jobId } = await admitted(Date.UTC(2024, 0, 1));
+    expect((await service.query("SELECT id FROM app.clip_processing_metadata($1)", [jobId])).rows).toEqual([]);
+    expect(await jobs.claim(jobId, "late", Date.now(), 1000)).toEqual({ kind: "done" });
+    expect(await job(jobId)).toMatchObject({ status: "expired", failure_code: "deadline_exceeded" });
+  });
+
   it("expires overdue jobs and charges calls that never settled", async () => {
     const now = noon(6);
     const { jobId } = await admitted(now);

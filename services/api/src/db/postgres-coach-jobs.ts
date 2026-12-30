@@ -186,7 +186,7 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
         `SELECT j.*, m.size_bytes, m.duration_ms, COALESCE(m.upload_completed_at, k.updated_at) AS uploaded_at,
             (m.size_bytes IS NOT NULL AND ${usable("$2")}) AS usable
           FROM app.ai_coach_jobs j LEFT JOIN app.clips k ON k.id = j.clip_id
-          LEFT JOIN LATERAL app.clip_upload_metadata(k.id) m ON true
+          LEFT JOIN LATERAL app.clip_processing_metadata(j.id) m ON true
           WHERE j.id = $1 AND j.kind = 'clip_analysis'`, [jobId, this.scopedPolicy],
       );
       return work(db, row, !!row && !row.deleted_at && row.usable);
@@ -222,6 +222,10 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
   claim(jobId: string, owner: string, now: number, leaseMs: number) {
     return this.withJob(jobId, async (db, row, isUsable) => {
       if (!row || !open(row.status)) return { kind: "done" as const };
+      if (now >= +row.deadline_at) {
+        await end(db, jobId, "expired", "deadline_exceeded", now);
+        return { kind: "done" as const };
+      }
       if (!isUsable) {
         await fail(db, jobId, "consent_withdrawn", now);
         return { kind: "done" as const };
@@ -334,7 +338,8 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
         await this.chargeFailed(db, row, owner, now);
         return false;
       }
-      if (!isUsable) await fail(db, jobId, "consent_withdrawn", now);
+      if (now >= +row.deadline_at) await end(db, jobId, "expired", "deadline_exceeded", now);
+      else if (!isUsable) await fail(db, jobId, "consent_withdrawn", now);
       else if (outcome.status !== "succeeded") {
         await end(db, jobId, outcome.status, outcome.reason === "consent_withdrawn" ? "CONSENT_REVOKED" : outcome.reason, now);
       } else {

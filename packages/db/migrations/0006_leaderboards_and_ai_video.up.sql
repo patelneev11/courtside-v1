@@ -156,17 +156,19 @@ GRANT INSERT (storage_bucket, original_filename, sha256_checksum) ON app.clips T
 GRANT UPDATE (width_px, height_px, fps, frame_count, codec, upload_completed_at) ON app.clips TO courtside_service;
 
 REVOKE SELECT ON app.clips FROM courtside_service;
-GRANT SELECT (id, user_id, storage_key, consent_id, content_type, size_bytes, duration_ms, status,
+GRANT SELECT (id, user_id, consent_id, status,
   expires_at, deleted_at, purged_at, created_at, updated_at) ON app.clips TO courtside_service;
 
 CREATE FUNCTION app.clip_upload_metadata(wanted uuid) RETURNS TABLE (
   storage_bucket text, original_filename text, sha256_checksum text, width_px integer, height_px integer,
-  fps numeric, frame_count integer, codec text, upload_completed_at timestamptz
+  fps numeric, frame_count integer, codec text, upload_completed_at timestamptz,
+  storage_key text, content_type text, size_bytes bigint, duration_ms integer
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT c.storage_bucket, c.original_filename, c.sha256_checksum, c.width_px, c.height_px,
-    c.fps, c.frame_count, c.codec, c.upload_completed_at
+    c.fps, c.frame_count, c.codec, c.upload_completed_at,
+    c.storage_key, c.content_type, c.size_bytes, c.duration_ms
   FROM app.clips c JOIN app.consent_records r ON r.id = c.consent_id
   WHERE c.id = wanted AND c.status <> 'deleted' AND c.deleted_at IS NULL AND c.purged_at IS NULL
     AND (c.expires_at IS NULL OR c.expires_at > now()) AND r.revoked_at IS NULL
@@ -175,18 +177,29 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION app.clip_upload_metadata(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.clip_upload_metadata(uuid) TO courtside_service;
+COMMENT ON FUNCTION app.clip_upload_metadata(uuid) IS
+  'Service upload/processing metadata for an unexpired, unpurged clip with its original active video consent. Require ready status for analysis. Cleanup uses app.clips lifecycle columns and app.purge_clip, not this function.';
 
 CREATE FUNCTION app_private.block_purged_clip_metadata_writes() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 BEGIN
-  IF NOT EXISTS (SELECT FROM app.clip_upload_metadata(OLD.id))
+  IF (
+    OLD.purged_at IS NOT NULL AND (
+      (NEW.storage_key, NEW.content_type, NEW.size_bytes, NEW.duration_ms, NEW.expires_at, NEW.purged_at)
+      IS DISTINCT FROM
+      (OLD.storage_key, OLD.content_type, OLD.size_bytes, OLD.duration_ms, OLD.expires_at, OLD.purged_at)
+    )
+  ) OR (
+    (OLD.purged_at IS NOT NULL OR NOT EXISTS (SELECT FROM app.clip_upload_metadata(OLD.id)))
     AND EXISTS (
       SELECT FROM jsonb_each(to_jsonb(NEW)) j
       WHERE j.key IN ('storage_bucket', 'original_filename', 'sha256_checksum', 'width_px', 'height_px',
         'fps', 'frame_count', 'codec', 'upload_completed_at')
-        AND j.value <> 'null'::jsonb AND j.value IS DISTINCT FROM to_jsonb(OLD) -> j.key
-    ) THEN
+        AND (OLD.purged_at IS NOT NULL OR j.value <> 'null'::jsonb)
+        AND j.value IS DISTINCT FROM to_jsonb(OLD) -> j.key
+    )
+  ) THEN
     RAISE EXCEPTION 'Video metadata is not writable for this clip' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
@@ -202,6 +215,9 @@ BEGIN
   PERFORM FROM app.clips WHERE id = wanted AND (status = 'deleted' OR expires_at <= now()) FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Only deleted or expired clips can be purged' USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT FROM app.clips WHERE id = wanted AND purged_at IS NOT NULL) THEN
+    RETURN;
   END IF;
   UPDATE app.ai_coach_jobs SET deleted_at = now() WHERE clip_id = wanted AND deleted_at IS NULL;
   PERFORM app.purge_ai_coach_job(id) FROM app.ai_coach_jobs WHERE clip_id = wanted;
@@ -638,27 +654,52 @@ $$;
 REVOKE ALL ON FUNCTION app_private.is_run_blocked(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_private.is_run_blocked(uuid) TO courtside_app;
 
-CREATE FUNCTION app_private.is_public_court_session_member(wanted uuid) RETURNS boolean
+CREATE FUNCTION app_private.is_public_court_session_confirmed_member(wanted uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT EXISTS (SELECT FROM app.public_court_sessions s WHERE s.id = wanted
     AND s.host_id = app.current_user_id())
     OR EXISTS (SELECT FROM app.public_court_participants cp WHERE cp.session_id = wanted
-      AND cp.player_id = app.current_user_id());
+      AND cp.player_id = app.current_user_id() AND cp.status = 'joined');
 $$;
-REVOKE ALL ON FUNCTION app_private.is_public_court_session_member(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app_private.is_public_court_session_member(uuid) TO courtside_app;
+REVOKE ALL ON FUNCTION app_private.is_public_court_session_confirmed_member(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_private.is_public_court_session_confirmed_member(uuid) TO courtside_app;
 
 CREATE POLICY public_court_sessions_read ON app.public_court_sessions
   FOR SELECT TO courtside_app USING (
     host_id = app.current_user_id() OR (
       app_private.is_adult(app.current_user_id()) AND app_private.is_adult(host_id)
       AND NOT app_private.is_run_blocked(id)
-      AND EXISTS (SELECT FROM app.public_parks p WHERE p.id = public_court_sessions.park_id)
-      AND (court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts c
-        WHERE c.id = public_court_sessions.court_id))
+      AND app_private.is_public_court_session_confirmed_member(id)
     )
   );
+
+CREATE FUNCTION app_private.public_court_runs_discovery() RETURNS TABLE (
+  session_id uuid, park_id uuid, format text, status text, max_players smallint, spots_remaining integer,
+  preferred_playstyle text, min_elo double precision, max_elo double precision,
+  min_utr numeric, max_utr numeric, starts_at timestamptz, is_closed boolean
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT s.id, s.park_id, s.format, s.status, s.max_players,
+    CASE WHEN s.status IN ('open', 'full') AND s.ends_at > now() THEN s.max_players - s.participant_count ELSE 0 END,
+    s.preferred_playstyle, s.min_elo, s.max_elo, s.min_utr, s.max_utr,
+    date_bin(interval '1 hour', s.starts_at, '2000-01-01 00:00:00+00'::timestamptz),
+    s.status IN ('cancelled', 'completed') OR s.ends_at <= now()
+  FROM app.public_court_sessions s
+  JOIN app.public_parks p ON p.id = s.park_id
+  JOIN app.public_court_cities c ON c.slug = p.city_slug
+  WHERE p.is_active AND c.is_active AND c.rollout_status = 'active'
+    AND (s.court_id IS NULL OR EXISTS (SELECT FROM app.public_park_courts pc
+      WHERE pc.park_id = s.park_id AND pc.id = s.court_id AND pc.is_active))
+    AND app_private.is_adult(app.current_user_id()) AND app_private.is_adult(s.host_id)
+    AND NOT app_private.is_run_blocked(s.id, app.current_user_id(), false);
+$$;
+REVOKE ALL ON FUNCTION app_private.public_court_runs_discovery() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_private.public_court_runs_discovery() TO courtside_app;
+CREATE VIEW app.public_court_runs_discovery WITH (security_invoker = true) AS
+  SELECT * FROM app_private.public_court_runs_discovery();
+GRANT SELECT ON app.public_court_runs_discovery TO courtside_app;
 
 ALTER TABLE app.public_court_participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.public_court_participants FORCE ROW LEVEL SECURITY;
@@ -668,8 +709,8 @@ GRANT SELECT, INSERT, DELETE ON app.public_court_participants TO courtside_app;
 CREATE POLICY public_court_participants_read ON app.public_court_participants
   FOR SELECT TO courtside_app USING (
     player_id = app.current_user_id() OR (
-      app_private.is_adult(app.current_user_id()) AND app_private.is_adult(player_id)
-      AND app_private.is_public_court_session_member(session_id) AND NOT app_private.is_run_blocked(session_id)
+      status = 'joined' AND app_private.is_adult(app.current_user_id()) AND app_private.is_adult(player_id)
+      AND app_private.is_public_court_session_confirmed_member(session_id) AND NOT app_private.is_run_blocked(session_id)
       AND NOT app_private.is_blocked(player_id)
     )
   );
@@ -690,7 +731,15 @@ CREATE FUNCTION app_private.normalize_public_court_session_status() RETURNS trig
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 BEGIN
-  IF TG_OP = 'INSERT' AND NOT EXISTS (
+  IF TG_OP = 'UPDATE' AND OLD.status IN ('cancelled', 'completed') AND NEW.status <> OLD.status THEN
+    RAISE EXCEPTION 'A terminal public court session cannot change status' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT app_private.is_adult(NEW.host_id) OR NOT EXISTS (
+    SELECT FROM app.user_roles r WHERE r.user_id = NEW.host_id AND r.role = 'player'
+  ) THEN
+    RAISE EXCEPTION 'Public court session host is ineligible' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT EXISTS (
     SELECT FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
     WHERE p.id = NEW.park_id AND p.is_active AND c.is_active AND c.rollout_status = 'active'
       AND (NEW.format <> 'group' OR NEW.max_players <= p.max_group_run_players)

@@ -1,11 +1,13 @@
 BEGIN;
 
 DROP VIEW app.public_court_matchmaking;
+DROP VIEW app.public_court_runs_discovery;
+DROP FUNCTION app_private.public_court_runs_discovery();
 DROP TABLE app.public_court_matchmaking_opt_ins;
 DROP TABLE app.public_court_participants, app.public_court_sessions;
 DROP FUNCTION app_private.sync_public_court_session_status(), app_private.normalize_public_court_session_status(),
   app_private.enforce_public_court_session_capacity(), app_private.join_public_court_host(),
-  app_private.is_public_court_session_member(uuid), app_private.is_run_blocked(uuid),
+  app_private.is_public_court_session_confirmed_member(uuid), app_private.is_run_blocked(uuid),
   app_private.is_run_blocked(uuid, uuid, boolean), app_private.public_court_matchmaking();
 
 DROP VIEW app.public_park_live_status;
@@ -43,7 +45,7 @@ ALTER TABLE app.clips
   DROP COLUMN frame_count,
   DROP COLUMN codec,
   DROP COLUMN upload_completed_at;
-REVOKE SELECT (id, user_id, storage_key, consent_id, content_type, size_bytes, duration_ms, status,
+REVOKE SELECT (id, user_id, consent_id, status,
   expires_at, deleted_at, purged_at, created_at, updated_at) ON app.clips FROM courtside_service;
 GRANT SELECT ON app.clips TO courtside_service;
 

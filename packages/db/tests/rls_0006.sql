@@ -229,6 +229,7 @@ UPDATE app.clips SET status = 'ready', width_px = 1920, height_px = 1080, fps = 
 WHERE id = '46200000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_upload_metadata(''46200000-0000-4000-8000-000000000001'')
   WHERE storage_bucket = ''coach-videos'' AND original_filename = ''swing.mp4'' AND sha256_checksum = repeat(''a'', 64)
+  AND storage_key = ''owner/swing.mp4'' AND content_type = ''video/mp4'' AND size_bytes = 65536
   AND width_px = 1920 AND height_px = 1080 AND fps = 29.97 AND frame_count = 90 AND codec = ''h264''
   AND upload_completed_at = now()', 1);
 
@@ -300,15 +301,28 @@ SET LOCAL ROLE courtside_service;
 
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_upload_metadata(''46200000-0000-4000-8000-000000000001'')', 0);
+SELECT pg_temp.expect_error('SELECT storage_key FROM app.clips', '42501');
+SELECT pg_temp.expect_error('SELECT content_type, size_bytes, duration_ms FROM app.clips', '42501');
 SELECT pg_temp.expect_error('INSERT INTO app.clip_analysis_frames (analysis_id, clip_id, user_id, frame_index, timestamp_ms)
   VALUES (''46400000-0000-4000-8000-000000000001'', ''46200000-0000-4000-8000-000000000001'',
     ''46000000-0000-4000-8000-000000000002'', 24, 767)', '42501');
 UPDATE app.clips SET status = 'deleted' WHERE id = '46200000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT id FROM app.clips
+  WHERE id = ''46200000-0000-4000-8000-000000000001'' AND status = ''deleted'' AND purged_at IS NULL', 1);
+SELECT app.purge_clip('46200000-0000-4000-8000-000000000001');
 SELECT app.purge_clip('46200000-0000-4000-8000-000000000001');
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.ai_coach_spend_ledger
   WHERE job_id = ''46300000-0000-4000-8000-000000000001'' AND attempt = 1 AND cost_microusd = 1234', 1);
 SELECT pg_temp.expect_error('UPDATE app.clips SET width_px = 640
+  WHERE id = ''46200000-0000-4000-8000-000000000001''', '42501');
+SELECT pg_temp.expect_error('UPDATE app.clips SET content_type = ''video/webm''
+  WHERE id = ''46200000-0000-4000-8000-000000000001''', '42501');
+SELECT pg_temp.expect_error('UPDATE app.clips SET size_bytes = 123
+  WHERE id = ''46200000-0000-4000-8000-000000000001''', '42501');
+SELECT pg_temp.expect_error('UPDATE app.clips SET duration_ms = 123
+  WHERE id = ''46200000-0000-4000-8000-000000000001''', '42501');
+SELECT pg_temp.expect_error('UPDATE app.clips SET expires_at = now()
   WHERE id = ''46200000-0000-4000-8000-000000000001''', '42501');
 SET LOCAL ROLE NONE;
 SELECT pg_temp.expect_rows('SELECT FROM app.clips WHERE id = ''46200000-0000-4000-8000-000000000001''
@@ -420,24 +434,42 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''4
 SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', '42501');
 SET LOCAL ROLE courtside_service;
 SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000004'')', '42501');
+DO $$
+DECLARE terminal text;
+BEGIN
+  FOREACH terminal IN ARRAY ARRAY['cancelled', 'completed'] LOOP
+    PERFORM pg_temp.expect_error(format('INSERT INTO app.public_court_sessions
+      (park_id, host_id, starts_at, ends_at, status)
+      VALUES (''46500000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000004'',
+        now(), now() + interval ''1 hour'', %L)', terminal), '42501');
+  END LOOP;
+END;
+$$;
 SELECT pg_temp.expect_rows('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000006'')', 1);
 SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000001'')', '42501');
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001'' AND status = ''full'' AND participant_count = 2', 1);
 SELECT pg_temp.expect_rows('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', ''46000000-0000-4000-8000-000000000003'')', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE session_id = ''46700000-0000-4000-8000-000000000001'' AND player_id = ''46000000-0000-4000-8000-000000000003'' AND status = ''waitlisted'' AND waitlist_position > 0', 1);
 SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000003';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE status = ''waitlisted'' AND player_id = app.current_user_id()', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE player_id <> app.current_user_id()', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery WHERE status = ''full'' AND spots_remaining = 0', 1);
+SELECT pg_temp.expect_error('SELECT host_id, court_id, ends_at FROM app.public_court_runs_discovery', '42703');
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE session_id = ''46700000-0000-4000-8000-000000000001''', 0);
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
-SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE session_id = ''46700000-0000-4000-8000-000000000001''', 3);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE session_id = ''46700000-0000-4000-8000-000000000001''', 2);
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants WHERE player_id = app.current_user_id()', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE session_id = ''46700000-0000-4000-8000-000000000001'' AND player_id = ''46000000-0000-4000-8000-000000000003'' AND status = ''joined'' AND waitlist_position IS NULL', 1);
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000006';
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_participants WHERE player_id = app.current_user_id()', 1);
-SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001'' AND status = ''open'' AND participant_count = 1 AND waitlist_count = 0', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery WHERE session_id = ''46700000-0000-4000-8000-000000000001'' AND status = ''open'' AND spots_remaining = 1', 1);
 SAVEPOINT host_blocks_joined_player;
 SET LOCAL ROLE NONE;
 INSERT INTO app.blocks (blocker_id, blocked_id) VALUES
@@ -453,16 +485,28 @@ ROLLBACK TO SAVEPOINT host_blocks_joined_player;
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled'' WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
+SELECT pg_temp.expect_error('UPDATE app.public_court_sessions SET status = ''open''
+  WHERE id = ''46700000-0000-4000-8000-000000000001''', '23514');
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
-SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001'' AND status = ''cancelled''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery WHERE session_id = ''46700000-0000-4000-8000-000000000001''
+  AND status = ''cancelled'' AND is_closed AND starts_at = date_trunc(''hour'', now())', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE session_id = ''46700000-0000-4000-8000-000000000001''', 0);
 SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', '23514');
+SET LOCAL ROLE courtside_service;
+SELECT pg_temp.expect_error('UPDATE app.public_court_sessions SET status = ''open''
+  WHERE id = ''46700000-0000-4000-8000-000000000001''', '23514');
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 SELECT pg_temp.expect_rows('DELETE FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);
 SET LOCAL ROLE courtside_service;
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants', 0);
+INSERT INTO app.public_court_sessions (id, park_id, host_id, starts_at, ends_at, status)
+VALUES ('46700000-0000-4000-8000-000000000002', '46500000-0000-4000-8000-000000000001',
+  '46000000-0000-4000-8000-000000000002', now(), now() + interval '1 hour', 'completed');
+SELECT pg_temp.expect_error('UPDATE app.public_court_sessions SET status = ''open''
+  WHERE id = ''46700000-0000-4000-8000-000000000002''', '23514');
 
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';

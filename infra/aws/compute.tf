@@ -11,7 +11,7 @@ locals {
     api = {
       image = var.api_image
       secrets = [
-        "AUTH_URL", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY",
+        "AUTH_URL", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY",
         "AUTH_SECRET", "SENTRY_DSN_API", "STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET",
         "STRIPE_CONNECT_CLIENT_ID", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER",
         "RESEND_API_KEY", "ONESIGNAL_APP_ID", "ONESIGNAL_API_KEY", "GOOGLE_MAPS_API_KEY",
@@ -103,7 +103,14 @@ resource "aws_iam_role_policy" "execution" {
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = "${aws_cloudwatch_log_group.app[each.key].arn}:log-stream:*"
       },
-      { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = aws_secretsmanager_secret.runtime[each.key].arn }
+      {
+        Effect = "Allow"
+        Action = ["secretsmanager:GetSecretValue"]
+        Resource = concat(
+          [aws_secretsmanager_secret.runtime[each.key].arn],
+          each.key == "api" ? values(aws_secretsmanager_secret.api_db)[*].arn : []
+        )
+      }
     ]
   })
 }
@@ -143,9 +150,11 @@ resource "aws_ecs_task_definition" "app" {
     environment = [
       for name, value in merge(local.common_environment, local.task_environment[each.key]) : { name = name, value = value }
     ]
-    secrets = [
+    secrets = concat([
       for name in each.value.secrets : { name = name, valueFrom = "${aws_secretsmanager_secret.runtime[each.key].arn}:${name}::" }
-    ]
+      ], each.key == "api" ? [
+      for name, secret in aws_secretsmanager_secret.api_db : { name = name, valueFrom = secret.arn }
+    ] : [])
     logConfiguration = {
       logDriver = "awslogs"
       options = {

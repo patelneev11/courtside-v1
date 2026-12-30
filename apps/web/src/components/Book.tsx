@@ -42,7 +42,10 @@ export function Book({ initialTab = "Courts", coachFilters }: { initialTab?: Tab
   return <>
     <div className="cs-row cs-between">
       <Text variant="display">Book</Text>
-      <Link className="cs-link cs-action" href="/bookings">My bookings</Link>
+      <div className="cs-row">
+        {account?.roles.includes("player") && <Link className="cs-link cs-action" href="/public-courts">Chicago public courts</Link>}
+        <Link className="cs-link cs-action" href="/bookings">My bookings</Link>
+      </div>
     </div>
     <div role="tablist" aria-label="Booking type" className="cs-row cs-tabs">
       {tabs.map((item, index) => <button key={item} id={`book-tab-${item}`} type="button" role="tab"

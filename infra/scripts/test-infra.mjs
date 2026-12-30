@@ -257,6 +257,37 @@ test('Terraform plugs the HTTPS edge into ECS web/API and protects queue, storag
   }
 });
 
+test('Terraform injects distinct database secrets into the API and scopes access to its execution role', () => {
+  const compute = read('aws/compute.tf');
+  const storage = read('aws/messaging_storage.tf');
+  const api = compute.match(/^    api = \{([\s\S]*?)^    \}/m)?.[1] ?? '';
+  assert.match(api, /image\s*=\s*var\.api_image/);
+  assert.doesNotMatch(api, /"(?:(?:AUTH|APP|SERVICE)_)?DATABASE_URL"/);
+
+  const dbSecrets = storage.match(/^resource "aws_secretsmanager_secret" "api_db" \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  const secretNames = dbSecrets.match(/for_each\s*=\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.deepEqual(Object.fromEntries([...secretNames.matchAll(/(\w+)\s*=\s*"([^"]+)"/g)]
+    .map(([, name, suffix]) => [name, suffix])), {
+    AUTH_DATABASE_URL: 'auth',
+    APP_DATABASE_URL: 'app',
+    SERVICE_DATABASE_URL: 'service',
+  });
+  assert.match(dbSecrets, /name\s*=\s*"\$\{local\.name\}\/api\/database\/\$\{each\.value\}"/);
+
+  const definition = compute.match(/^resource "aws_ecs_task_definition" "app" \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(definition, /execution_role_arn\s*=\s*aws_iam_role\.execution\[each\.key\]\.arn/);
+  assert.match(definition, /each\.key == "api" \? \[\s*for name, secret in aws_secretsmanager_secret\.api_db : \{ name = name, valueFrom = secret\.arn \}\s*\] : \[\]/);
+
+  const policy = compute.match(/^resource "aws_iam_role_policy" "execution" \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(policy, /role\s*=\s*aws_iam_role\.execution\[each\.key\]\.id/);
+  assert.match(policy, /Effect\s*=\s*"Allow"\s+Action\s*=\s*\["secretsmanager:GetSecretValue"\]\s+Resource\s*=\s*concat\(\s*\[aws_secretsmanager_secret\.runtime\[each\.key\]\.arn\],\s*each\.key == "api" \? values\(aws_secretsmanager_secret\.api_db\)\[\*\]\.arn : \[\]\s*\)/);
+});
+
+test('Terraform probes the public sign-in page for web without changing the API probe', () => {
+  const targetGroup = read('aws/edge.tf').match(/^resource "aws_lb_target_group" "http" \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(targetGroup, /health_check\s*\{\s*path\s*=\s*each\.key == "api" \? "\/api\/v1\/health" : "\/sign-in"\s*\}/);
+});
+
 test('Terraform refuses unauthenticated origin requests and gates both forwarding rules', () => {
   const edge = read('aws/edge.tf');
   const block = (type, name) => edge.match(new RegExp(`^resource "${type}" "${name}" \\{([\\s\\S]*?)^\\}`, 'm'))?.[1] ?? '';

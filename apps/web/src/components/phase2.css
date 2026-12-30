@@ -38,6 +38,24 @@
 .cs-step-title { margin: 0; font: inherit; font-weight: 700; }
 .cs-metric { font-family: var(--cs-font-mono); }
 .cs-field-error { color: var(--cs-color-error); }
+.cs-court-directory { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-sm); }
+.cs-court-directory li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--cs-space-sm); padding-block: var(--cs-space-sm); border-block-end: 1px solid var(--cs-color-border); }
+.cs-court-directory li > div { display: grid; gap: var(--cs-space-xs); }
+.cs-court-directory button.cs-action { background: var(--cs-color-surface); cursor: pointer; }
+.cs-court-map-frame { overflow: hidden; border-radius: var(--cs-radius-card); border: 1px solid var(--cs-glass-border, var(--cs-color-border)); }
+.cs-court-popup { display: grid; gap: 0.375rem; max-height: 14rem; overflow: auto; }
+.cs-court-popup h2 { margin: 0; }
+@media (max-width: 480px) {
+  .cs-court-map:has(.leaflet-popup) .leaflet-control-zoom { visibility: hidden; }
+  .cs-court-popup { max-height: 10rem; }
+}
+.cs-court-map.leaflet-container { z-index: 0; height: clamp(19rem, 55svh, 34rem); background: var(--cs-color-background); }
+.cs-court-map.leaflet-container :is(.leaflet-control-attribution, .leaflet-control-zoom a, .leaflet-popup-content-wrapper, .leaflet-popup-tip) { background: var(--cs-color-surface); color: var(--cs-color-text); }
+.cs-court-map.leaflet-container :is(.leaflet-control-attribution a, .leaflet-popup-content a, a.leaflet-popup-close-button) { color: var(--cs-color-text); }
+.cs-court-map.leaflet-container .leaflet-control-zoom a { width: var(--cs-touch-target); height: var(--cs-touch-target); line-height: var(--cs-touch-target); }
+.cs-court-map .cs-court-pin { display: grid; place-items: center; border-radius: 50%; }
+.cs-court-pin::after { content: ""; box-sizing: border-box; width: 22px; height: 22px; border: 3px solid var(--cs-color-surface); border-radius: 50%; background: var(--cs-color-accent); box-shadow: 0 0 0 1px var(--cs-color-text); }
+.cs-court-pin:focus-visible { outline: 2px solid var(--cs-color-primary); outline-offset: 2px; }
 .cs-feed-text { white-space: pre-wrap; }
 .cs-feed-skeleton { height: var(--cs-space-lg); background: var(--cs-color-border); border-radius: var(--cs-radius-control); }
 .cs-feed-skeleton:first-child { width: 50%; }

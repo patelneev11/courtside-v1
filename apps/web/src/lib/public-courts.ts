@@ -1,6 +1,51 @@
 import type { Page } from "./api";
 import { request } from "./auth";
 
+export const courtConditions = ["dry", "damp", "wet", "unplayable"] as const;
+export const courtIssues = ["cracked", "nets_damaged", "nets_missing", "lights_out", "standing_water"] as const;
+export const courtCrowding = ["empty", "light", "moderate", "busy", "full"] as const;
+export const courtFormats = ["singles", "doubles", "group"] as const;
+export const courtPlaystyles = ["aggressive_baseliner", "defensive_baseliner", "counterpuncher", "all_court", "serve_and_volley", "big_server"] as const;
+export const ratingSharing = ["none", "courtside_elo", "self_reported_utr", "both"] as const;
+export const partnerFormats = ["singles", "doubles", "hitting"] as const;
+
+type CourtObservation = {
+  openCourts: number;
+  waitMinutes: number;
+  surfaceCondition: (typeof courtConditions)[number];
+  courtIssues: (typeof courtIssues)[number][];
+  crowdedness: (typeof courtCrowding)[number];
+};
+export type PublicCourtLiveStatus = CourtObservation & { checkInCountLast60m: number; lastCheckInAt: string; isStale: boolean };
+export type CreatePublicCourtCheckInInput = CourtObservation & {
+  note?: string; proximityConsent: true; proximity: { lat: number; lng: number };
+};
+export type PublicCourtCheckInResult = {
+  checkIn: CourtObservation & { id: string; courtId: string; createdAt: string; note?: string };
+  liveStatus: PublicCourtLiveStatus | null;
+};
+
+type Playstyle = (typeof courtPlaystyles)[number];
+type RatingRange = { min: number; max: number };
+export type MatchmakingCriteria = { playstyle?: Playstyle; eloRange?: RatingRange; utrRange?: RatingRange };
+export type CreatePublicCourtRunInput = {
+  format: (typeof courtFormats)[number]; maxPlayers: number; startsAt: string; endsAt: string;
+  matchmakingCriteria?: MatchmakingCriteria;
+};
+export type PublicCourtRun = CreatePublicCourtRunInput & {
+  id: string; courtId: string; status: "open" | "full" | "cancelled" | "completed"; joinedCount: number;
+  waitlistCount: number; myStatus: "not_joined" | "joined" | "waitlisted";
+};
+export type PublicCourtRunPage = Page<PublicCourtRun>;
+export type PublicCourtHittingPartner = {
+  playerId: string; displayName: string; playstyle?: Playstyle; courtsideRating?: number | null; selfReportedUtr?: number | null;
+};
+export type PublicCourtMatchmakingPage = Page<PublicCourtHittingPartner>;
+export type PublicCourtMatchmakingPreferences = {
+  optedIn: boolean; interestedCourtIds: string[]; sharePlaystyle: boolean; shareRating: (typeof ratingSharing)[number];
+  preferredFormats?: (typeof partnerFormats)[number][];
+};
+
 export type PublicCourt = {
   id: string;
   parkName: string;
@@ -16,7 +61,8 @@ export type PublicCourt = {
   access: "free_walk_up" | "permit_required" | "reservation_required" | null;
   sourceUrl: string;
   verifiedAt: string;
-  liveStatus: { openCourts: number; waitMinutes: number; surfaceCondition: string; isStale: boolean } | null;
+  maxGroupRunPlayers: number | null;
+  liveStatus: PublicCourtLiveStatus | null;
 };
 
 function readCourt(court: PublicCourt): PublicCourt {

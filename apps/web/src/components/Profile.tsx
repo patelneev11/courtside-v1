@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { useAccount } from "./AppShell";
 import { day, Feedback, Panel, planName, ResourceNotice, useResource } from "./Phase2";
 import { CoachCard, PlayerCard } from "./ProfileCards";
+import { ProductHeader } from "./ProductHeader";
 
 const billingNames = { stripe_billing: "Stripe", apple_app_store: "Apple App Store", google_play: "Google Play" };
 
@@ -54,8 +55,10 @@ export function Profile() {
   }
 
   return <>
-    <Text variant="display">Profile</Text>
-      {account.roles.includes("player") && <PlayerCard />}
+    <ProductHeader title="Profile" kicker="Player card, gear and settings" />
+    <div className="cs-profile-layout">
+      {account.roles.includes("player") && <div className="cs-profile-player"><PlayerCard /></div>}
+      <div className="cs-stack">
       {account.roles.includes("coach") && <CoachCard isMinor={account.isMinor} />}
       <Membership />
       <Panel>
@@ -64,5 +67,7 @@ export function Profile() {
         <div className="cs-cta"><Button variant="secondary" loading={busy} onPress={signOut}>Sign out</Button></div>
         <Feedback loading={busy ? "Signing out…" : undefined} error={error} />
       </Panel>
+      </div>
+    </div>
   </>;
 }

@@ -3,6 +3,7 @@ import { webcrypto } from "node:crypto";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppNav, AppShell } from "@/components/AppShell";
+import { Analytics } from "@/components/Analytics";
 import { Book } from "@/components/Book";
 import { BookingJourney } from "@/components/BookingJourney";
 import { Bookings } from "@/components/Bookings";
@@ -33,6 +34,31 @@ const account: Account = {
   id: "account", email: "coach@example.test", name: "Ace", roles: ["player", "coach"],
   emailVerified: null, isMinor: false, image: null, ...timestamps,
 };
+
+it("collapses the desktop sidebar and switches the product theme without hiding navigation from assistive technology", async () => {
+  sessionStorage.removeItem("courtside:product-theme");
+  backend({ "/me": () => account });
+  const view = render(<AppShell><h1>Demo page</h1></AppShell>);
+  const nav = await screen.findByRole("navigation", { name: "Main navigation" });
+  await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+  expect(view.container.querySelector("[data-sidebar-collapsed]")?.getAttribute("data-sidebar-collapsed")).toBe("true");
+  expect(within(nav).getByRole("link", { name: "Analytics" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Switch day or night session" }));
+  expect(view.container.querySelector("[data-theme]")?.getAttribute("data-theme")).toBe("night");
+  await userEvent.click(screen.getByRole("button", { name: "Switch day or night session" }));
+  expect(view.container.querySelector("[data-theme]")?.getAttribute("data-theme")).toBe("day");
+  sessionStorage.removeItem("courtside:product-theme");
+});
+
+it("shows only recorded analytics and explains unavailable ratings", async () => {
+  backend({ "/me": () => account,
+    "/sessions": () => page({ id: "session", startsAt, endsAt, distanceMeters: null, caloriesBurned: null, createdAt: startsAt }) });
+  render(<AppShell><Analytics /></AppShell>);
+  expect(await screen.findByRole("heading", { name: "Analytics" })).toBeTruthy();
+  expect(await screen.findByText("60 min")).toBeTruthy();
+  expect(await screen.findByText("Your rating is unavailable.")).toBeTruthy();
+  expect(screen.queryByText("No sessions logged yet.")).toBeNull();
+});
 
 it("groups secondary destinations under More in the compact player navigation", async () => {
   const user = userEvent.setup();
@@ -125,7 +151,7 @@ it("waits for session, exposes one active navigation item and moves between Book
   expect(screen.getByText("Checking your session…")).toBeTruthy();
   expect(screen.queryByRole("navigation")).toBeNull();
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getAllByRole("link")).toHaveLength(8);
+  expect(within(nav).getAllByRole("link")).toHaveLength(9);
   expect(within(nav).getByRole("link", { name: "Coach Dashboard" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Book", current: "page" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "Chicago public courts" }).getAttribute("href")).toBe("/public-courts");
@@ -351,7 +377,7 @@ it("does not show or load the Coach Dashboard for a player even if a coach profi
   render(<AppShell><CoachDashboard /></AppShell>);
   const nav = await screen.findByRole("navigation");
   await screen.findByRole("heading", { name: "Coach access" });
-  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Home", "Book", "Public Courts", "Challenges", "AI Coach", "Feed", "Profile"]);
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Home", "Book", "Public Courts", "Challenges", "AI Coach", "Analytics", "Feed", "Profile"]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/profiles/coach/me"))).toBe(false);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/classes"))).toBe(false);
 });

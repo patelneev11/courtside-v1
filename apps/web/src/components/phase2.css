@@ -42,6 +42,14 @@
 .cs-court-directory li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--cs-space-sm); padding-block: var(--cs-space-sm); border-block-end: 1px solid var(--cs-color-border); }
 .cs-court-directory li > div { display: grid; gap: var(--cs-space-xs); }
 .cs-court-directory button.cs-action { background: var(--cs-color-surface); cursor: pointer; }
+.cs-court-status { display: grid; gap: var(--cs-space-xs); margin: 0; }
+.cs-court-status > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--cs-space-xs) var(--cs-space-md); }
+.cs-court-status dd { margin: 0; }
+.cs-court-form fieldset { display: grid; min-width: 0; gap: var(--cs-space-sm); padding: var(--cs-space-sm); border: 1px solid var(--cs-color-border); border-radius: var(--cs-radius-control); }
+.cs-court-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--cs-space-sm); }
+.cs-court-form label:not(.cs-check) { display: grid; gap: var(--cs-space-xs); }
+.cs-court-form :is(input:not([type="checkbox"]), select, textarea) { width: 100%; min-width: 0; min-height: var(--cs-touch-target); background: var(--cs-color-background); color: var(--cs-color-text); border: 1px solid var(--cs-color-border); border-radius: var(--cs-radius-control); padding-inline: var(--cs-space-xs); }
+.cs-court-popup button.cs-action { background: var(--cs-color-surface); cursor: pointer; }
 .cs-court-map-frame { overflow: hidden; border-radius: var(--cs-radius-card); border: 1px solid var(--cs-glass-border, var(--cs-color-border)); }
 .cs-court-popup { display: grid; gap: 0.375rem; max-height: 14rem; overflow: auto; }
 .cs-court-popup h2 { margin: 0; }

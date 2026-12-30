@@ -3,8 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthForm } from "@/components/AuthForm";
+import SignInPage from "@/app/sign-in/page";
+import SignUpPage from "@/app/sign-up/page";
 import { SignedInHome } from "@/components/SignedInHome";
 import { Providers } from "@/app/providers";
+import * as auth from "@/lib/auth";
 
 const router = vi.hoisted(() => ({ replace: vi.fn() }));
 const route = vi.hoisted(() => ({ pathname: "/sign-in" }));
@@ -57,87 +60,100 @@ afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   router.replace.mockClear();
 });
 
-it("sits while the hidden password control is focused and resumes on Show or blur", async () => {
+it("shows and hides the password and resets visibility on blur", async () => {
   const user = userEvent.setup();
-  const { container } = render(<AuthForm mode="sign-in" />);
-  const scene = container.querySelector("svg[data-state]")!;
-  expect(scene.getAttribute("data-state")).toBe("playing");
+  render(<AuthForm mode="sign-in" />);
   await user.click(input(/^password/i));
-  expect(scene.getAttribute("data-pose")).toBe("sit");
   expect(screen.getAllByLabelText(/password/i)).toHaveLength(1);
   await user.click(screen.getByRole("button", { name: "Show typed characters" }));
   expect(input(/^password/i).type).toBe("text");
-  expect(scene.getAttribute("data-state")).toBe("playing");
   await user.click(screen.getByRole("button", { name: "Hide typed characters" }));
-  expect(scene.getAttribute("data-state")).toBe("sitting");
+  expect(input(/^password/i).type).toBe("password");
   await user.click(input(/^email/i));
-  expect(scene.getAttribute("data-state")).toBe("playing");
   await user.click(input(/^password/i));
   await user.click(screen.getByRole("button", { name: "Show typed characters" }));
   await user.click(input(/^email/i));
   await user.click(input(/^password/i));
   expect(input(/^password/i).type).toBe("password");
-  expect(scene.getAttribute("data-state")).toBe("sitting");
   await user.tab();
   await user.keyboard("{Enter}");
   expect(input(/^password/i).type).toBe("text");
   await user.tab({ shift: true });
   expect(input(/^password/i).type).toBe("password");
-  expect(scene.getAttribute("data-state")).toBe("sitting");
   const google = screen.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" });
-  expect(google.disabled).toBe(true);
+  expect(google.disabled).toBe(false);
   expect(button().compareDocumentPosition(google) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-it("seats the player when typing after Show without hiding the password", async () => {
+it("keeps the password visible while typing after Show", async () => {
   const user = userEvent.setup();
-  const { container } = render(<AuthForm mode="sign-in" />);
-  const scene = container.querySelector("svg[data-state]")!;
+  render(<AuthForm mode="sign-in" />);
   await user.click(input(/^password/i));
   await user.click(screen.getByRole("button", { name: "Show typed characters" }));
-  expect(scene.getAttribute("data-state")).toBe("playing");
   await user.type(input(/^password/i), "x");
   expect(input(/^password/i).type).toBe("text");
-  expect(scene.getAttribute("data-state")).toBe("sitting");
   await user.click(input(/^email/i));
-  expect(scene.getAttribute("data-state")).toBe("playing");
+  expect(input(/^password/i).type).toBe("password");
 });
 
-it("does not offer unwired Google sign-in in production", () => {
+it("offers Google sign-in in production", async () => {
   vi.stubEnv("NODE_ENV", "production");
-  render(<AuthForm mode="sign-in" />);
-  expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+  const start = vi.spyOn(auth, "startGoogleSignIn").mockImplementation(() => {});
+  render(await SignInPage({ searchParams: Promise.resolve({}) }));
+  const google = screen.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" });
+  expect(google.disabled).toBe(false);
+  await userEvent.click(google);
+  expect(start).toHaveBeenCalledWith(undefined);
   expect(screen.queryByText("Google sign-in is coming soon.")).toBeNull();
   expect(button().disabled).toBe(false);
 });
 
-it("lets the visitor pause and resume the rally", async () => {
-  const user = userEvent.setup();
-  const { container } = render(<AuthForm mode="sign-in" />);
-  const scene = container.querySelector("svg[data-state]")!;
-  await user.click(screen.getByRole("button", { name: "Pause rally animation" }));
-  expect(scene.getAttribute("data-state")).toBe("paused");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Hit a ball" }).disabled).toBe(true);
-  await user.click(screen.getByRole("button", { name: "Play rally animation" }));
-  expect(scene.getAttribute("data-state")).toBe("playing");
+it("offers Google sign-up and passes through the requested destination", async () => {
+  const start = vi.spyOn(auth, "startGoogleSignIn").mockImplementation(() => {});
+  render(await SignUpPage({ searchParams: Promise.resolve({ returnTo: "/book?tab=coaches" }) }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
+  expect(start).toHaveBeenCalledWith("/book?tab=coaches");
 });
 
-it("uses immediate static poses when reduced motion is requested", async () => {
+it.each([
+  ["ACCOUNT_LINK_REQUIRED", /sign in with your email and password/i],
+  ["OAUTH_CANCELLED", /google sign-in was cancelled/i],
+  ["OAUTH_STATE_INVALID", /session expired/i],
+  ["unrecognized", /google sign-in couldn’t be completed/i],
+])("announces the Google sign-in error %s", async (error, message) => {
+  render(await SignInPage({ searchParams: Promise.resolve({ error }) }));
+  expect(errorRegion().textContent).toMatch(message);
+});
+
+it("plays muted, inline, looping footage with a text-free panel and a separate pause control", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const panel = container.querySelector("[data-rally-panel]")!;
+  expect(panel.textContent).toBe("");
+  expect(panel.querySelector("svg")).toBeNull();
+  expect(panel.querySelector("video")).toMatchObject({ muted: true, autoplay: true, loop: true, playsInline: true });
+  await user.click(screen.getByRole("button", { name: "Pause rally video" }));
+  expect(panel.querySelector("video")).toBeNull();
+  expect(panel.querySelector("img")?.getAttribute("src")).toBe("/videos/tennis-rally.webp");
+  await user.click(screen.getByRole("button", { name: "Play rally video" }));
+  fireEvent.error(panel.querySelector("video")!);
+  expect(panel.querySelector("video")).toBeNull();
+  expect(panel.querySelector("img")).toBeTruthy();
+});
+
+it("does not load a video when reduced motion is requested", () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     matches: query.includes("prefers-reduced-motion"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
   })));
-  const animate = vi.fn();
-  vi.stubGlobal("requestAnimationFrame", animate);
   const { container } = render(<AuthForm mode="sign-in" />);
-  const scene = container.querySelector("svg[data-state]")!;
-  expect(scene.getAttribute("data-pose")).toBe("ready");
-  fireEvent.focus(input(/^password/i));
-  expect(scene.getAttribute("data-pose")).toBe("sit");
-  expect(scene.querySelector('[data-part="head"]')?.getAttribute("transform")).toBe("translate(112.0 258.0)");
-  expect(animate).not.toHaveBeenCalled();
+  const panel = container.querySelector("[data-rally-panel]")!;
+  expect(panel.querySelector("video")).toBeNull();
+  expect(panel.querySelector("img")?.getAttribute("src")).toBe("/videos/tennis-rally.webp");
+  expect(screen.queryByRole("button", { name: "Pause rally video" })).toBeNull();
 });
 
 describe.each([
@@ -382,11 +398,10 @@ describe("signed-in screen", () => {
   it("confirms the session", async () => {
     const fetch = mockFetch(json({ name: "Sam", roles: ["player", "coach"] }));
     render(<SignedInHome />);
-    expect(await screen.findByText("You’re signed in.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Good (morning|afternoon|evening), Sam/ })).toBeTruthy();
     expect(fetch.mock.calls[0][0]).toBe("/api/v1/me");
-    expect(screen.getByRole("heading", { name: "Welcome, Sam" })).toBeTruthy();
     expect(screen.getAllByRole("link").filter((link) => link.closest("nav")).map((link) => link.getAttribute("href")))
-      .toEqual(["/home", "/book", "/public-courts", "/play?tab=challenges", "/ai-coach", "/feed", "/profile", "/coach"]);
+      .toEqual(["/home", "/book", "/public-courts", "/challenge", "/ai-coach", "/analytics", "/feed", "/profile", "/coach"]);
   });
 
   it("restores heading focus after the loading heading disappears on sign-in navigation", async () => {
@@ -411,7 +426,7 @@ describe("signed-in screen", () => {
     mockFetch(new TypeError("Failed to fetch"), json({ roles: ["player"] }));
     render(<SignedInHome />);
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("You’re signed in.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeTruthy();
   });
 });
 

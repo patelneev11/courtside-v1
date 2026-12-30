@@ -1,4 +1,11 @@
+import { parseClipFeedback } from "./ai-coach";
 import { AuthError, request, type Role } from "./auth";
+import type {
+  CreatePublicCourtCheckInInput, CreatePublicCourtRunInput, PublicCourtCheckInResult, PublicCourtMatchmakingPage,
+  PublicCourtMatchmakingPreferences, PublicCourtRun, PublicCourtRunPage,
+} from "./public-courts";
+
+export type { ClipFeedback, ClipHudFrame, ClipStrokeMarker } from "./ai-coach";
 
 type Timestamps = { createdAt: string; updatedAt: string };
 export type Account = Timestamps & {
@@ -111,15 +118,6 @@ export type ClipJob = {
   admittedAt: string; deadlineAt: string; finishedAt: string | null;
   failureCode: "ANALYSIS_FAILED" | "DEADLINE_EXCEEDED" | "CONSENT_REVOKED" | null;
 };
-export type ClipHudFrame = {
-  offsetMs: number; points: { landmark: string; x: number; y: number }[];
-  angles: { joint: string; degrees: number }[]; racketHeadSpeedMps: number | null;
-};
-export type ClipStrokeMarker = { offsetMs: number; phase: "unit_turn" | "contact" | "follow_through" };
-export type ClipFeedback = {
-  jobId: string; summary: string; recommendations: string[]; playbackUrl: string; playbackExpiresAt: string;
-  hud: { durationMs: number; frames: ClipHudFrame[]; markers: ClipStrokeMarker[] };
-};
 type Pagination = { cursor?: string; limit?: number };
 type Location = { city?: string; state?: string };
 export type SafetyTarget = { kind: "profile" | "feed_post" | "gauntlet_run" | "match"; id: string };
@@ -131,22 +129,24 @@ export type LeaderboardQuery = Pagination & (
   | { clubId: string; courtName?: string; city?: never; state?: never }
 );
 
-async function get<T>(path: string, query?: Record<string, string | number | undefined>): Promise<T> {
+async function get<T>(path: string, query?: Record<string, string | number | undefined>, credentials?: RequestCredentials): Promise<T> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query ?? {})) {
     if (value !== undefined && value !== "") params.set(key, String(value));
   }
-  return (await request(params.size ? `${path}?${params}` : path, { cache: "no-store" })).json();
+  return (await request(params.size ? `${path}?${params}` : path, { cache: "no-store", ...(credentials && { credentials }) })).json();
 }
 
 type WriteKey = string | (() => string);
 
-async function write(path: string, method: "POST" | "PATCH" | "PUT" | "DELETE", body?: object, writeKey?: WriteKey) {
-  const { csrfToken } = await get<{ csrfToken: string | null }>("/auth/session");
+async function write(path: string, method: "POST" | "PATCH" | "PUT" | "DELETE", body?: object, writeKey?: WriteKey,
+  credentials?: RequestCredentials) {
+  const { csrfToken } = await get<{ csrfToken: string | null }>("/auth/session", undefined, credentials);
   if (typeof csrfToken !== "string" || !csrfToken) throw new AuthError("CSRF_INVALID", 403);
   const idempotencyKey = typeof writeKey === "function" ? writeKey() : writeKey;
   return request(path, {
     method,
+    ...(credentials && { credentials }),
     headers: {
       "X-CSRF-Token": csrfToken,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -161,6 +161,26 @@ async function writeJson<T>(...args: Parameters<typeof write>): Promise<T> {
 }
 
 const byId = (path: string, id: string) => `${path}/${encodeURIComponent(id)}`;
+const courtPath = (id: string) => byId("/public-courts", id);
+const courtRunPath = (courtId: string, runId: string) => byId(`${courtPath(courtId)}/runs`, runId);
+const courtPreferencesPath = "/public-courts/me/matchmaking-preferences";
+const courtWriteKey = () => crypto.randomUUID();
+
+export const publicCourtActivity = {
+  checkIn: (id: string, input: CreatePublicCourtCheckInInput) =>
+    writeJson<PublicCourtCheckInResult>(`${courtPath(id)}/check-ins`, "POST", input, courtWriteKey, "include"),
+  listRuns: (id: string, query?: Pagination) => get<PublicCourtRunPage>(`${courtPath(id)}/runs`, query, "include"),
+  createRun: (id: string, input: CreatePublicCourtRunInput) =>
+    writeJson<PublicCourtRun>(`${courtPath(id)}/runs`, "POST", input, courtWriteKey, "include"),
+  joinRun: (id: string, runId: string) =>
+    writeJson<PublicCourtRun>(`${courtRunPath(id, runId)}/join`, "POST", undefined, courtWriteKey, "include"),
+  leaveRun: async (id: string, runId: string) => { await write(`${courtRunPath(id, runId)}/join`, "DELETE", undefined, undefined, "include"); },
+  findPartners: (id: string, query?: Pagination & { runId?: string }) =>
+    get<PublicCourtMatchmakingPage>(`${courtPath(id)}/matchmaking`, query, "include"),
+  getPreferences: () => get<PublicCourtMatchmakingPreferences>(courtPreferencesPath, undefined, "include"),
+  savePreferences: (input: PublicCourtMatchmakingPreferences) =>
+    writeJson<PublicCourtMatchmakingPreferences>(courtPreferencesPath, "PUT", input, undefined, "include"),
+};
 
 export async function uploadAiCoachClip(upload: ClipUpload, file: Blob, signal: AbortSignal, onProgress: (percent: number) => void) {
   const url = new URL(upload.uploadUrl);
@@ -213,7 +233,7 @@ export const api = {
   deleteAiCoachClipJob: async (id: string, key: string) => {
     await write(byId("/ai-coach/jobs", id), "DELETE", undefined, key);
   },
-  getAiCoachClipFeedback: (id: string) => get<ClipFeedback>(`${byId("/ai-coach/jobs", id)}/feedback`),
+  getAiCoachClipFeedback: async (id: string) => parseClipFeedback(await get<unknown>(`${byId("/ai-coach/jobs", id)}/feedback`)),
   me: () => get<Account>("/me"),
   updateMe: (input: { name?: string | null; image?: string | null }) => writeJson<Account>("/me", "PATCH", input),
   entitlements: () => get<Entitlements>("/me/entitlements"),

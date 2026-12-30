@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AiCoach } from "@/components/AiCoach";
 import { AppNav } from "@/components/AppShell";
-import { readClipDuration } from "@/lib/ai-coach";
+import { readClipDuration, type CvClipHud } from "@/lib/ai-coach";
 import { api, uploadAiCoachClip, type ClipFeedback, type ClipJob } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 
@@ -451,6 +452,97 @@ it("recovers from a feedback load error and shows empty movement and drill secti
   click("Try again");
   expect(await screen.findByText("No movement details for this clip.")).toBeTruthy();
   expect(screen.getByText("No recommendations for this clip.")).toBeTruthy();
+});
+
+const unavailableMetric = { measurementStatus: "unavailable", value: null } as const;
+const cvHud: CvClipHud = {
+  durationMs: 3000, frames: [], markers: [], schemaVersion: "cv_v1",
+  videoMetadata: { durationMs: 3000, fps: 30, width: 1000, height: 500, frameCount: 3, supportsByteRanges: true },
+  poseFrames: [
+    { frameIndex: 0, timestampMs: 0, landmarks: [
+      { name: "left_shoulder", x: .2, y: .3, confidence: .9 },
+      { name: "left_elbow", x: .4, y: .5, confidence: .9 },
+      { name: "left_wrist", x: .6, y: .7, confidence: .24 },
+    ] },
+    { frameIndex: 1, timestampMs: 417.25, landmarks: [
+      { name: "left_shoulder", x: .3, y: .4, confidence: .9 },
+      { name: "left_elbow", x: .5, y: .6, confidence: .9 },
+    ] },
+    { frameIndex: 2, timestampMs: 1300.5, landmarks: [] },
+  ],
+  strokePhases: [
+    { phase: "unit_turn", frameIndex: 0, timestampMs: 0, confidence: .8 },
+    { phase: "trophy", frameIndex: 1, timestampMs: 417.25, confidence: .8 },
+    { phase: "contact", frameIndex: 2, timestampMs: 1300.5, confidence: .9 },
+  ],
+  biomechanics: {
+    hipRotationDeg: { measurementStatus: "measured", value: -27 },
+    shoulderRotationDeg: unavailableMetric,
+    kneeBendDeg: { measurementStatus: "measured", value: 0 },
+    elbowExtensionDeg: unavailableMetric, contactPointHeightM: unavailableMetric,
+    tossOffsetM: unavailableMetric, racketHeadSpeedMps: unavailableMetric,
+    kineticChainTiming: { measurementStatus: "measured", value: [
+      { segment: "hips", timestampMs: 310 }, { segment: "arm", timestampMs: 440 },
+    ] },
+  },
+};
+
+async function openCvFeedback(hud: CvClipHud) {
+  seed();
+  vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
+  vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue({ ...result, hud });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const view = render(<AiCoach policy={policy} />);
+  fireEvent.click(await screen.findByRole("button", { name: "View feedback" }));
+  const video = await screen.findByLabelText<HTMLVideoElement>("Analyzed clip");
+  fireEvent.loadedMetadata(video);
+  return { video, ...view };
+}
+
+it("syncs confident COCO joints to variable timestamps and seeks phases with the keyboard", async () => {
+  const { video, container } = await openCvFeedback(cvHud);
+  const skeleton = screen.getByRole("img", { name: "Measured pose skeleton" });
+  expect(skeleton.querySelectorAll("circle")).toHaveLength(2);
+  expect(skeleton.querySelectorAll("line")).toHaveLength(1);
+  expect(skeleton.querySelector("line")?.getAttribute("x1")).toBe("200");
+  expect(container.querySelector(".cs-clip-overlay polyline")).toBeNull();
+  expect(screen.getByText("No racket-head trace is available for this clip.")).toBeTruthy();
+
+  video.currentTime = .417;
+  fireEvent.timeUpdate(video);
+  expect(skeleton.querySelector("line")?.getAttribute("x1")).toBe("200");
+  const trophy = button(/^Trophy,/);
+  trophy.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(video.currentTime).toBe(.41725);
+  expect(trophy.getAttribute("aria-current")).toBe("step");
+  expect(skeleton.querySelector("line")?.getAttribute("x1")).toBe("300");
+  video.currentTime = 1.4;
+  fireEvent.timeUpdate(video);
+  expect(button(/^Contact,/).getAttribute("aria-current")).toBe("step");
+  expect(screen.queryByRole("img", { name: "Measured pose skeleton" })).toBeNull();
+
+  const metrics = within(screen.getByRole("region", { name: "Biomechanical measurements" }));
+  expect(metrics.getByText("-27°")).toBeTruthy();
+  expect(metrics.getByText("0°")).toBeTruthy();
+  expect(metrics.getAllByText("Not measured")).toHaveLength(5);
+  expect(within(metrics.getByRole("list", { name: "Kinetic chain peaks" })).getAllByRole("listitem").map((item) => item.textContent))
+    .toEqual(["hips · 0.31 s", "arm · 0.44 s"]);
+});
+
+it("shows real racket tracking when present without substituting missing body pose or timing", async () => {
+  const { video, container } = await openCvFeedback({
+    ...cvHud, frames: result.hud.frames,
+    poseFrames: cvHud.poseFrames.map((frame) => ({ ...frame, landmarks: [] })),
+    biomechanics: { ...cvHud.biomechanics, kineticChainTiming: unavailableMetric },
+  });
+  video.currentTime = 1;
+  fireEvent.timeUpdate(video);
+  expect(container.querySelector(".cs-clip-overlay polyline")?.getAttribute("points")).toBe("25,50 50,75");
+  expect(screen.queryByRole("img", { name: "Measured pose skeleton" })).toBeNull();
+  expect(screen.getByText("No reliable body pose was measured for this clip.")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Kinetic chain peaks" })).toBeNull();
+  expect(screen.getByText("Kinetic chain timing").nextElementSibling?.textContent).toBe("Not measured");
 });
 
 it("refreshes expired playback without losing text, but clears results if consent is denied", async () => {

@@ -1,10 +1,177 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { PublicCourts } from "@/components/PublicCourts";
+import * as appShell from "@/components/AppShell";
 import snapshot from "@/lib/chicago-public-courts.json";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const activeCourt = {
+  id: "court", parkName: "Live Tennis Courts", lat: 41.95, lng: -87.7, courtCount: 3,
+  sourceUrl: "https://www.chicagoparkdistrict.com/parks-facilities/abbott-tennis-court",
+  verifiedAt: "2026-12-30T12:00:00Z", maxGroupRunPlayers: 6, liveStatus: null,
+};
+const defaultPreferences = { optedIn: false, interestedCourtIds: [], sharePlaystyle: false, shareRating: "none" };
+const report = { openCourts: 2, waitMinutes: 5, surfaceCondition: "dry", courtIssues: ["nets_damaged"],
+  crowdedness: "moderate", isStale: true, checkInCountLast60m: 3, lastCheckInAt: "2026-12-30T12:00:00Z" };
+const futureRun = {
+  id: "run", courtId: "court", format: "singles", maxPlayers: 2, startsAt: "2099-01-02T12:00:00.000Z",
+  endsAt: "2099-01-02T13:00:00.000Z", status: "full", joinedCount: 2, waitlistCount: 0, myStatus: "not_joined",
+};
+const fail = (code: string, status = 403) => Response.json({ error: { code } }, { status });
+type Route = (path: string, request: RequestInit) => Response | undefined;
+
+async function openLiveCourt(route: Route = () => undefined, isMinor = false) {
+  vi.spyOn(appShell, "useAccount").mockReturnValue({
+    id: "player", roles: ["player"], isMinor, email: "player@example.test", emailVerified: null,
+    name: null, image: null, createdAt: "", updatedAt: "",
+  });
+  const fetch = vi.fn(async (path: string, request: RequestInit = {}) => {
+    const reply = route(path, request);
+    if (reply) return reply;
+    if (path.endsWith("/cities")) return Response.json({
+      items: [{ citySlug: "chicago", city: "Chicago", cityStatus: "active" }], nextCursor: null,
+    });
+    if (path === "/api/v1/public-courts?city=chicago") return Response.json({ items: [activeCourt], nextCursor: null });
+    if (path.endsWith("/court")) return Response.json(activeCourt);
+    if (path.endsWith("/matchmaking-preferences")) return Response.json(defaultPreferences);
+    if (path.endsWith("/runs")) return Response.json({ items: [], nextCursor: null });
+    if (path.endsWith("/auth/session")) return Response.json({ csrfToken: "court-csrf" });
+    throw new Error("Unexpected request: " + path);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const user = userEvent.setup();
+  render(<PublicCourts />);
+  await user.click(screen.getByRole("button", { name: "List" }));
+  await user.click(await screen.findByRole("button", { name: "View court details" }));
+  return { user, fetch };
+}
+
+async function fillCheckIn(user: ReturnType<typeof userEvent.setup>) {
+  const form = await screen.findByRole("form", { name: "Court check-in" });
+  await user.type(within(form).getByLabelText("Open courts"), "2");
+  await user.type(within(form).getByLabelText("Wait in minutes"), "5");
+  await user.selectOptions(within(form).getByLabelText("Surface condition"), "dry");
+  await user.selectOptions(within(form).getByLabelText("Crowdedness"), "moderate");
+  await user.click(within(form).getByLabelText("Nets damaged"));
+  return within(form);
+}
+
+function stubGeolocation(getCurrentPosition: Geolocation["getCurrentPosition"]) {
+  vi.stubGlobal("navigator", new Proxy(navigator, {
+    get(target, key) { return key === "geolocation" ? { getCurrentPosition } : Reflect.get(target, key, target); },
+  }));
+}
+
+it("requests one-time location after consent and posts only rounded coordinates", async () => {
+  const getCurrentPosition = vi.fn((success) => success({ coords: { latitude: 41.95177, longitude: -87.69714 } }));
+  stubGeolocation(getCurrentPosition);
+  const { user, fetch } = await openLiveCourt((path) => path.endsWith("/check-ins")
+    ? Response.json({ checkIn: {}, liveStatus: report }, { status: 201 }) : undefined);
+  const form = await fillCheckIn(user);
+  const submit = form.getByRole("button", { name: "Submit check-in" });
+  expect(submit).toHaveProperty("disabled", true);
+  await user.click(submit);
+  expect(getCurrentPosition).not.toHaveBeenCalled();
+  await user.click(form.getByLabelText(/Allow a one-time location check/));
+  expect(getCurrentPosition).not.toHaveBeenCalled();
+  await user.click(submit);
+  expect(await screen.findByText("Check-in submitted.")).toBeTruthy();
+  expect(screen.getByText("Stale check-in report.")).toBeTruthy();
+  expect(screen.getByText("Estimated open courts")).toBeTruthy();
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  const request = fetch.mock.calls.find(([path]) => path.endsWith("/check-ins"))?.[1];
+  expect(request?.headers).toMatchObject({ "X-CSRF-Token": "court-csrf", "Idempotency-Key": expect.any(String) });
+  expect(JSON.parse(String(request?.body))).toEqual({
+    openCourts: 2, waitMinutes: 5, surfaceCondition: "dry", courtIssues: ["nets_damaged"], crowdedness: "moderate",
+    proximityConsent: true, proximity: { lat: 41.95, lng: -87.7 },
+  });
+  expect(submit).toHaveProperty("disabled", true);
+});
+
+it("explains denied location and out-of-radius check-in separately", async () => {
+  const getCurrentPosition = vi.fn().mockImplementationOnce((_success, failure) => failure({ code: 1 }))
+    .mockImplementationOnce((success) => success({ coords: { latitude: 42, longitude: -88 } }));
+  stubGeolocation(getCurrentPosition);
+  const { user, fetch } = await openLiveCourt((path) => path.endsWith("/check-ins") ? fail("COURT_PROXIMITY_REQUIRED") : undefined);
+  const form = await fillCheckIn(user);
+  async function submit() {
+    await user.click(form.getByLabelText(/Allow a one-time location check/));
+    await user.click(form.getByRole("button", { name: "Submit check-in" }));
+  }
+  await submit();
+  expect(await screen.findByText(/Location access was denied/)).toBeTruthy();
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/check-ins"))).toBe(false);
+  await submit();
+  expect(await screen.findByText("Check in within 2 km of this court.")).toBeTruthy();
+});
+
+it("creates a run and displays the server's waitlist and leave results", async () => {
+  const created = { ...futureRun, id: "new-run", format: "doubles", maxPlayers: 4, joinedCount: 1, status: "open", myStatus: "joined" };
+  const { user, fetch } = await openLiveCourt((path, request) => {
+    if (path.endsWith("/runs")) return request.method === "POST"
+      ? Response.json(created, { status: 201 }) : Response.json({ items: [futureRun], nextCursor: null });
+    if (path.endsWith("/join")) return request.method === "DELETE" ? new Response(null, { status: 204 }) :
+      Response.json({ ...futureRun, myStatus: "waitlisted", waitlistCount: 1 });
+  });
+  const form = within(await screen.findByRole("form", { name: "Create run" }));
+  await user.selectOptions(form.getByLabelText("Format"), "doubles");
+  expect(form.getByLabelText("Maximum players")).toHaveProperty("value", "4");
+  fireEvent.change(form.getByLabelText("Starts at (local time)"), { target: { value: "2099-01-02T12:00" } });
+  fireEvent.change(form.getByLabelText("Ends at (local time)"), { target: { value: "2099-01-02T19:00" } });
+  await user.click(form.getByRole("button", { name: "Create run" }));
+  expect(screen.getByText(/within six hours/)).toBeTruthy();
+  fireEvent.change(form.getByLabelText("Ends at (local time)"), { target: { value: "2099-01-02T13:00" } });
+  await user.click(form.getByText("Matchmaking criteria (optional)"));
+  await user.selectOptions(form.getByLabelText("Preferred playstyle"), "all_court");
+  await user.click(form.getByRole("button", { name: "Create run" }));
+  expect(await screen.findByText("Run created.")).toBeTruthy();
+  const create = fetch.mock.calls.find(([path, request]) => path.endsWith("/runs") && request?.method === "POST");
+  expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({ format: "doubles", maxPlayers: 4, matchmakingCriteria: { playstyle: "all_court" } });
+  const otherRun = within(screen.getByText("Singles · Full").closest("li")!);
+  await user.click(otherRun.getByRole("button", { name: "Join waitlist" }));
+  expect(await screen.findByText("You joined the waitlist.")).toBeTruthy();
+  expect(otherRun.getByText(/2 \/ 2 joined · 1 on waitlist/)).toBeTruthy();
+  await user.click(otherRun.getByRole("button", { name: "Leave run" }));
+  expect(await screen.findByText("You left the run.")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Join waitlist" })).toBeTruthy();
+});
+
+it("discovers only shared details after opt-in is saved", async () => {
+  const { user, fetch } = await openLiveCourt((path, request) => {
+    if (path.endsWith("/matchmaking-preferences") && request.method === "PUT") return Response.json(JSON.parse(String(request.body)));
+    if (path.endsWith("/matchmaking")) return Response.json({ items: [{
+      playerId: "partner", displayName: "Shared name", playstyle: "all_court", courtsideRating: 1250, email: "private@example.test",
+    }], nextCursor: null });
+  });
+  const form = within(await screen.findByRole("form", { name: "Matchmaking preferences" }));
+  expect(form.getByLabelText("Share my rating")).toHaveProperty("value", "none");
+  await user.click(form.getByLabelText("Opt in to matchmaking"));
+  await user.click(form.getByLabelText("I’m interested in this court"));
+  await user.click(form.getByLabelText("Share my playstyle"));
+  await user.selectOptions(form.getByLabelText("Share my rating"), "courtside_elo");
+  await user.click(form.getByLabelText("Hitting"));
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/matchmaking"))).toBe(false);
+  await user.click(form.getByRole("button", { name: "Save matchmaking preferences" }));
+  expect(await screen.findByText("Shared name")).toBeTruthy();
+  expect(screen.getByText("Courtside Elo: 1250")).toBeTruthy();
+  expect(screen.queryByText(/private@example.test|Self-reported UTR:/)).toBeNull();
+  const save = fetch.mock.calls.find(([, request]) => request?.method === "PUT");
+  expect(JSON.parse(String(save?.[1]?.body))).toEqual({ optedIn: true, interestedCourtIds: ["court"],
+    sharePlaystyle: true, shareRating: "courtside_elo", preferredFormats: ["hitting"] });
+  await user.click(form.getByLabelText("Opt in to matchmaking"));
+  await user.click(form.getByRole("button", { name: "Save matchmaking preferences" }));
+  await waitFor(() => expect(screen.queryByText("Shared name")).toBeNull());
+});
+
+it.each([true, false])("blocks live writes for a minor or an API age rejection (minor: %s)", async (isMinor) => {
+  const { fetch } = await openLiveCourt((path) => path.endsWith("/matchmaking-preferences") ? fail("AGE_INELIGIBLE") : undefined, isMinor);
+  expect(await screen.findByText(/age-verified adult players only/)).toBeTruthy();
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/runs"))).toBe(false);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/matchmaking-preferences"))).toBe(!isMinor);
+});
 
 it("includes only unique tennis facility coordinates in the official snapshot", () => {
   expect(snapshot).toHaveLength(128);

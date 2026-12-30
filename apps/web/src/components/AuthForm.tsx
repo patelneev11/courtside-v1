@@ -5,11 +5,11 @@ import { minTouchTarget, spacing, typeScale } from "@courtside/ui/tokens";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { AuthError, signIn, signUp, type Role } from "@/lib/auth";
+import { AuthError, signIn, signUp, startGoogleSignIn, type Role } from "@/lib/auth";
 import { focusHeading } from "@/lib/focus";
 import { DateField } from "./DateField";
 import { ErrorAlert, Screen, visuallyHidden } from "./Screen";
-import { SignInTennis } from "./SignInTennis";
+import { SignInRally } from "./SignInRally";
 import styles from "./sign-in.module.css";
 
 const copy = {
@@ -42,6 +42,19 @@ const errorMessages: Record<string, string> = {
   RATE_LIMITED: "Too many attempts. Wait a few minutes and try again.",
 };
 
+const googleErrors = new Map([
+  ["OAUTH_CANCELLED", "Google sign-in was cancelled. Try again or sign in with email and password."],
+  ["ACCOUNT_LINK_REQUIRED", "You already have a Courtside account with this email. Sign in with your email and password."],
+  ["OAUTH_STATE_INVALID", "Your Google sign-in session expired. Select Continue with Google to start again."],
+  ["OAUTH_CODE_EXCHANGE_FAILED", "Google sign-in couldn’t be completed. Start again or sign in with email and password."],
+  ["GOOGLE_TOKEN_INVALID", "We couldn’t verify your Google sign-in. Try again or sign in with email and password."],
+  ["GOOGLE_EMAIL_UNVERIFIED", "Verify your email with Google before trying again, or sign in with email and password."],
+  ["GOOGLE_OAUTH_NOT_CONFIGURED", "Google sign-in is unavailable. Sign in with email and password instead."],
+  ["GOOGLE_OAUTH_UNAVAILABLE", "Google sign-in is temporarily unavailable. Try again later or sign in with email and password."],
+  ["GOOGLE_ALREADY_LINKED", "This Google account is already linked to another Courtside account. Use a different Google account or sign in with email and password."],
+  ["RATE_LIMITED", errorMessages.RATE_LIMITED],
+]);
+
 const roles: { value: Role; label: string }[] = [
   { value: "player", label: "I’m a player" },
   { value: "coach", label: "I’m a coach" },
@@ -67,7 +80,11 @@ function textSize(variant: keyof typeof typeScale) {
   return { fontSize, fontWeight, lineHeight: `${lineHeight}px` };
 }
 
-export function AuthForm({ mode }: { mode: keyof typeof copy }) {
+export function AuthForm({ mode, returnTo, googleError }: {
+  mode: keyof typeof copy;
+  returnTo?: string | string[];
+  googleError?: string | string[];
+}) {
   const theme = useTheme();
   const errorId = useId();
   const router = useRouter();
@@ -87,7 +104,6 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
   const disabled = loading || !hydrated;
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
-  const [passwordEditing, setPasswordEditing] = useState(false);
   const [pop, setPop] = useState(false);
 
   function validate(): Errors {
@@ -112,6 +128,10 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
     status.kind === "offline" ? "You’re offline. Check your connection and try again."
     : status.kind === "error" ? errorMessages[status.code] ?? "Something went wrong. Try again."
     : undefined;
+  const googleErrorMessage = typeof googleError === "string" && googleError
+    ? googleErrors.get(googleError) ?? "Google sign-in couldn’t be completed. Try again or sign in with email and password."
+    : undefined;
+  const continueWithGoogle = () => startGoogleSignIn(returnTo);
 
   useEffect(() => {
     for (const [field, value] of Object.entries(autoComplete[mode])) {
@@ -185,15 +205,14 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
   }
 
   if (!isSignUp) return <div className={styles.page}>
-    <SignInTennis sitting={passwordEditing || (passwordFocused && !passwordVisible)} disabled={disabled} />
-    <main><div className={styles.panel}>
+    <SignInRally>
       <div className={styles.brand}>
         <span className={styles["emblem-tile"]}><Logo variant="emblem" size="lg" /></span>
         <span className={styles.wordmark}>courtside</span>
       </div>
       <h1>{text.title}</h1>
       <p className={styles.lede}>{text.body}</p>
-      <ErrorAlert id={errorId} message={errorMessage} />
+      <ErrorAlert id={errorId} message={errorMessage ?? googleErrorMessage} />
       <div role="status" style={visuallyHidden}>{loading && text.busy}</div>
       <form ref={form} noValidate method="post" onSubmit={onSubmit}>
         <div className={`${styles.field} ${errors.email ? styles.invalid : ""}`}>
@@ -212,17 +231,16 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
               if (event.currentTarget.contains(event.relatedTarget)) return;
               setPasswordFocused(false);
               setPasswordVisible(false);
-              setPasswordEditing(false);
             }}>
             <input id={`${errorId}-password`} name="password" type={passwordVisible ? "text" : "password"}
               autoComplete="current-password" autoCapitalize="off" spellCheck={false} required disabled={disabled}
               value={password} onFocus={() => setPasswordVisible(false)}
-              onChange={(event) => { setPassword(event.target.value); setRejected(false); setPasswordEditing(true); }}
+              onChange={(event) => { setPassword(event.target.value); setRejected(false); }}
               aria-invalid={!!errors.password || undefined} aria-describedby={errors.password ? `${errorId}-password-error` : undefined} />
             <button className={styles.toggle} type="button" disabled={disabled} aria-controls={`${errorId}-password`}
               aria-label={passwordVisible ? "Hide typed characters" : "Show typed characters"}
               onMouseDown={(event) => { if (passwordFocused) event.preventDefault(); }}
-              onClick={() => { setPasswordVisible(!passwordVisible); setPasswordEditing(false); }}>{passwordVisible ? "Hide" : "Show"}</button>
+              onClick={() => setPasswordVisible(!passwordVisible)}>{passwordVisible ? "Hide" : "Show"}</button>
           </div>
           {errors.password && <p role="alert" className={styles.error} id={`${errorId}-password-error`}>{errors.password}</p>}
         </div>
@@ -231,9 +249,8 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
           {loading ? `${text.busy}…` : status.kind === "offline" ? "Try again" : "Ace it"}
         </button>
       </form>
-      {process.env.NODE_ENV !== "production" && <>
-        <div className={styles.divider}>or</div>
-        <button type="button" disabled className={styles.google} aria-describedby={`${errorId}-google`}>
+      <div className={styles.divider}>or</div>
+      <button type="button" className={styles.google} onClick={continueWithGoogle}>
         <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
           <path fill="#EA4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.9-6.9C35.9 2.4 30.5 0 24 0 14.6 0 6.5 5.4 2.6 13.2l8 6.2C12.4 13.7 17.7 9.5 24 9.5z"/>
           <path fill="#4285F4" d="M47 24.6c0-1.6-.2-3.1-.4-4.6H24v9h12.9c-.6 3-2.3 5.5-4.8 7.2l7.7 6c4.5-4.2 7.2-10.4 7.2-17.6z"/>
@@ -241,11 +258,9 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
           <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.7-6c-2.2 1.5-4.9 2.3-8.2 2.3-6.3 0-11.6-4.2-13.5-9.9l-8 6.2C6.5 42.6 14.6 48 24 48z"/>
         </svg>
         Continue with Google
-        </button>
-        <p className={styles.note} id={`${errorId}-google`}>Google sign-in is coming soon.</p>
-      </>}
+      </button>
       <div className={styles.foot}>{text.prompt} <Link className={styles.link} href={text.href}>{text.linkLabel}</Link></div>
-    </div></main>
+    </SignInRally>
   </div>;
 
   return (
@@ -294,6 +309,9 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
                 {loading ? text.busy : status.kind === "offline" ? "Try again" : text.submit}
               </Button>
             </form>
+          )}
+          {status.kind !== "created" && (
+            <Button variant="secondary" onPress={continueWithGoogle}>Continue with Google</Button>
           )}
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: spacing.sm }}>
             <Text>{text.prompt}</Text>

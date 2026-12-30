@@ -6,6 +6,7 @@ import { api, uploadAiCoachClip, type ClipJob, type ClipUpload } from "@/lib/api
 import { clipDuration, clipSize, fetchConsentNotice, readClipDuration, retryAt, validateClip, type ClipPolicy, type ConsentNotice } from "@/lib/ai-coach";
 import { AuthError } from "@/lib/auth";
 import { useAccount } from "./AppShell";
+import { ProductHeader } from "./ProductHeader";
 import { AiCoachFeedback } from "./AiCoachFeedback";
 import { Confirm, Feedback, Locked, Panel, StepTitle } from "./Phase2";
 import "./ai-coach.css";
@@ -416,7 +417,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   }
 
   return <div ref={root} className="cs-stack" onFocus={(event) => { focused.current = event.target; }}>
-    <Text variant="display">AI Coach</Text>
+    <ProductHeader title="AI Coach" kicker="Your coach, 24/7" />
     <Feedback status={announcement || undefined} />
     {feedback && current.jobId && !minor ? <AiCoachFeedback jobId={current.jobId} onBack={() => setFeedback(false)} onDenied={(code) => {
       if (isMinorCode(code)) setRestriction(code);

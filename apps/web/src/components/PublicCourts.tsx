@@ -6,6 +6,8 @@ import courts from "@/lib/chicago-public-courts.json";
 import { getPublicCourt, listPublicCourtCities, listPublicCourts, type PublicCourt, type PublicCourtCity } from "@/lib/public-courts";
 import { collect, Panel, useResource } from "./Phase2";
 import { PublicCourtsMap } from "./PublicCourtsMap";
+import { PublicCourtActivity, LiveCourtStatus } from "./PublicCourtActivity";
+import { ProductHeader } from "./ProductHeader";
 
 const parkDistrict = "https://www.chicagoparkdistrict.com";
 const pageSize = 12;
@@ -39,8 +41,8 @@ function normalizeSearch(value: string) {
     .replace(/\s+/g, " ").trim();
 }
 
-function CourtDetails({ court, address }: { court: PublicCourt; address?: string }) {
-  const detail = useResource(() => getPublicCourt(court.id), court.id);
+function CourtDetails({ court, address, showStatus }: { court: PublicCourt; address?: string; showStatus?: boolean }) {
+  const detail = useResource(() => getPublicCourt(court.id), showStatus ? court.id : null);
   const facts = detail.data ?? court;
   const access = { free_walk_up: "Free walk-up", permit_required: "Permit required", reservation_required: "Reservation required" };
   return <div className="cs-stack">
@@ -51,8 +53,7 @@ function CourtDetails({ court, address }: { court: PublicCourt; address?: string
     <Text>{facts.courtCount} {facts.courtCount === 1 ? "court" : "courts"}</Text>
     <Text>{facts.access ? access[facts.access] : "Access rules not listed."}</Text>
     {facts.lightsOffLocalTime && <Text>Lights off at {facts.lightsOffLocalTime} local time.</Text>}
-    {detail.data && <Text>{!facts.liveStatus ? "No recent check-ins." : facts.liveStatus.isStale ? "Stale check-in report." :
-      `Recent check-in estimates: ${facts.liveStatus.openCourts} open, ${facts.liveStatus.waitMinutes} min wait; ${facts.liveStatus.surfaceCondition}.`}</Text>}
+    {showStatus && detail.data && <LiveCourtStatus status={facts.liveStatus} />}
   </div>;
 }
 
@@ -64,9 +65,9 @@ function CourtLinks({ court }: { court: Location }) {
   </>;
 }
 
-export function PublicCourts() {
+export function PublicCourts({ initialQuery = "" }: { initialQuery?: string } = {}) {
   const [selectedCity, setSelectedCity] = useState("chicago");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [limit, setLimit] = useState(pageSize);
   const [view, setView] = useState<"map" | "list">("map");
   const [unavailable, setUnavailable] = useState(false);
@@ -96,13 +97,15 @@ export function PublicCourts() {
   const matching = useMemo(() => locations.filter(({ name, address, facts }) =>
     [name, address, facts?.neighborhood ?? ""].some((field) => normalizeSearch(field).includes(search)) &&
     filters.every(([key]) => !applied[key] || String(facts?.[key]) === applied[key])), [applied, locations, search]);
+  const activeCourt = matching.find(({ slug }) => slug === selected)?.facts;
+  function openActivity(slug: string) {
+    setSelected(slug);
+    requestAnimationFrame(() => document.getElementById("public-court-activity")?.focus());
+  }
 
   return <>
-    <div className="cs-stack">
-      <Text variant="kicker">Play in the city</Text>
-      <Text variant="display">{city ? `${city.city} Public Courts` : "Public Courts"}</Text>
-      <Text>Find a public park court by name, street, or ZIP code.</Text>
-    </div>
+    <ProductHeader title={city ? `${city.city} Public Courts` : "Public Courts"} kicker="Play in the city" />
+    <Text>Find a public park court by name, street, or ZIP code.</Text>
     <Panel>
       <label>City{" "}
         <select value={citySlug ?? ""} onChange={(event) => {
@@ -150,7 +153,8 @@ export function PublicCourts() {
           {filters.map(([key]) => court.facts?.[key] != null && <Text key={key}>{filterLabel(key, String(court.facts[key]))}</Text>)}
           <Text variant="caption">Verified {date.format(new Date(court.verifiedAt))}</Text>
           <div className="cs-cta"><CourtLinks court={court} /></div>
-          {court.facts && <CourtDetails court={court.facts} address={court.address} />}
+          {court.facts && <><CourtDetails court={court.facts} address={court.address} showStatus={activeCourt?.id !== court.slug} />
+            <button type="button" className="cs-link cs-action" onClick={() => openActivity(court.slug)}>Open live court activity</button></>}
         </>} />
       </>}
       {view === "list" && city && !!matching.length && <ul className="cs-court-directory" aria-label={`${city.city} public court locations`}>
@@ -164,7 +168,9 @@ export function PublicCourts() {
             </div>
             <div className="cs-cta">
               <CourtLinks court={court} />
-              {facts && <button type="button" className="cs-link cs-action" aria-expanded={selected === slug} onClick={() => setSelected(selected === slug ? undefined : slug)}>
+              {facts && <button type="button" className="cs-link cs-action" aria-expanded={selected === slug}
+                aria-controls={selected === slug ? "public-court-activity" : undefined}
+                onClick={() => selected === slug ? setSelected(undefined) : openActivity(slug)}>
                 {selected === slug ? "Hide court details" : "View court details"}
               </button>}
             </div>
@@ -175,15 +181,15 @@ export function PublicCourts() {
       {view === "list" && matching.length > limit && <div><Button variant="secondary" onPress={() => setLimit(limit + pageSize)}>Show more courts</Button></div>}
       {isChicago && <a className="cs-link" href={`${parkDistrict}/facilities/tennis-courts`}>Directory source: Chicago Park District</a>}
     </Panel>
-    <Panel>
+    {activeCourt && <PublicCourtActivity key={activeCourt.id} court={activeCourt} />}
+    {!live.data && <><Panel>
       <Text variant="subheading">Court details and availability</Text>
-      {!live.data && <Text>Court counts, surfaces, and capacity limits aren’t listed in Courtside yet.</Text>}
-      <Text>{live.data ? "Capacity and submitting check-ins aren’t available yet. See court details for recent check-in estimates when available." :
-        "Live conditions and player check-ins aren’t available yet. Check the park’s official page before heading out."}</Text>
+      <Text>Court counts, surfaces, and capacity limits aren’t listed in Courtside yet.</Text>
+      <Text>Live conditions and player check-ins aren’t available yet. Check the park’s official page before heading out.</Text>
     </Panel>
     <Panel>
       <Text variant="subheading">Public court matchmaking</Text>
       <Text>Finding players with a similar playstyle and UTR or Courtside Elo isn’t available yet.</Text>
-    </Panel>
+    </Panel></>}
   </>;
 }

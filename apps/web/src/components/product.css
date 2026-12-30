@@ -1,0 +1,170 @@
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500 600;
+  font-display: swap;
+}
+
+.cs-product {
+  --product-bg: #f9f9f7;
+  --product-surface: #efece6;
+  --product-ink: #1a1a1a;
+  --product-muted: #4b5563;
+  --product-line: #d9d7d0;
+  --product-clay: #c85a32;
+  --product-clay-text: #a13d1a;
+  --product-pine: #1b4332;
+  --product-pine-dark: #142c24;
+  --product-lime: #dfedb2;
+  --product-light: #f9f9f7;
+  --product-mono: "JetBrains Mono", ui-monospace, monospace;
+  --product-gap: 14px;
+  --product-ease: cubic-bezier(.16, 1, .3, 1);
+  color: var(--product-ink);
+  background: var(--product-bg);
+  font: 400 15px/1.5 Inter, sans-serif;
+  color-scheme: light;
+}
+.cs-product[data-theme="night"] {
+  --product-bg: #111315;
+  --product-surface: #1a1f1e;
+  --product-ink: #f4f4f2;
+  --product-muted: #a7aeb8;
+  --product-line: #3f4945;
+  --product-clay: #e06d44;
+  --product-clay-text: #e78563;
+  --product-pine: #245943;
+  color-scheme: dark;
+}
+.cs-product > main {
+  min-width: 0;
+  min-height: 100dvh;
+  padding: 26px clamp(16px, 3vw, 40px) 48px;
+  background-image: radial-gradient(ellipse at 85% 0%, color-mix(in srgb, var(--product-pine) 3%, transparent), transparent 52%);
+}
+.cs-product .cs-content { max-width: 72rem; gap: var(--product-gap); padding-block-end: 0; }
+.cs-product .cs-stack, .cs-product .cs-grid { gap: var(--product-gap); }
+.cs-product .cs-product-sidebar { padding: 22px 16px; min-width: 0; }
+.cs-sidebar-brand, .cs-sidebar-account { display: flex; align-items: center; gap: 10px; }
+.cs-sidebar-brand { justify-content: space-between; padding-inline-start: 8px; }
+.cs-sidebar-brand a { display: inline-flex; align-items: center; min-height: var(--cs-touch-target); text-decoration: none; }
+.cs-sidebar-toggle, .cs-theme-switch {
+  min-width: var(--cs-touch-target);
+  min-height: var(--cs-touch-target);
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  color: var(--product-ink);
+  border: 1px solid var(--product-line);
+  border-radius: 100px;
+  font: 700 13px Inter, sans-serif;
+  cursor: pointer;
+}
+.cs-theme-switch { margin-inline-start: auto; padding: 0 12px; }
+.cs-sidebar-footer { display: grid; gap: 16px; margin-block-start: auto; }
+.cs-sidebar-plan { padding: 14px; background: var(--product-surface); border-radius: 16px; font-size: 13px; }
+.cs-sidebar-plan .cs-product-button { display: flex; margin-block-start: 10px; }
+.cs-sidebar-account { padding-inline: 8px; }
+.cs-sidebar-avatar {
+  flex: none; display: grid; place-items: center; width: var(--cs-touch-target); height: var(--cs-touch-target);
+  border-radius: 50%; background: var(--product-pine); color: var(--product-lime); font-weight: 800; text-decoration: none;
+}
+.cs-sidebar-name { min-width: 0; overflow-wrap: anywhere; font-weight: 750; }
+.cs-product-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--product-gap); margin-block-end: 10px; }
+.cs-product-header h1 {
+  margin: 4px 0 0; color: var(--product-ink); font-size: clamp(30px, 3.4vw, 44px);
+  line-height: 1.05; font-weight: 800; letter-spacing: -.055em;
+}
+.cs-product-kicker { color: var(--product-clay-text); font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+.cs-product-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cs-product-tools input {
+  width: min(260px, 100%); min-height: 44px; padding: 0 12px; border: 1px solid var(--product-muted);
+  border-radius: 8px; background: var(--product-bg); color: var(--product-ink); font: inherit;
+}
+.cs-product-tools input::placeholder { color: var(--product-muted); }
+.cs-product-button {
+  min-height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 9px 15px;
+  color: #0a0a0a; background: var(--product-clay); border: 1px solid var(--product-clay); border-radius: 8px;
+  font: 750 14px/1.3 Inter, sans-serif; text-decoration: none; cursor: pointer;
+}
+.cs-product-ghost { color: inherit; border-color: var(--product-muted); background: transparent; }
+.cs-product [data-courtside-card] {
+  background: var(--product-surface) !important; color: var(--product-ink) !important;
+  padding: 20px !important; border: 1px solid transparent !important; border-radius: 16px !important;
+  backdrop-filter: none !important;
+}
+.cs-product .cs-card-link:hover [data-courtside-card],
+.cs-product [data-courtside-card]:focus-within { border-color: var(--product-line) !important; }
+.cs-product [data-courtside-button] { font-weight: 700 !important; }
+.cs-product :is(.cs-metric, time) { font-family: var(--product-mono); font-variant-numeric: tabular-nums; }
+.cs-home-lead, .cs-home-widgets, .cs-profile-layout { display: grid; gap: var(--product-gap); }
+.cs-dashboard-card { display: flex; flex-direction: column; align-items: start; gap: 10px; min-width: 0; background: var(--product-surface); border-radius: 16px; padding: 20px; }
+.cs-home-lead > .cs-dashboard-card { min-height: 235px; }
+.cs-home-widgets > .cs-dashboard-card { min-height: 175px; }
+.cs-dashboard-card h2 { margin: 0; font-size: 21px; line-height: 1.15; font-weight: 800; letter-spacing: -.03em; }
+.cs-dashboard-card > a:last-child { margin-block-start: auto; }
+.cs-dashboard-card > a:not(.cs-product-button) { color: var(--product-clay-text); font-weight: 700; padding-block: 8px; }
+.cs-dashboard-feature {
+  background: linear-gradient(145deg, var(--product-pine), #183d2e); color: var(--product-light); padding: 24px;
+}
+.cs-dashboard-feature h2 { font-size: clamp(22px, 2.4vw, 30px); }
+.cs-dashboard-feature p:not(.cs-product-kicker) { color: #dfe9df; }
+.cs-dashboard-feature .cs-product-kicker, .cs-dashboard-feature .cs-dashboard-number { color: var(--product-lime); }
+.cs-dashboard-feature .cs-product-button { background: var(--product-lime); border-color: var(--product-lime); color: #172c22; }
+.cs-home-widgets .cs-dashboard-feature h2 { font-size: 21px; }
+.cs-dashboard-coach { background: linear-gradient(150deg, var(--product-pine-dark), #0e251d); }
+.cs-dashboard-card .cs-dashboard-number { font: 600 clamp(24px, 3.5vw, 44px)/1.1 var(--product-mono); letter-spacing: -.04em; }
+.cs-dashboard-card .cs-row, .cs-dashboard-list { width: 100%; }
+.cs-dashboard-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px; padding-block: 12px; border-bottom: 1px solid var(--product-line); }
+.cs-dashboard-list time { color: var(--product-muted); font-size: 13px; }
+.cs-profile-player > [data-courtside-card]:has(.cs-player-card-details):not(:has(form)) { background: var(--product-lime) !important; color: #172c22 !important; }
+.cs-profile-player > [data-courtside-card]:has(.cs-player-card-details):not(:has(form)) :is(h2, h3, p, dt, dd, .cs-metric, .cs-metric-pop > span) { color: #172c22 !important; }
+.cs-profile-player .cs-player-card-details > div { padding: 10px; border: 1px solid #697950; border-radius: 8px; }
+@media (min-width: 980px) {
+  .cs-home-lead:has(> :nth-child(2)) { grid-template-columns: minmax(0, 1.34fr) minmax(0, 1fr); }
+  .cs-home-widgets { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.34fr); }
+  .cs-profile-layout:has(.cs-profile-player) { grid-template-columns: minmax(0, .85fr) minmax(0, 1fr); align-items: start; }
+}
+.cs-product button[role="tab"] {
+  border: 1px solid var(--product-line) !important; border-radius: 100px !important; background: transparent !important;
+  color: var(--product-ink) !important; font-size: 13px !important; font-weight: 700 !important;
+}
+.cs-product button[role="tab"][aria-selected="true"] {
+  background: var(--product-ink) !important; color: var(--product-bg) !important; border-color: var(--product-ink) !important;
+}
+.cs-product :focus-visible { outline-color: var(--product-clay-text); }
+@media (min-width: 768px) {
+  .cs-product.cs-shell-signed-in { grid-template-columns: 232px minmax(0, 1fr); transition: grid-template-columns .3s var(--product-ease); }
+  .cs-product.cs-shell-signed-in[data-sidebar-collapsed="true"] { grid-template-columns: 76px minmax(0, 1fr); }
+  .cs-product-sidebar { display: flex; flex-direction: column; gap: 18px; min-height: 100dvh; border-inline-end: 1px solid var(--product-line); }
+  .cs-product .cs-nav { background: transparent; margin: 0; padding: 0; }
+  .cs-product .cs-nav ul { gap: 2px; }
+  .cs-product .cs-nav a {
+    gap: 12px; min-height: 46px; padding: 10px 12px; border: 0; border-radius: 10px;
+    color: var(--product-ink); font-weight: 650; font-size: 15px;
+  }
+  .cs-product .cs-nav a svg { flex-shrink: 0; }
+  .cs-product .cs-nav a:hover { background: color-mix(in srgb, var(--product-surface) 65%, transparent); }
+  .cs-product .cs-nav a[aria-current] { background: var(--product-surface); color: var(--product-clay-text); }
+  .cs-product[data-sidebar-collapsed="true"] .cs-product-sidebar { padding-inline: 10px; }
+  .cs-product[data-sidebar-collapsed="true"] :is(.cs-sidebar-brand, .cs-sidebar-account) { flex-direction: column; padding: 0; }
+  .cs-product[data-sidebar-collapsed="true"] :is(.cs-nav-label, .cs-sidebar-plan, .cs-sidebar-name) { display: none; }
+  .cs-product[data-sidebar-collapsed="true"] .cs-nav a { justify-content: center; }
+  .cs-product[data-sidebar-collapsed="true"] .cs-theme-switch { margin: 0; }
+  .cs-product :focus { scroll-margin-block-end: var(--cs-space-md); }
+}
+@media (max-width: 767px) {
+  .cs-product .cs-product-sidebar { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--product-line); }
+  .cs-product .cs-content { padding-block-end: calc(2 * var(--cs-touch-target) + env(safe-area-inset-bottom)); }
+  .cs-product :is(.cs-sidebar-toggle, .cs-sidebar-plan, .cs-sidebar-name, .cs-sidebar-avatar) { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cs-product .cs-product-header { animation: cs-product-enter .38s var(--product-ease) both; }
+  .cs-product .cs-product-button { transition: transform .24s var(--product-ease); }
+  .cs-product .cs-product-button:hover { transform: translateY(-2px); }
+}
+@keyframes cs-product-enter { from { opacity: .4; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) {
+  .cs-product, .cs-product *, .cs-product *::before, .cs-product *::after { animation: none !important; transition: none !important; rotate: none !important; }
+}

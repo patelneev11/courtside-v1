@@ -10,6 +10,10 @@ API_URL=http://localhost:3001 npm run dev --workspace @courtside/web
 
 `/api/v1/*` is proxied to `API_URL` (read at build time for `next build`), so auth cookies stay same-origin.
 
+## Google sign-in
+
+Use an API deployment with browser Google OAuth enabled. Set `NEXT_PUBLIC_TERMS_VERSION` at build time to the same published Terms and Privacy Policy version as the API’s `GOOGLE_OAUTH_TERMS_VERSION`. Web falls back to `v1` (the API test fixture version); the API has no default and must be configured even when using `v1`.
+
 ## Sandbox booking
 
 Set `NEXT_PUBLIC_STRIPE_TEST_PUBLISHABLE_KEY` to the sandbox publishable key at build time and point `API_URL` at the matching sandbox API. The web app rejects live publishable keys. Stripe.js renders the Payment Element and handles payment details. A payment submission is not a booking confirmation; the current status comes from `GET /bookings/{bookingId}`.

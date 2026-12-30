@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { hasSession, signIn, signUp } from "@/lib/auth";
+import { completeGoogleSignUp, hasSession, signIn, signUp, startGoogleSignIn, takeGoogleReturnTo } from "@/lib/auth";
 
 function mockFetch(...responses: Response[]) {
   const mock = vi.fn<typeof fetch>();
@@ -45,4 +45,51 @@ it("treats only UNAUTHENTICATED as signed out", async () => {
   mockFetch(error("UNAUTHENTICATED", 401), error("SERVICE_UNAVAILABLE", 503));
   await expect(hasSession()).resolves.toBe(false);
   await expect(hasSession()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+});
+
+const googleInput = { role: "player", dateOfBirth: "2005-01-02", acceptedTerms: true, termsVersion: "v1" } as const;
+
+it("completes Google registration with both cookies, bootstrap CSRF, and no client token", async () => {
+  const result = { transport: "cookie", session: { account: { isMinor: true } } };
+  const mock = mockFetch(Response.json({ csrfToken: "token" }), Response.json(result, { status: 201 }));
+  await expect(completeGoogleSignUp({ ...googleInput, name: "Sam" })).resolves.toEqual(result);
+  expect(mock.mock.calls[0]).toEqual(["/api/v1/auth/csrf", { credentials: "include" }]);
+  expect(sent(mock.mock.calls[1])).toEqual({
+    url: "/api/v1/auth/google/complete", method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": "token" },
+    body: { ...googleInput, name: "Sam", transport: "cookie" },
+  });
+  expect(mock.mock.calls[1][1]?.credentials).toBe("include");
+});
+
+it("does not complete Google registration if CSRF bootstrap fails", async () => {
+  const mock = mockFetch(Response.json({ error: { code: "RATE_LIMITED" } }, { status: 429 }));
+  await expect(completeGoogleSignUp(googleInput)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+  expect(mock).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [undefined, "/home"],
+  ["/book?tab=coaches&city=Chicago", "/book?tab=coaches&city=Chicago"],
+  ["https://evil.example", "/home"],
+  ["//evil.example", "/home"],
+  ["/%2Fevil.example", "/home"],
+  ["/public-courts/../api/v1/auth/logout", "/home"],
+  [["/book", "/play"], "/home"],
+])("navigates to Google start with a safe return path: %j", (requested, expected) => {
+  const assign = vi.fn();
+  const { sessionStorage, location: { origin } } = window;
+  try {
+    vi.stubGlobal("window", { location: { assign, origin }, sessionStorage });
+    startGoogleSignIn(requested);
+    expect(assign).toHaveBeenCalledOnce();
+    const url = new URL(assign.mock.calls[0][0]);
+    expect(url.origin).toBe(origin);
+    expect(url.pathname).toBe("/api/v1/auth/google/start");
+    expect([...url.searchParams]).toEqual([["returnTo", expected]]);
+    expect(takeGoogleReturnTo("//evil.example")).toBe(expected);
+    expect(takeGoogleReturnTo()).toBe("/home");
+  } finally {
+    sessionStorage.clear();
+  }
 });

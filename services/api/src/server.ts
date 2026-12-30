@@ -3,17 +3,21 @@ import { createDeepLinkClubAdapter } from "@courtside/integrations";
 import { createApiServer } from "./app.js";
 import { createSandboxCoachConnectService } from "./coach-connect-routes.js";
 import { MemoryBookStore } from "./db/book-store.js";
+import { createClipVideoStorage } from "./db/clip-video-storage.js";
 import { MemoryAuthStore } from "./db/memory-store.js";
 import { SANDBOX_COACH_TERMS } from "./db/postgres-coach-runner.js";
 import {
   createBookingClubFixture, createDelayedBookingFixture, createInstantBookingFixture,
 } from "./integrations/booking-fixture.js";
+import { createCvWorkerProvider } from "./integrations/cv-worker-provider.js";
+import { createLocalCvProvider } from "./integrations/local-cv-provider.js";
 import { createPostgresApiServer, parseCorsOrigins } from "./postgres-server.js";
 
 const {
   AUTH_URL, AUTH_SECRET, AUTH_DATABASE_URL, APP_DATABASE_URL, SERVICE_DATABASE_URL, PORT = "3001",
   CORS_ORIGINS, BOOKING_SANDBOX, BOOKING_SANDBOX_AUTO_CONFIRM, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_ACCOUNT,
   E2E_MINOR_COACH_TOKEN, E2E_INTEGRATED_CLUB_ID, E2E_UNAVAILABLE_CLUB_ID,
+  AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN, AI_COACH_CV_WORKER_ALLOWED_HOSTS,
 } = process.env;
 if (!AUTH_URL || !AUTH_SECRET) {
   throw new Error("Set AUTH_URL and AUTH_SECRET before starting the API.");
@@ -50,11 +54,16 @@ if (BOOKING_SANDBOX === "true") {
     });
   }
   const unavailableId = E2E_UNAVAILABLE_CLUB_ID;
+  const clipVideo = createClipVideoStorage(origin, AUTH_SECRET);
+  const provider = AI_COACH_CV_WORKER_URL
+    ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN,
+      allowedHosts: AI_COACH_CV_WORKER_ALLOWED_HOSTS, clipVideo })
+    : createLocalCvProvider(clipVideo);
   const server = createApiServer({
     store: auth, origin, allowedOrigins: parseCorsOrigins(CORS_ORIGINS, origin, true), authSecret: AUTH_SECRET,
     coachConnect: createSandboxCoachConnectService(origin),
-    coach: { termsFor: () => SANDBOX_COACH_TERMS },
-    sandboxClipUpload: true,
+    coach: { termsFor: () => SANDBOX_COACH_TERMS, provider },
+    clipVideo,
     googleOAuthSandbox: true,
     booking: {
       store: new MemoryBookStore({ clubs: [{

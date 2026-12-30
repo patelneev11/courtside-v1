@@ -4,6 +4,7 @@ import type { CoachOptions } from "./ai-coach-routes.js";
 import { createSandboxCoachConnectService } from "./coach-connect-routes.js";
 import { createSandboxEnrollmentPayments, createStripeEnrollmentPayments } from "./compete/enrollment-stripe.js";
 import { PostgresCompeteStore } from "./compete/postgres-store.js";
+import { createClipVideoStorage } from "./db/clip-video-storage.js";
 import { PostgresActivityStore } from "./db/postgres-activity-store.js";
 import { PostgresBookStore } from "./db/postgres-book-store.js";
 import { PostgresChallengeStore } from "./db/postgres-challenge-store.js";
@@ -16,6 +17,8 @@ import { PostgresPhaseReceipts } from "./db/postgres-phase-receipts.js";
 import { postgresPublicCourtCompetition, PostgresPublicCourtStore } from "./db/postgres-public-court-store.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 import { createDelayedBookingFixture, createInstantBookingFixture } from "./integrations/booking-fixture.js";
+import { createCvWorkerProvider } from "./integrations/cv-worker-provider.js";
+import { createLocalCvProvider } from "./integrations/local-cv-provider.js";
 import { ApiError } from "./schemas/auth.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -74,14 +77,14 @@ export type PostgresServerConfig = {
   coachRunnerOptions?: PostgresCoachRunnerOptions;
 };
 
-/**
- * Wires the standalone PostgreSQL API server with all Phase 1-5 stores (no in-memory fallback).
- * In local sandbox mode (loopback AUTH_URL), enables the mock-provider Postgres AI Coach runner.
- */
 export function createPostgresApiServer(config: PostgresServerConfig) {
   const origin = new URL(config.authUrl).origin;
   const localSandbox = isLoopbackOrigin(origin);
   const allowedOrigins = parseCorsOrigins(config.corsOrigins, origin, localSandbox);
+  const termsFor = config.coachTermsFor ?? (localSandbox ? () => SANDBOX_COACH_TERMS : undefined);
+  const clipVideo = termsFor || config.coachRunnerOptions
+    ? config.coachRunnerOptions?.clipVideo ?? createClipVideoStorage(origin, config.authSecret)
+    : undefined;
   const auth = createPool(config.authDatabaseUrl);
   const app = createPool(config.appDatabaseUrl);
   const service = createPool(config.serviceDatabaseUrl);
@@ -102,12 +105,18 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     app,
     service,
     "v1",
-    localSandbox ? `${origin}/api/v1/ai-coach/clips/uploads` : undefined,
+    `${origin}/api/v1/ai-coach/clips/uploads`,
   );
-  const coachRunner = localSandbox
-    ? new PostgresCoachRunner(service, { tokenLimits: SANDBOX_COACH_TOKEN_LIMITS, ...config.coachRunnerOptions })
-    : undefined;
-  const termsFor = config.coachTermsFor ?? (localSandbox ? () => SANDBOX_COACH_TERMS : undefined);
+  const { AI_COACH_CV_WORKER_URL, AI_COACH_CV_WORKER_TOKEN, AI_COACH_CV_WORKER_ALLOWED_HOSTS } = process.env;
+  const coachRunner = clipVideo ? new PostgresCoachRunner(service, {
+    tokenLimits: SANDBOX_COACH_TOKEN_LIMITS,
+    ...config.coachRunnerOptions,
+    provider: config.coachRunnerOptions?.provider ?? (AI_COACH_CV_WORKER_URL
+      ? createCvWorkerProvider({ workerUrl: AI_COACH_CV_WORKER_URL, token: AI_COACH_CV_WORKER_TOKEN,
+        allowedHosts: AI_COACH_CV_WORKER_ALLOWED_HOSTS, clipVideo })
+      : createLocalCvProvider(clipVideo)),
+    clipVideo,
+  }) : undefined;
   const stripe = localSandbox && !config.stripeWebhookSecret
     ? createInstantBookingFixture(async (id) => {
       const record = await bookStore.getByPayment(id);
@@ -140,7 +149,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     postgresCoach: coachStore,
     postgresCoachRunner: coachRunner,
     coachConnect,
-    sandboxClipUpload: localSandbox,
+    clipVideo,
     coach: termsFor ? { termsFor } : undefined,
     booking: {
       store: bookStore,

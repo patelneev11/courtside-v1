@@ -40,8 +40,8 @@ export async function listPublicCourtCities(cursor?: string): Promise<Page<Publi
   return page;
 }
 
-export async function listPublicCourts(cursor?: string): Promise<Page<PublicCourt>> {
-  const query = new URLSearchParams({ city: "chicago" });
+export async function listPublicCourts(city: string, cursor?: string): Promise<Page<PublicCourt>> {
+  const query = new URLSearchParams({ city });
   if (cursor) query.set("cursor", cursor);
   const page: Page<PublicCourt> = await (await request(`/public-courts?${query}`, options)).json();
   return { items: page.items.map(readCourt), nextCursor: page.nextCursor };

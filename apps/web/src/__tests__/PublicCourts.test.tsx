@@ -79,6 +79,47 @@ it("finds abbreviated street addresses when the query spells out the suffix", as
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
 });
 
+it("lists every active API city and replaces its map pins when the city changes", async () => {
+  const cities = [
+    { citySlug: "chicago", city: "Chicago", cityStatus: "active" },
+    { citySlug: "seattle", city: "Seattle", cityStatus: "active" },
+    { citySlug: "new-york-city", city: "New York City", cityStatus: "active" },
+    { citySlug: "boston", city: "Boston", cityStatus: "coming_soon" },
+  ];
+  const fetchCourts = vi.fn(async (path: string) => {
+    if (path.endsWith("/cities")) return Response.json({ items: cities, nextCursor: null });
+    const slug = new URL(path, "https://example.test").searchParams.get("city");
+    if (slug === "new-york-city") return new Response(null, { status: 503 });
+    const seattle = slug === "seattle";
+    return Response.json({ items: [{
+      id: seattle ? "seattle-court" : "chicago-court", parkName: seattle ? "Seattle Tennis Courts" : "Chicago Tennis Courts",
+      lat: seattle ? 47.6 : 41.9, lng: seattle ? -122.3 : -87.6, courtCount: 2,
+      verifiedAt: "2026-12-30T12:00:00Z", sourceUrl: "https://example.test/court",
+    }], nextCursor: null });
+  });
+  vi.stubGlobal("fetch", fetchCourts);
+  const user = userEvent.setup();
+  render(<PublicCourts />);
+  expect(await screen.findByRole("button", { name: "Chicago Tennis Courts" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "Boston — Coming soon" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("option", { name: "San Francisco — Coming soon" })).toBeNull();
+
+  await user.selectOptions(screen.getByLabelText("City"), "seattle");
+  expect(fetchCourts).toHaveBeenCalledWith("/api/v1/public-courts?city=seattle", expect.anything());
+  expect(screen.getByRole("heading", { name: "Seattle Public Courts" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Seattle Tennis Courts" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Map of Seattle public tennis courts" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Chicago Tennis Courts" })).toBeNull();
+
+  await user.selectOptions(screen.getByLabelText("City"), "new-york-city");
+  expect(fetchCourts).toHaveBeenCalledWith("/api/v1/public-courts?city=new-york-city", expect.anything());
+  expect(await screen.findByText("Court listings for New York City are unavailable right now.")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: /^Map of / })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "List" }));
+  expect(screen.queryByRole("list", { name: /public court locations/ })).toBeNull();
+  expect(screen.queryByText(/Showing the official Chicago Park District directory snapshot/)).toBeNull();
+});
+
 it("finds a court by its full displayed address", async () => {
   const user = userEvent.setup();
   render(<PublicCourts />);
@@ -134,7 +175,7 @@ it("only loads tiles in Map view and returns to the filtered list on tile error"
   expect(screen.getByRole("link", { name: "OpenStreetMap Foundation Privacy Policy" }).getAttribute("href"))
     .toBe("https://osmfoundation.org/wiki/Privacy_Policy");
   for (const name of ["New York City", "San Francisco", "US nationwide"]) {
-    expect(screen.getByRole("option", { name: `${name} — Coming soon` })).toHaveProperty("disabled", true);
+    expect(await screen.findByRole("option", { name: `${name} — Coming soon` })).toHaveProperty("disabled", true);
   }
   await user.click(screen.getByRole("button", { name: "List" }));
   expect(screen.queryByRole("region", { name: "Map of Chicago public tennis courts" })).toBeNull();

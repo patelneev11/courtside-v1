@@ -5,7 +5,8 @@ import type { Map as LeafletMap, Popup, TileLayer } from "leaflet";
 
 type Location = { name: string; latitude: number; longitude: number };
 
-export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, renderDetail }: {
+export function PublicCourtsMap<T extends Location>({ city, locations, onUnavailable, renderDetail }: {
+  city: string;
   locations: readonly T[];
   onUnavailable: () => void;
   renderDetail: (court: T) => ReactNode;
@@ -29,7 +30,7 @@ export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, 
       const animate = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       view = leaflet.map(container.current, {
         scrollWheelZoom: false, zoomAnimation: animate, fadeAnimation: animate, markerZoomAnimation: animate,
-      }).setView([41.83, -87.65], 11);
+      });
       tiles = leaflet.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -46,6 +47,10 @@ export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, 
   useEffect(() => {
     if (!map) return;
     const { view, leaflet } = map;
+    if (locations.length) {
+      const bounds = leaflet.latLngBounds(locations.map(({ latitude, longitude }) => [latitude, longitude]));
+      view.fitBounds(bounds, { padding: [24, 24], maxZoom: 15, animate: false });
+    }
     const pins = leaflet.featureGroup().addTo(view);
     let removing = false;
     const icon = leaflet.divIcon({ className: "cs-court-pin", iconSize: [44, 44] });
@@ -85,7 +90,6 @@ export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, 
         setDetail((current) => current?.popup === popup ? undefined : current);
       });
     }
-    if (locations.length) view.fitBounds(pins.getBounds(), { padding: [24, 24], maxZoom: 15, animate: false });
     return () => {
       removing = true;
       pins.remove();
@@ -93,7 +97,7 @@ export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, 
   }, [locations, map]);
 
   return <div className="cs-court-map-frame">
-    <div ref={container} className="cs-court-map" role="region" aria-label="Map of Chicago public tennis courts" />
+    <div ref={container} className="cs-court-map" role="region" aria-label={`Map of ${city} public tennis courts`} />
     {detail && locations.includes(detail.court) && createPortal(renderDetail(detail.court), detail.content)}
   </div>;
 }

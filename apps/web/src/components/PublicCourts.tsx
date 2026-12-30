@@ -3,7 +3,7 @@
 import { Button, Input, Pill, Text } from "@courtside/ui/web";
 import { useCallback, useMemo, useState } from "react";
 import courts from "@/lib/chicago-public-courts.json";
-import { getPublicCourt, listPublicCourtCities, listPublicCourts, type PublicCourt } from "@/lib/public-courts";
+import { getPublicCourt, listPublicCourtCities, listPublicCourts, type PublicCourt, type PublicCourtCity } from "@/lib/public-courts";
 import { collect, Panel, useResource } from "./Phase2";
 import { PublicCourtsMap } from "./PublicCourtsMap";
 
@@ -15,11 +15,11 @@ const directory = courts.map((court) => ({
   verifiedAt: captureDate, facts: null as PublicCourt | null,
 }));
 const snapshotAddresses = new Map(directory.map((court) => [court.sourceUrl, court.address]));
-const rollout = [
-  { citySlug: "chicago", city: "Chicago" },
-  { citySlug: "new-york-city", city: "New York City" },
-  { citySlug: "san-francisco", city: "San Francisco" },
-  { citySlug: "us", city: "US nationwide" },
+const rollout: PublicCourtCity[] = [
+  { citySlug: "chicago", city: "Chicago", cityStatus: "active" },
+  { citySlug: "new-york-city", city: "New York City", cityStatus: "coming_soon" },
+  { citySlug: "san-francisco", city: "San Francisco", cityStatus: "coming_soon" },
+  { citySlug: "us", city: "US nationwide", cityStatus: "coming_soon" },
 ];
 type Location = (typeof directory)[number];
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
@@ -65,6 +65,7 @@ function CourtLinks({ court }: { court: Location }) {
 }
 
 export function PublicCourts() {
+  const [selectedCity, setSelectedCity] = useState("chicago");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
   const [view, setView] = useState<"map" | "list">("map");
@@ -72,7 +73,12 @@ export function PublicCourts() {
   const [selected, setSelected] = useState<string>();
   const [applied, setApplied] = useState<Partial<Record<Filter, string>>>({});
   const cities = useResource(() => collect(listPublicCourtCities), "us");
-  const live = useResource(() => collect(listPublicCourts), "chicago");
+  const cityOptions = cities.data ?? (cities.loading ? rollout.slice(0, 1) : rollout);
+  const activeCities = cityOptions.filter(({ cityStatus }) => cityStatus === "active");
+  const city = activeCities.find(({ citySlug }) => citySlug === selectedCity) ?? activeCities[0];
+  const citySlug = city?.citySlug;
+  const isChicago = citySlug === "chicago";
+  const live = useResource(() => collect((cursor) => listPublicCourts(citySlug ?? "chicago", cursor)), citySlug ?? null);
   const mapFailed = useCallback(() => {
     setUnavailable(true);
     setView("list");
@@ -80,9 +86,9 @@ export function PublicCourts() {
   const search = normalizeSearch(query);
   const locations = useMemo(() => live.data ? live.data.map((court) => ({
     slug: court.id, name: court.parkName, latitude: court.lat, longitude: court.lng,
-    address: court.address || snapshotAddresses.get(court.sourceUrl.replace(/\/$/, "")) || "",
+    address: court.address || (isChicago ? snapshotAddresses.get(court.sourceUrl.replace(/\/$/, "")) : "") || "",
     sourceUrl: court.sourceUrl, verifiedAt: court.verifiedAt, facts: court,
-  })) : directory, [live.data]);
+  })) : isChicago ? directory : [], [isChicago, live.data]);
   const choices = useMemo(() => filters.map(([key, label]) => ({
     key, label, values: Array.from(new Set(locations.flatMap(({ facts }) =>
       facts?.[key] != null ? [String(facts[key])] : []))).sort(),
@@ -94,17 +100,21 @@ export function PublicCourts() {
   return <>
     <div className="cs-stack">
       <Text variant="kicker">Play in the city</Text>
-      <Text variant="display">Chicago Public Courts</Text>
+      <Text variant="display">{city ? `${city.city} Public Courts` : "Public Courts"}</Text>
       <Text>Find a public park court by name, street, or ZIP code.</Text>
     </div>
     <Panel>
       <label>City{" "}
-        <select defaultValue="chicago">
-          {rollout.map(({ citySlug, city }) => {
-            const status = cities.data?.find((entry) => entry.citySlug === citySlug);
-            const active = citySlug === "chicago" && (!status || status.cityStatus === "active");
+        <select value={citySlug ?? ""} onChange={(event) => {
+          setSelectedCity(event.target.value);
+          setQuery(""); setApplied({}); setLimit(pageSize);
+          setSelected(undefined); setUnavailable(false);
+        }}>
+          {!city && <option value="" disabled>No active cities</option>}
+          {cityOptions.map(({ citySlug, city, cityStatus }) => {
+            const active = cityStatus === "active";
             return <option key={citySlug} value={citySlug} disabled={!active}>
-              {status?.city ?? city} — {active ? "Active" : "Coming soon"}
+              {city} — {active ? "Active" : "Coming soon"}
             </option>;
           })}
         </select>
@@ -121,16 +131,20 @@ export function PublicCourts() {
       {(query || Object.values(applied).some(Boolean)) && <div><Button variant="secondary" onPress={() => {
         setQuery(""); setApplied({}); setLimit(pageSize);
       }}>Clear filters</Button></div>}
-      {!live.data && <Text variant="caption">Showing the official Chicago Park District directory snapshot{live.loading ? " while checking the live directory" : ""}. Neighborhood, surface, venue and lighting filters require verified details.</Text>}
-      <div role="status">{matching.length ? `${matching.length} ${matching.length === 1 ? "court location" : "court locations"}` : "No courts match your search."}</div>
+      {isChicago && !live.data && <Text variant="caption">Showing the official Chicago Park District directory snapshot{live.loading ? " while checking the live directory" : ""}. Neighborhood, surface, venue and lighting filters require verified details.</Text>}
+      <div role="status">{!city ? "No cities are active yet." :
+        !isChicago && live.loading ? `Loading courts in ${city.city}…` :
+        !isChicago && live.error ? `Court listings for ${city.city} are unavailable right now.` :
+        matching.length ? `${matching.length} ${matching.length === 1 ? "court location" : "court locations"}` :
+        "No courts match your search."}</div>
       <div role="group" aria-label="Court view" className="cs-cta">
         <Pill selected={view === "list"} onPress={() => setView("list")}>List</Pill>
         <Pill selected={view === "map"} onPress={() => { setUnavailable(false); setView("map"); }}>Map</Pill>
       </div>
       {unavailable && <p role="alert">Map unavailable. Use the court directory below.</p>}
-      {view === "map" && <>
+      {view === "map" && city && !!matching.length && <>
         <Text variant="caption"><strong>OpenStreetMap tiles:</strong> When you open this map, your device requests tiles from OpenStreetMap. The provider receives your IP address and the area shown on the map to deliver those tiles. See the <a href="https://osmfoundation.org/wiki/Privacy_Policy">OpenStreetMap Foundation Privacy Policy</a>.</Text>
-        <PublicCourtsMap locations={matching} onUnavailable={mapFailed} renderDetail={(court) => <>
+        <PublicCourtsMap key={citySlug} city={city.city} locations={matching} onUnavailable={mapFailed} renderDetail={(court) => <>
           <h2 tabIndex={-1}>{court.name}</h2>
           {court.address && <Text>{court.address}</Text>}
           {filters.map(([key]) => court.facts?.[key] != null && <Text key={key}>{filterLabel(key, String(court.facts[key]))}</Text>)}
@@ -139,7 +153,7 @@ export function PublicCourts() {
           {court.facts && <CourtDetails court={court.facts} address={court.address} />}
         </>} />
       </>}
-      {view === "list" && !!matching.length && <ul className="cs-court-directory" aria-label="Chicago public court locations">
+      {view === "list" && city && !!matching.length && <ul className="cs-court-directory" aria-label={`${city.city} public court locations`}>
         {matching.slice(0, limit).map((court) => {
           const { slug, name, address, verifiedAt, facts } = court;
           return <li key={slug}>
@@ -159,7 +173,7 @@ export function PublicCourts() {
         })}
       </ul>}
       {view === "list" && matching.length > limit && <div><Button variant="secondary" onPress={() => setLimit(limit + pageSize)}>Show more courts</Button></div>}
-      <a className="cs-link" href={`${parkDistrict}/facilities/tennis-courts`}>Directory source: Chicago Park District</a>
+      {isChicago && <a className="cs-link" href={`${parkDistrict}/facilities/tennis-courts`}>Directory source: Chicago Park District</a>}
     </Panel>
     <Panel>
       <Text variant="subheading">Court details and availability</Text>

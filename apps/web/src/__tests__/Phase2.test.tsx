@@ -45,7 +45,7 @@ it("groups secondary destinations under More in the compact player navigation", 
     const more = within(nav).getByText("More");
     await user.click(more);
     const challenges = within(nav).getByRole("link", { name: "Challenges" });
-    expect(challenges.getAttribute("href")).toBe("/play");
+    expect(challenges.getAttribute("href")).toBe("/play?tab=challenges");
     challenges.focus();
     await user.keyboard("{Escape}");
     expect(more.closest("details")?.open).toBe(false);

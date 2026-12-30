@@ -15,39 +15,39 @@ it("includes the reference’s labeled Public Courts matchmaking demo", () => {
   const landing = new DOMParser().parseFromString(readFileSync("public/marketing.html", "utf8"), "text/html");
   const feature = landing.querySelector("#book #public-courts");
   expect(feature?.querySelector("h3")?.textContent).toBe("Public Courts & matchmaking.");
-  expect(feature?.querySelector("#court-match-status")?.textContent).toBe("Showing 3 sample sessions.");
+  expect(feature?.querySelector("#court-match-status")?.textContent).toBe("Showing 6 sample sessions.");
   expect(feature?.querySelector("#court-match-form")).not.toBeNull();
 });
 
 it("updates the sample cards immediately and restores them on reset", async () => {
   const landing = new DOMParser().parseFromString(readFileSync("public/marketing.html", "utf8"), "text/html");
   const feature = landing.querySelector("#public-courts")!;
-  const demo = Array.from(landing.scripts).find((script) => script.textContent?.includes("function showMatches()"))!;
+  const demo = Array.from(landing.scripts).find((script) => script.textContent?.includes("function filterMatches()"))!;
   document.body.append(feature);
   try {
     new Function(demo.textContent!)();
     const form = feature.querySelector("form")!;
-    const court = form.elements.namedItem("court") as HTMLInputElement;
+    const surface = form.elements.namedItem("surface") as HTMLSelectElement;
     const style = form.elements.namedItem("style") as HTMLSelectElement;
     const utr = form.elements.namedItem("utr") as HTMLInputElement;
     const elo = form.elements.namedItem("elo") as HTMLInputElement;
     const rows = () => Array.from(feature.querySelectorAll("#court-match-list li:not([hidden]) h4"), ({ textContent }) => textContent);
-    court.value = "oz";
-    court.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(rows()).toEqual(["Oz Park Tennis Courts", "Oz Park Tennis Courts"]);
-    style.value = "baseliner";
+    surface.value = "clay";
+    surface.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(rows()).toEqual(["Diversey Tennis Center"]);
+    style.value = "counterpuncher";
     style.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(rows()).toEqual(["Oz Park Tennis Courts"]);
+    expect(rows()).toEqual(["Diversey Tennis Center"]);
     utr.value = "7";
     utr.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(rows()).toEqual(["Oz Park Tennis Courts"]);
+    expect(rows()).toEqual(["Diversey Tennis Center"]);
     elo.value = "1100";
     elo.dispatchEvent(new Event("input", { bubbles: true }));
     expect(rows()).toHaveLength(0);
     expect(feature.querySelector('[role="status"]')?.textContent).toContain("No sample sessions");
     form.reset();
     await Promise.resolve();
-    expect(rows()).toHaveLength(3);
+    expect(rows()).toHaveLength(6);
   } finally {
     feature.remove();
   }

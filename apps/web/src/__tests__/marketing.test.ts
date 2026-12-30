@@ -25,16 +25,23 @@ it.each([200, 401, 503])("uses the verified session to select the landing CTA (H
   const landing = new DOMParser().parseFromString(readFileSync("public/marketing.html", "utf8"), "text/html");
   const cta = landing.querySelector<HTMLAnchorElement>(".nav-cta")!;
   const session = Array.from(landing.scripts).find((script) => script.textContent?.includes("/auth/session"))!;
+  expect(Array.from(landing.scripts).find((script) => script.textContent?.includes("const plan ="))?.textContent)
+    .toContain('href="/sign-in">${cta}');
+  const pricing = document.createElement("div");
+  pricing.id = "pricing-demo";
+  pricing.innerHTML = '<article class="plan"><a href="/sign-in">Start free trial</a></article>';
   const fetchSession = vi.fn().mockResolvedValue(new Response(null, { status }));
-  document.body.append(cta);
+  document.body.append(cta, pricing);
   try {
     new Function("fetch", session.textContent!)(fetchSession);
     await Promise.resolve();
     expect(fetchSession).toHaveBeenCalledWith("/api/v1/auth/session", { cache: "no-store" });
     expect(cta.getAttribute("href")).toBe(status === 200 ? "/home" : "/sign-in");
+    expect(pricing.querySelector("a")?.getAttribute("href")).toBe(status === 200 ? "/home" : "/sign-in");
     expect(cta.textContent?.trim()).toBe(status === 200 ? "Open App" : "Get on court");
   } finally {
     cta.remove();
+    pricing.remove();
   }
 });
 

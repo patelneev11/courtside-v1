@@ -148,6 +148,18 @@ check_chicago_directory() {
 check_chicago_directory
 echo 'Testing 0006 leaderboards, AI video and public courts row-level security'
 run_sql < "$db_dir/tests/rls_0006.sql"
+before_0007=$(store_schema_snapshot)
+echo 'Applying 0007_google_oauth.up.sql'
+run_sql < "$db_dir/migrations/0007_google_oauth.up.sql"
+echo 'Testing 0007 OAuth registration, unlinking and row-level security'
+run_sql < "$db_dir/tests/rls_0007.sql"
+echo 'Rolling back 0007_google_oauth'
+run_sql < "$db_dir/migrations/0007_google_oauth.down.sql"
+if ! diff <(echo "$before_0007") <(store_schema_snapshot); then
+  echo 'FAIL: 0007 rollback did not restore the pre-OAuth schema' >&2
+  exit 1
+fi
+echo 'PASS: 0007 rollback restores the pre-OAuth schema, constraints, grants and policies'
 run_sql -c "
   INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at, is_published, club_id)
   SELECT '0006 downgrade ' || m, m, 'weekly', target, now(), now() + interval '1 week', true,
@@ -251,6 +263,8 @@ if ! diff <(echo "$after_0006") <(echo "$(leaderboard_video_schema_snapshot)"); 
   exit 1
 fi
 echo 'PASS: 0006 reapply restores leaderboard, AI video and public courts schemas'
+echo 'Reapplying 0007_google_oauth.up.sql'
+run_sql < "$db_dir/migrations/0007_google_oauth.up.sql"
 run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
 check_chicago_directory
 demo_counts() {

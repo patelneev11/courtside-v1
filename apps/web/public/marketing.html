@@ -614,27 +614,19 @@ svg { display:block; max-width:100% }
 .pricing-faq .kicker { margin-bottom:12px }
 .pricing-faq h3 { font-size:clamp(30px,4.6vw,58px); line-height:1; letter-spacing:-.065em }
 .faq-list { border-block-start:1px solid var(--line) }
-.faq-list details { border-block-end:1px solid var(--line) }
-.faq-list summary {
+.faq-list > div { border-block-end:1px solid var(--line) }
+.faq-list button {
   display:flex; align-items:center; justify-content:space-between; gap:12px;
-  padding:13px 0; min-height:56px; cursor:pointer; list-style:none; font-weight:750;
+  width:100%; padding:13px 0; min-height:56px; cursor:pointer; border:0;
+  background:none; color:inherit; font:inherit; font-weight:750; text-align:start;
 }
-.faq-list summary::-webkit-details-marker { display:none }
-.faq-list summary:focus-visible { outline:2px solid var(--punch); outline-offset:3px; border-radius:5px }
-.faq-list summary:hover { color:var(--punch) }
+.faq-list button:focus-visible { outline:2px solid var(--punch); outline-offset:3px; border-radius:5px }
+.faq-list button:hover { color:var(--punch) }
 .faq-mark { display:grid; place-items:center; flex:none; width:32px; height:32px; border:1px solid var(--line); border-radius:8px; color:var(--punch) }
 .faq-mark svg { width:17px; height:17px }
 .faq-mark .vertical { transform-origin:center; transition:transform var(--normal) var(--emphasize) }
-.faq-list [open] .faq-mark .vertical { transform:scaleY(0) }
-.faq-list details::details-content {
-  block-size:0; overflow:clip; interpolate-size:allow-keywords;
-  transition:block-size var(--slow) var(--emphasize),content-visibility var(--slow) allow-discrete;
-}
-.faq-list details[open]::details-content { block-size:auto }
-.faq-list details p { max-width:64ch; padding:0 0 17px }
-@media(prefers-reduced-motion:reduce) {
-  .faq-list details::details-content { transition:none }
-}
+.faq-list [aria-expanded="true"] .faq-mark .vertical { transform:scaleY(0) }
+.faq-list p { max-width:64ch; padding:0 0 17px }
 @media(max-width:760px) {
   .court-match-grid,.pricing-faq { grid-template-columns:1fr }
   .court-match-form { padding:16px }
@@ -682,7 +674,7 @@ svg { display:block; max-width:100% }
         <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" hidden><path d="M21 13.4A9 9 0 0 1 10.6 3 9 9 0 1 0 21 13.4Z"/></svg>
         <span>Day</span>
       </button>
-      <a class="button primary kinetic nav-cta" href="/sign-in">Get on court <i data-icon="arrowRight"></i></a>
+      <a class="button primary kinetic nav-cta" href="/sign-in"><span>Get on court</span> <i data-icon="arrowRight"></i></a>
     </div>
   </div>
 </header>
@@ -752,10 +744,22 @@ svg { display:block; max-width:100% }
         <p class="muted">Find an open court, book a lesson with a local coach, or join a class with a code from your coach.</p>
       </div>
       <div id="booking-demo" class="demo reveal" style="--delay:80ms"></div>
+    </div>
+  </section>
+  <section id="play" class="section competition">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div><p class="label kicker">02 / Play &amp; Courtside Elo</p><h2 class="display">Make it<br> <span class="highlight">a match.</span></h2></div>
+        <p class="muted">Join a flex league or take on a Gauntlet challenge. Track your Courtside Elo as your eligible singles results are verified.</p>
+      </div>
+      <div class="comp-grid">
+        <div class="comp-card reveal"><p class="label"><span>Competition desk</span></p><div id="play-demo" class="demo"></div></div>
+        <div class="comp-card elo reveal" style="--delay:100ms"><p class="label">Player card / Courtside Elo</p><div id="elo-demo" class="demo"></div></div>
+      </div>
       <article id="public-courts" class="court-match" aria-labelledby="court-match-title">
         <div class="section-head court-match-head">
-          <div><p class="label kicker">Chicago / Public park courts</p><h3 id="court-match-title" class="display court-match-title">Public Courts &amp;<br> <span class="highlight">matchmaking.</span></h3></div>
-          <p class="muted">Find a hit with players who share your playstyle and are close to your UTR or Courtside Elo. Check the surface, conditions and available spots before you go.</p>
+          <div><p class="label kicker">Interactive Chicago preview</p><h3 id="court-match-title" class="display court-match-title">Public Courts &amp;<br> <span class="highlight">matchmaking.</span></h3></div>
+          <p class="muted">Try filtering example sessions at Chicago park courts by surface, playstyle, UTR or Courtside Elo. Session details are illustrative, not live court or player data.</p>
         </div>
         <div class="court-match-grid">
           <form class="court-match-form" id="court-match-form" aria-label="Find matching public court sessions">
@@ -825,18 +829,6 @@ svg { display:block; max-width:100% }
           </div>
         </div>
       </article>
-    </div>
-  </section>
-  <section id="play" class="section competition">
-    <div class="wrap">
-      <div class="section-head reveal">
-        <div><p class="label kicker">02 / Play &amp; Courtside Elo</p><h2 class="display">Make it<br> <span class="highlight">a match.</span></h2></div>
-        <p class="muted">Join a flex league or take on a Gauntlet challenge. Track your Courtside Elo as your eligible singles results are verified.</p>
-      </div>
-      <div class="comp-grid">
-        <div class="comp-card reveal"><p class="label"><span>Competition desk</span></p><div id="play-demo" class="demo"></div></div>
-        <div class="comp-card elo reveal" style="--delay:100ms"><p class="label">Player card / Courtside Elo</p><div id="elo-demo" class="demo"></div></div>
-      </div>
     </div>
   </section>
   <section id="challenge" class="section challenge-section">
@@ -1039,26 +1031,26 @@ svg { display:block; max-width:100% }
       <section class="pricing-faq" id="pricing-faq" aria-labelledby="pricing-faq-title">
         <div><p class="label kicker">Membership</p><h3 id="pricing-faq-title">Pricing FAQs.</h3></div>
         <div class="faq-list">
-          <details>
-            <summary>How does the free trial work?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></summary>
-            <p class="muted">Grand Slam includes one month free. Qualis is a separate free plan with no membership charge; booking and Stripe fees still apply.</p>
-          </details>
-          <details>
-            <summary>When should I cancel?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></summary>
-            <p class="muted">If you don’t want to continue, cancel before the trial ends or before your next paid renewal. Check the date shown at sign-up or in your membership details.</p>
-          </details>
-          <details>
-            <summary>What if I forget to cancel?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></summary>
-            <p class="muted">You may be charged for the next billing period. You can still cancel to stop future renewals. Check the terms you accepted at checkout for refund eligibility.</p>
-          </details>
-          <details>
-            <summary>What am I committing to?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></summary>
-            <p class="muted">Qualis has no membership charge. For a paid plan, choose the monthly or annual price shown above and review the billing terms before you confirm. Court and lesson costs are separate from membership.</p>
-          </details>
-          <details>
-            <summary>What features are included?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></summary>
-            <p class="muted">Qualis covers bookings and monthly AI swing analyses. Masters adds drills, workout logs and gear recommendations. Grand Slam adds unlimited AI coaching, deeper playstyle analysis and priority access. Features marked Soon are not yet available.</p>
-          </details>
+          <div>
+            <h4><button type="button" aria-expanded="false" aria-controls="faq-answer-1">How does the free trial work?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></button></h4>
+            <p class="muted" id="faq-answer-1" hidden>Grand Slam includes one month free. Qualis is a separate free plan with no membership charge; booking and Stripe fees still apply.</p>
+          </div>
+          <div>
+            <h4><button type="button" aria-expanded="false" aria-controls="faq-answer-2">When should I cancel?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></button></h4>
+            <p class="muted" id="faq-answer-2" hidden>If you don’t want to continue, cancel before the trial ends or before your next paid renewal. Check the date shown at sign-up or in your membership details.</p>
+          </div>
+          <div>
+            <h4><button type="button" aria-expanded="false" aria-controls="faq-answer-3">What if I forget to cancel?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></button></h4>
+            <p class="muted" id="faq-answer-3" hidden>You may be charged for the next billing period. You can still cancel to stop future renewals. Check the terms you accepted at checkout for refund eligibility.</p>
+          </div>
+          <div>
+            <h4><button type="button" aria-expanded="false" aria-controls="faq-answer-4">What am I committing to?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></button></h4>
+            <p class="muted" id="faq-answer-4" hidden>Qualis has no membership charge. For a paid plan, choose the monthly or annual price shown above and review the billing terms before you confirm. Court and lesson costs are separate from membership.</p>
+          </div>
+          <div>
+            <h4><button type="button" aria-expanded="false" aria-controls="faq-answer-5">What features are included?<span class="faq-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/><path class="vertical" d="M12 5v14"/></svg></span></button></h4>
+            <p class="muted" id="faq-answer-5" hidden>Qualis covers bookings and monthly AI swing analyses. Masters adds drills, workout logs and gear recommendations. Grand Slam adds unlimited AI coaching, deeper playstyle analysis and priority access. Features marked Soon are not yet available.</p>
+          </div>
         </div>
       </section>
     </div>
@@ -1356,6 +1348,26 @@ svg { display:block; max-width:100% }
   form.addEventListener("reset", () => showMatches());
   filterMatches();
 })();
+</script>
+<script>
+document.querySelectorAll("#pricing-faq button[aria-controls]").forEach(button => {
+  const answer = document.getElementById(button.getAttribute("aria-controls"));
+  button.addEventListener("click", () => {
+    const expanded = button.getAttribute("aria-expanded") === "true";
+    button.setAttribute("aria-expanded", String(!expanded));
+    answer.hidden = expanded;
+  });
+});
+</script>
+<script>
+if (location.protocol !== "file:") {
+  fetch("/api/v1/auth/session", { cache: "no-store" }).then(response => {
+    if (!response.ok) return;
+    const cta = document.querySelector(".nav-cta");
+    cta.href = "/home";
+    cta.querySelector("span").textContent = "Open App";
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>

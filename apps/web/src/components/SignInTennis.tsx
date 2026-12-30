@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import styles from "./sign-in.module.css";
 
 type Point = [number, number];
@@ -147,9 +147,14 @@ function motion(scene: SVGSVGElement) {
       }
     }
   }
-  function sit() {
+  function sit(animate: boolean) {
     setState("sitting");
-    pose("sit", 420);
+    pose("sit", animate ? 420 : 0);
+  }
+
+  function stop() {
+    cancelAnimationFrame(frame);
+    settle(false);
   }
 
   async function react(point: Point) {
@@ -164,12 +169,13 @@ function motion(scene: SVGSVGElement) {
     if (!(await pose(overhead ? "follow" : "swing", 220, 30))) return;
     play();
   }
-  return { play, sit, hit: react, reduced, stop: () => { cancelAnimationFrame(frame); settle(false); } };
+  return { play, sit, hit: react, reduced, stop, pause: () => { stop(); setState("paused"); } };
 }
 
 export function SignInTennis({ sitting, disabled }: { sitting: boolean; disabled: boolean }) {
   const scene = useRef<SVGSVGElement>(null);
   const player = useRef<ReturnType<typeof motion>>(null);
+  const [paused, setPaused] = useState(false);
 
   useEffect(() => {
     const animation = motion(scene.current!);
@@ -182,13 +188,17 @@ export function SignInTennis({ sitting, disabled }: { sitting: boolean; disabled
 
   useEffect(() => {
     const animation = player.current!;
-    const rest = () => { if (sitting) animation.sit(); else void animation.play(); };
+    const rest = () => {
+      if (sitting) animation.sit(!paused);
+      else if (paused) animation.pause();
+      else void animation.play();
+    };
     rest();
     animation.reduced?.addEventListener("change", rest);
     return () => {
       animation.reduced?.removeEventListener("change", rest);
     };
-  }, [sitting]);
+  }, [paused, sitting]);
 
   function hit(event: MouseEvent<HTMLButtonElement>) {
     const matrix = scene.current?.getScreenCTM?.();
@@ -197,11 +207,14 @@ export function SignInTennis({ sitting, disabled }: { sitting: boolean; disabled
     void player.current?.hit(point ? [point.x, point.y] : [430, 270]);
   }
 
-  return <section className={styles.hero} aria-label="Courtside">
+  return <section className={styles.hero} aria-label="Courtside" data-motion-paused={paused}>
     <p className={styles.kicker}>Courts · Lessons · Classes</p>
     <p className={styles.headline}>Your court is waiting.</p>
+    <button className={styles["rally-control"]} type="button" onClick={() => setPaused(!paused)}>
+      {paused ? "Play rally animation" : "Pause rally animation"}
+    </button>
     <div className={styles.stage}>
-      <button type="button" className={styles.court} aria-label="Hit a ball" disabled={disabled || sitting} onClick={hit}>
+      <button type="button" className={styles.court} aria-label="Hit a ball" disabled={disabled || sitting || paused} onClick={hit}>
         <svg ref={scene} aria-hidden="true" viewBox="0 0 640 460" preserveAspectRatio="xMidYMax meet">
         <g className={styles["court-line"]}>
           <path d="M40 452 L215 270 H425 L600 452 Z"/>

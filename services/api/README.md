@@ -50,7 +50,8 @@ endpoints return `503 OAUTH_NOT_CONFIGURED`; password auth is unaffected.
 Register `GOOGLE_REDIRECT_URI` with Google (defaults to
 `AUTH_URL`'s origin plus `/api/v1/auth/google/callback`). The Web client starts
 at `GET /api/v1/auth/google/start` with an optional same-origin relative
-`next` path, and Google returns to `GET /api/v1/auth/google/callback`.
+`next` path (defaults to `/home`), and Google returns to
+`GET /api/v1/auth/google/callback`.
 Callback redirects go to `GOOGLE_WEB_ORIGIN` when set, otherwise to the first
 trusted origin other than the API origin, or the API origin for same-origin
 deployments. `GOOGLE_WEB_ORIGIN` must match `AUTH_URL`'s origin or an entry in

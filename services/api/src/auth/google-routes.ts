@@ -9,6 +9,7 @@ import { matchesCsrfToken } from "./session.js";
 
 const stateCookie = "__Host-courtside-google-oauth";
 const onboardingCookie = "__Host-courtside-google-onboarding";
+const defaultWebNext = "/home";
 const stateMaxAge = 600;
 const onboardingMaxAge = 900;
 const randomToken = () => randomBytes(32).toString("base64url");
@@ -59,7 +60,7 @@ export function googleRoute(method: string | undefined, path: string): Route | u
 
 function safeNext(params: URLSearchParams, origin: string) {
   const values = params.getAll("next");
-  if (!values.length) return "/";
+  if (!values.length) return defaultWebNext;
   const [next] = values;
   const isUnsafe = (value: string) => !value.startsWith("/") || value.startsWith("//") || /[\\\p{Cc}]/u.test(value);
   if (values.length !== 1 || next.length > 512 || isUnsafe(next)) throw new ApiError("VALIDATION_ERROR");
@@ -216,7 +217,7 @@ export function googleRoutes({
       }
       const value = seal("cookie", { ...profile, next: flow.next, exp: Date.now() + onboardingMaxAge * 1000 }, authSecret);
       response.appendHeader("Set-Cookie", flowCookie(onboardingCookie, value, onboardingMaxAge));
-      return redirectToWeb(response, `/onboarding/google${flow.next === "/" ? "" : `?next=${encodeURIComponent(flow.next)}`}`);
+      return redirectToWeb(response, `/onboarding/google${flow.next === defaultWebNext ? "" : `?next=${encodeURIComponent(flow.next)}`}`);
     }
 
     if (route === "mobile") {

@@ -220,7 +220,10 @@ function Runs({ court, selectedRunId, selectRun }: {
         aria-label={`Matching players for ${label(run.format)} on ${dateTime.format(new Date(run.startsAt))}`}
         onClick={() => selectRun(run)}>Matching players</button></div>
       <div>{run.myStatus !== "not_joined" ? <Button variant="secondary" loading={busy === run.id} disabled={!!busy}
-        onPress={() => void changeRun(() => activity.leaveRun(court.id, run.id), run.id, "You left the run.")}>Leave run</Button> :
+        onPress={() => void changeRun(async () => {
+          await activity.leaveRun(court.id, run.id);
+          joinKeys.current.delete(run.id);
+        }, run.id, "You left the run.")}>Leave run</Button> :
         (run.status === "open" || run.status === "full") && <Button variant="secondary" loading={busy === run.id} disabled={!!busy}
           onPress={() => void join(run.id)}>
           {run.status === "full" ? "Join waitlist" : "Join run"}</Button>}</div>

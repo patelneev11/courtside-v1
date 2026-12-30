@@ -179,6 +179,39 @@ it("creates a run and displays the server's waitlist and leave results", async (
   expect(await screen.findByRole("button", { name: "Join waitlist" })).toBeTruthy();
 });
 
+it("uses a fresh join key after leaving a run whose first join response was lost", async () => {
+  const otherRun = { ...futureRun, id: "other", format: "doubles", myStatus: "joined" };
+  let target = futureRun;
+  let showOther = true;
+  const { user, fetch } = await openLiveCourt((path, request) => {
+    if (path.endsWith("/runs")) {
+      return Response.json({ items: showOther ? [target, otherRun] : [target], nextCursor: null });
+    }
+    if (path.endsWith("/other/join") && request.method === "DELETE") {
+      showOther = false;
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/run/join")) {
+      if (request.method === "DELETE") {
+        target = futureRun;
+        return new Response(null, { status: 204 });
+      }
+      target = { ...futureRun, myStatus: "waitlisted", waitlistCount: 1 };
+      return showOther ? fail("UNKNOWN", 500) : Response.json(target);
+    }
+  });
+  await user.click(await screen.findByRole("button", { name: "Join waitlist" }));
+  await screen.findByText("We couldn’t update the run. Try again.");
+  await user.click(screen.getByRole("button", { name: "Leave run" }));
+  await user.click(await screen.findByRole("button", { name: "Leave run" }));
+  await user.click(await screen.findByRole("button", { name: "Join waitlist" }));
+  await screen.findByText("You joined the waitlist.");
+  const keys = fetch.mock.calls.filter(([path, request]) => path.endsWith("/run/join") && request?.method === "POST")
+    .map(([, request]) => new Headers(request?.headers).get("Idempotency-Key"));
+  expect(keys).toEqual([expect.any(String), expect.any(String)]);
+  expect(keys[1]).not.toBe(keys[0]);
+});
+
 it("discovers only shared details after opt-in is saved", async () => {
   const { user, fetch } = await openLiveCourt((path, request) => {
     if (path.endsWith("/matchmaking-preferences") && request.method === "PUT") return Response.json(JSON.parse(String(request.body)));

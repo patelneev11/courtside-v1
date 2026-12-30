@@ -828,7 +828,7 @@ paths:
       summary: Create an open-play run at a public park
       description: >-
         Screened adult player only. Create an open run in an active city and count the host as joined.
-        Require a future startsAt and endsAt after startsAt. Enforce the facility's capacity policy.
+        Require a future startsAt and endsAt after startsAt. Enforce the six-hour duration limit and the facility's capacity policy.
         A run coordinates players; it does not reserve a court or guarantee physical availability.
       parameters:
         - $ref: '#/components/parameters/PublicCourtId'
@@ -849,7 +849,7 @@ paths:
               schema: { $ref: '#/components/schemas/PublicCourtRun' }
         '400':
           $ref: '#/components/responses/Error'
-          description: 'VALIDATION_ERROR'
+          description: 'VALIDATION_ERROR, including when endsAt minus startsAt exceeds six hours'
         '401':
           $ref: '#/components/responses/Error'
           description: 'UNAUTHENTICATED'
@@ -4037,6 +4037,7 @@ components:
     CreatePublicCourtRunInput:
       type: object
       additionalProperties: false
+      description: The server returns HTTP 400 (VALIDATION_ERROR) if endsAt minus startsAt exceeds six hours.
       required: [format, maxPlayers, startsAt, endsAt]
       properties:
         format: { $ref: '#/components/schemas/PublicCourtRunFormat' }

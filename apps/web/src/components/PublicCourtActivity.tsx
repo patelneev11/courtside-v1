@@ -138,11 +138,10 @@ function Runs({ court, selectedRunId, selectRun }: {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
-  const [results, setResults] = useState<Record<string, Awaited<ReturnType<typeof activity.createRun>>>>({});
   const createKey = useRef<string>(undefined);
   const joinKeys = useRef(new Map<string, string>());
   const cap = court.maxGroupRunPlayers;
-  const upcoming = [...new Map([...(runs.data ?? []).map((run) => [run.id, run] as const), ...Object.entries(results)]).values()]
+  const upcoming = [...(runs.data ?? [])]
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
 
   async function changeRun(action: () => Promise<Awaited<ReturnType<typeof activity.createRun>> | void>, key: string, message: string) {
@@ -152,11 +151,7 @@ function Runs({ court, selectedRunId, selectRun }: {
     setStatus("");
     try {
       const result = await action();
-      if (result) setResults((previous) => ({ ...previous, [result.id]: result }));
-      else {
-        setResults({});
-        runs.retry();
-      }
+      runs.retry();
       setStatus(key !== "create" && result?.myStatus === "waitlisted" ? "You joined the waitlist." : message);
     } catch (error) { setError(errorMessage(error, "We couldn’t update the run. Try again.")); }
     finally { setBusy(undefined); }
@@ -208,6 +203,9 @@ function Runs({ court, selectedRunId, selectRun }: {
   return <Panel>
     <Text variant="subheading">Upcoming runs</Text>
     <Text>A run does not reserve a court.</Text>
+    {!runs.error && <div><Button variant="secondary" onPress={runs.retry} disabled={runs.loading || !!busy}>
+      Refresh runs
+    </Button></div>}
     {runs.loading && <Text>Loading runs…</Text>}
     {!!runs.error && <><Feedback error={errorMessage(runs.error, "Runs couldn’t be loaded.")} />
       <div><Button variant="secondary" onPress={runs.retry}>Retry runs</Button></div></>}
@@ -328,7 +326,7 @@ function Preferences({ courtId, initial, run, clearRun }: {
 
 export function PublicCourtActivity({ court }: { court: PublicCourt }) {
   const account = useAccount();
-  const eligible = !!account?.roles.includes("player") && !account.isMinor;
+  const eligible = account?.isMinor === false && account.roles.includes("player");
   const detail = useResource(() => getPublicCourt(court.id), court.id);
   const preferences = useResource(activity.getPreferences, detail.data && eligible ? account!.id : null);
   const restriction = preferences.error instanceof AuthError &&

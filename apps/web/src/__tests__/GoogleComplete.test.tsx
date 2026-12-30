@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from "@/app/auth/google/complete/page";
 import { GoogleComplete } from "@/components/GoogleComplete";
 
@@ -17,6 +17,8 @@ function mockFetch(response: Response | Promise<Response>) {
 
 const success = (isMinor: boolean) => Response.json({ transport: "cookie", session: { account: { isMinor } } }, { status: 201 });
 const submit = () => screen.getByRole<HTMLButtonElement>("button", { name: "Create account" });
+const policyUrl = "https://legal.example.test/courtside";
+beforeEach(() => vi.stubEnv("NEXT_PUBLIC_TERMS_PRIVACY_URL", policyUrl));
 
 async function fill(user: ReturnType<typeof userEvent.setup>, role = "Player", date = "2000-02-03") {
   await user.click(screen.getByRole("radio", { name: role }));
@@ -27,6 +29,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.setSystemTime(vi.getRealSystemTime());
   router.replace.mockClear();
   sessionStorage.clear();
 });
@@ -47,6 +50,7 @@ it("submits a 13–17 player with the configured policy and a safe saved return 
   const fetch = mockFetch(success(true));
   sessionStorage.setItem("courtside:google:returnTo", "/book?tab=coaches");
   render(await Page({ searchParams: Promise.resolve({}) }));
+  expect(screen.getByRole("link", { name: /policy \(version published-v2\)/i }).getAttribute("href")).toBe(policyUrl);
   const user = userEvent.setup();
   const teenDob = `${new Date().getUTCFullYear() - 16}-01-02`;
   await fill(user, "Player", teenDob);
@@ -60,17 +64,40 @@ it("submits a 13–17 player with the configured policy and a safe saved return 
   expect(sessionStorage.length).toBe(0);
 });
 
-it("defaults to the fixture policy version and /home, omitting the optional name", async () => {
-  vi.stubEnv("NEXT_PUBLIC_TERMS_VERSION", undefined);
+it.each([undefined, "  "])("blocks completion when the active policy version is unavailable (%s)", async (version) => {
+  vi.stubEnv("NEXT_PUBLIC_TERMS_VERSION", version);
   const fetch = mockFetch(success(false));
   render(await Page({ searchParams: Promise.resolve({ returnTo: "//other.example" }) }));
+  expect(screen.getByRole("alert").textContent).toContain("Policy are unavailable");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([["Player", 13, "at least 13"], ["Coach", 18, "18 or older"]])(
+  "rejects a %s one day before the UTC age threshold without a request", async (role, minimum, message) => {
+    vi.setSystemTime(new Date("2026-07-04T23:59:59Z"));
+    const fetch = mockFetch(success(false));
+    render(<GoogleComplete termsVersion="published-v2" />);
+    const user = userEvent.setup();
+    await fill(user, role, `${2026 - minimum}-07-05`);
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(submit());
+    expect(screen.getByText(new RegExp(`^You must be ${message}`))).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("allows a coach on their UTC eighteenth birthday and defaults to /home", async () => {
+  vi.setSystemTime(new Date("2026-07-04T00:00:00Z"));
+  const fetch = mockFetch(success(false));
+  render(<GoogleComplete termsVersion="published-v2" returnTo="//other.example" />);
   const user = userEvent.setup();
-  await fill(user, "Coach");
+  await fill(user, "Coach", "2008-07-04");
   await user.click(screen.getByRole("checkbox"));
   await user.click(submit());
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
   expect(JSON.parse(fetch.mock.calls[1][1]?.body as string)).toEqual({
-    transport: "cookie", role: "coach", dateOfBirth: "2000-02-03", acceptedTerms: true, termsVersion: "v1",
+    transport: "cookie", role: "coach", dateOfBirth: "2008-07-04", acceptedTerms: true, termsVersion: "published-v2",
   });
 });
 

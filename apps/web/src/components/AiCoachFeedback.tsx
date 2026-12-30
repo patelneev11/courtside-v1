@@ -2,7 +2,8 @@
 
 import { Button, Text } from "@courtside/ui/web";
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
-import type { ClipFeedback, ClipHudFrame, ClipLandmarkName, ClipPoseFrame, ClipStrokePhase, CvClipHud } from "@/lib/ai-coach";
+import { maxFrameAngles, type ClipFeedback, type ClipHudFrame, type ClipLandmarkName, type ClipPlayback,
+  type ClipPoseFrame, type ClipStrokePhase, type CvClipHud } from "@/lib/ai-coach";
 import { api } from "@/lib/api";
 import { AuthError } from "@/lib/auth";
 import { Feedback, Panel, StepTitle, useResource } from "./Phase2";
@@ -94,14 +95,25 @@ function ClipHud({ frame, trace }: { frame?: ClipHudFrame; trace: ClipHudFrame[]
       {point && <circle cx={point.x * 100} cy={point.y * 100} r="0.9" />}
     </svg>}
     {frame && (frame.angles.length > 0 || speed != null) && <dl className="cs-clip-live" aria-label="Current frame measurements">
-      {frame.angles.map(({ joint, degrees }) => <div key={joint}><dt>{metricName(joint)}</dt><dd className="cs-metric">{measurement.format(degrees)}°</dd></div>)}
+      {frame.angles.map(({ joint, degrees }, index) => <div key={index}><dt>{metricName(joint)}</dt><dd className="cs-metric">{measurement.format(degrees)}°</dd></div>)}
       {speed != null && <div><dt>Racket head speed</dt><dd className="cs-metric cs-metric-pop">{measurement.format(speed)} m/s</dd></div>}
     </dl>}
   </>;
 }
 
-function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
-  result: ClipFeedback; refreshPlayback: () => void; refreshing: boolean; refreshFailed: boolean;
+function jointNames(frames: ClipHudFrame[]) {
+  const names = new Set<string>();
+  for (const { angles } of frames) {
+    for (const { joint } of angles) {
+      names.add(joint);
+      if (names.size === maxFrameAngles) return [...names];
+    }
+  }
+  return [...names];
+}
+
+function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed, canRefresh }: {
+  result: ClipFeedback; refreshPlayback: () => void; refreshing: boolean; refreshFailed: boolean; canRefresh: boolean;
 }) {
   const { hud } = result;
   const { durationMs, frames, markers } = hud;
@@ -112,14 +124,17 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
   const [showHud, setShowHud] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
-  const [videoFailed, setVideoFailed] = useState(() => Date.parse(result.playbackExpiresAt) <= Date.now());
+  const expiresAt = Date.parse(result.playbackExpiresAt);
+  const [expired, setExpired] = useState(() => !(expiresAt > Date.now()));
+  const [mediaError, setMediaError] = useState(false);
+  const videoFailed = expired || mediaError;
   const poseIndex = cv ? atTime(cv.poseFrames, offset, poseTime) : -1;
   const timeline = cv?.poseFrames ?? frames;
   const timeOf = (item: ClipHudFrame | ClipPoseFrame) => "timestampMs" in item ? item.timestampMs : item.offsetMs;
   const previous = timeline[atTime(timeline, offset - 0.5, timeOf)];
   const next = timeline[atTime(timeline, offset + 0.5, timeOf) + 1];
   const frame = frames[atTime(frames, offset, offsetOf)];
-  const joints = useMemo(() => [...new Set(frames.flatMap(({ angles }) => angles.map(({ joint }) => joint)))], [frames]);
+  const joints = useMemo(() => jointNames(frames), [frames]);
   const groups = useMemo(() => markers.length ? markers.map((marker) => ({
     title: phaseName[marker.phase], offsetMs: marker.offsetMs, frame: frames.find(({ offsetMs }) => offsetMs === marker.offsetMs),
   })) : frames.length ? [{ title: "Movement", offsetMs: frames[0].offsetMs, frame: frames[0] }] : [], [frames, markers]);
@@ -144,6 +159,32 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
       else trace.length = 0;
     }
   }
+
+  useEffect(() => {
+    if (expired) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function checkExpiry() {
+      clearTimeout(timer);
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
+        return;
+      }
+      const player = video.current;
+      if (player) {
+        player.pause();
+        player.removeAttribute("src");
+        player.load();
+      }
+      setExpired(true);
+    }
+    checkExpiry();
+    document.addEventListener("visibilitychange", checkExpiry);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkExpiry);
+    };
+  }, [expiresAt, expired]);
 
   useEffect(() => {
     const player = video.current;
@@ -179,7 +220,7 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
     const player = video.current;
     if (!player) return;
     if (playing) player.pause();
-    else void player.play().catch(() => setVideoFailed(true));
+    else void player.play().catch(() => setMediaError(true));
   }
 
   return <section className="cs-jarvis cs-stack" aria-label="Motion analysis">
@@ -189,19 +230,20 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
         onClick={() => setShowHud(!showHud)}>Biomechanical HUD</button>}
     </div>
     {videoFailed ? <>
-      <Feedback error={refreshFailed ? "We couldn't refresh playback. Try again." : "We couldn't play your clip."} />
-      <div><Button variant="secondary" loading={refreshing} onPress={refreshPlayback}>Refresh playback</Button></div>
+      <Feedback error={refreshFailed ? "We couldn't refresh playback. Try again." :
+        expired ? "Clip playback expired." : "We couldn't play your clip."} />
+      {canRefresh && <div><Button variant="secondary" loading={refreshing} onPress={refreshPlayback}>Refresh playback</Button></div>}
     </> : <>
       <div className="cs-jarvis-layout" data-telemetry={!!cv && showHud}>
       <div className="cs-clip-stage">
-        <video ref={video} src={result.playbackUrl} preload="metadata" playsInline aria-label="Analyzed clip"
+        <video ref={video} src={result.playbackUrl} crossOrigin="anonymous" preload="metadata" playsInline aria-label="Analyzed clip"
           onLoadedMetadata={() => setMediaReady(true)}
           onTimeUpdate={({ currentTarget }) => {
             if (currentTarget.paused || !currentTarget.requestVideoFrameCallback) setOffset(currentTarget.currentTime * 1_000);
           }}
           onSeeked={({ currentTarget }) => setOffset(currentTarget.currentTime * 1_000)}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
-          onError={() => setVideoFailed(true)} />
+          onError={() => setMediaError(true)} />
         {showHud && mediaReady && <>
           {cv && <PoseSkeleton frame={cv.poseFrames[poseIndex]} dimensions={cv.videoMetadata} />}
           <ClipHud trace={trace} frame={inRange ? frame : undefined} />
@@ -246,16 +288,16 @@ function ClipMovement({ result, refreshPlayback, refreshing, refreshFailed }: {
   </section>;
 }
 
-export function AiCoachFeedback({ jobId, onBack, onDenied }: {
-  jobId: string; onBack: () => void; onDenied: (code: string) => void;
+export function AiCoachFeedback({ jobId, uploadId, onBack, onDenied }: {
+  jobId: string; uploadId?: string; onBack: () => void; onDenied: (code: string) => void;
 }) {
   const resource = useResource(() => api.getAiCoachClipFeedback(jobId), jobId);
-  const [fresh, setFresh] = useState<ClipFeedback>();
+  const [fresh, setFresh] = useState<ClipPlayback>();
   const [denial, setDenial] = useState<AuthError>();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [playbackRevision, setPlaybackRevision] = useState(0);
-  const result = denial ? undefined : fresh ?? resource.data;
+  const result = denial ? undefined : resource.data;
   const error = denial ?? resource.error;
   const code = error instanceof AuthError ? error.code : undefined;
   const consentMissing = code === "CONSENT_REQUIRED";
@@ -268,14 +310,15 @@ export function AiCoachFeedback({ jobId, onBack, onDenied }: {
   }, [code, ageRestricted, unavailable]);
 
   async function refreshPlayback() {
-    if (refreshing) return;
+    if (refreshing || !uploadId) return;
     setRefreshing(true);
     setRefreshFailed(false);
     try {
-      setFresh(await api.getAiCoachClipFeedback(jobId));
+      setFresh(await api.renewAiCoachClipPlayback(uploadId));
       setPlaybackRevision((revision) => revision + 1);
     } catch (failure) {
-      if (failure instanceof AuthError && [401, 403, 404, 409].includes(failure.status ?? 0)) {
+      if (failure instanceof AuthError && ([401, 403, 409].includes(failure.status ?? 0) ||
+        (failure.status === 404 && failure.code !== "NOT_FOUND"))) {
         setFresh(undefined);
         setDenial(failure);
       } else setRefreshFailed(true);
@@ -285,7 +328,8 @@ export function AiCoachFeedback({ jobId, onBack, onDenied }: {
     <StepTitle>Clip feedback</StepTitle>
     <div><Button variant="secondary" onPress={onBack}>Back to clip analysis</Button></div>
     {result ? <>
-      <ClipMovement key={playbackRevision} result={result}
+      <ClipMovement key={playbackRevision} result={fresh
+        ? { ...result, playbackUrl: fresh.playbackUrl, playbackExpiresAt: fresh.expiresAt } : result} canRefresh={!!uploadId}
         refreshPlayback={refreshPlayback} refreshing={refreshing} refreshFailed={refreshFailed} />
       <Panel>
         <Text variant="subheading">Key takeaways</Text>

@@ -1,6 +1,7 @@
 "use client";
 
 import { Badge, Button, Text } from "@courtside/ui/web";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api } from "@/lib/api";
@@ -64,7 +65,10 @@ export function Profile() {
       <Panel>
         <Text variant="heading">Account</Text>
         <Text>{account.email}</Text>
-        <div className="cs-cta"><Button variant="secondary" loading={busy} onPress={signOut}>Sign out</Button></div>
+        <div className="cs-cta">
+          <Link className="cs-link" href="/settings/account">Account settings</Link>
+          <Button variant="secondary" loading={busy} onPress={signOut}>Sign out</Button>
+        </div>
         <Feedback loading={busy ? "Signing out…" : undefined} error={error} />
       </Panel>
       </div>

@@ -12,7 +12,7 @@ API_URL=http://localhost:3001 npm run dev --workspace @courtside/web
 
 ## Google sign-in
 
-Use an API deployment with browser Google OAuth enabled. Set `NEXT_PUBLIC_TERMS_VERSION` at build time to the same published Terms and Privacy Policy version as the API’s `GOOGLE_OAUTH_TERMS_VERSION`. Web falls back to `v1` (the API test fixture version); the API has no default and must be configured even when using `v1`.
+Use an API deployment with browser Google OAuth enabled. At build time, set `NEXT_PUBLIC_TERMS_VERSION` to the API’s `GOOGLE_OAUTH_TERMS_VERSION` and `NEXT_PUBLIC_TERMS_PRIVACY_URL` to the HTTPS page containing both policies for that version. Web blocks Google registration without both settings.
 
 ## Sandbox booking
 
@@ -42,3 +42,5 @@ The server renders light mode; dark mode applies on hydration because `@courtsid
 PR #24 does not expose a clip-policy endpoint, quota balance, or personalized drill generation. To enable uploads in sandbox, set `NEXT_PUBLIC_AI_COACH_MAX_CLIP_BYTES`, `NEXT_PUBLIC_AI_COACH_MAX_CLIP_DURATION_MS`, and `NEXT_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES` (comma-separated MIME types) at build time to match the connected API's configuration. Without a complete policy the upload controls stay disabled; existing jobs can still be opened. No product limits or consent version are assumed by the web app.
 
 Set `NEXT_PUBLIC_AI_COACH_CONSENT_NOTICE_URL` at build time to the HTTPS address of the approved public AI Coach consent notice JSON (`version` and `text` strings). The browser fetches both fields together, without credentials or caching, before offering consent, so the host must allow the web origin (CORS). Publishing a new notice there needs no web rebuild. If the API rejects the version, the page reloads the notice and requires fresh affirmative choices once a different version is available. Consent stays blocked if the approved notice can't be loaded.
+
+Set `NEXT_PUBLIC_AI_COACH_MEDIA_ORIGIN` to the exact approved HTTPS origin if signed clip media is served outside the web origin. The media host must allow the web origin via CORS; the player does not forward cookies to a separate media host. Grant renewal requires the API's documented JSON response from `GET /api/v1/ai-coach/clips/{uploadId}/playback` without a grant parameter.

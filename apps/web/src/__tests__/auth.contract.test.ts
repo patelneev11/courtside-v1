@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { completeGoogleSignUp, hasSession, signIn, signUp, startGoogleSignIn, takeGoogleReturnTo } from "@/lib/auth";
+import { completeGoogleSignUp, hasSession, signIn, signUp, startGoogleLink, startGoogleSignIn, takeGoogleReturnTo } from "@/lib/auth";
 
 function mockFetch(...responses: Response[]) {
   const mock = vi.fn<typeof fetch>();
@@ -74,6 +74,12 @@ it.each([
   ["https://evil.example", "/home"],
   ["//evil.example", "/home"],
   ["/%2Fevil.example", "/home"],
+  ["/sign-in", "/home"],
+  ["/analytics%2Fhistory", "/home"],
+  ["/analytics%5Chistory", "/home"],
+  ["/analytics%252Fhistory", "/home"],
+  ["/profile-other", "/home"],
+  ["/book?q=%0a", "/home"],
   ["/public-courts/../api/v1/auth/logout", "/home"],
   [["/book", "/play"], "/home"],
 ])("navigates to Google start with a safe return path: %j", (requested, expected) => {
@@ -92,4 +98,25 @@ it.each([
   } finally {
     sessionStorage.clear();
   }
+});
+
+it.each([true, false])("uses session CSRF and only navigates to the Google authorization endpoint (%s)", async (approved) => {
+  const assign = vi.fn();
+  vi.stubGlobal("window", { location: { assign } });
+  const authorizationUrl = approved
+    ? "https://accounts.google.com/o/oauth2/v2/auth?state=test" : "https://example.test/o/oauth2/v2/auth";
+  const fetch = mockFetch(Response.json({ csrfToken: "session-token" }), Response.json({ authorizationUrl }));
+  if (approved) {
+    await startGoogleLink("/profile");
+    expect(assign).toHaveBeenCalledExactlyOnceWith(authorizationUrl);
+  } else {
+    await expect(startGoogleLink("/profile")).rejects.toMatchObject({ code: "GOOGLE_LINK_FAILED" });
+    expect(assign).not.toHaveBeenCalled();
+  }
+  expect(fetch.mock.calls[0]).toEqual(["/api/v1/auth/session", { credentials: "include", cache: "no-store" }]);
+  expect(fetch.mock.calls[1][1]?.credentials).toBe("include");
+  expect(sent(fetch.mock.calls[1])).toEqual({
+    url: "/api/v1/auth/google/link/start", method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": "session-token" }, body: { returnTo: "/profile" },
+  });
 });

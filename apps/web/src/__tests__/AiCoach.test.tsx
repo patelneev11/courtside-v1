@@ -30,7 +30,7 @@ const running: ClipJob = {
 };
 const result: ClipFeedback = {
   jobId: "job", summary: "Rotate earlier.", recommendations: ["Shadow-swing for two minutes."],
-  playbackUrl: "https://storage.example.test/play", playbackExpiresAt: "2099-01-01T00:00:00Z",
+  playbackUrl: "/api/v1/ai-coach/clips/upload/playback?grant=test", playbackExpiresAt: "2099-01-01T00:00:00Z",
   hud: {
     durationMs: 3_000,
     frames: [
@@ -251,11 +251,13 @@ it.each(["ENTITLEMENT_REQUIRED", "AGE_INELIGIBLE", "MINOR_AI_COACH_RESTRICTED"])
   expect(uploadAiCoachClip).not.toHaveBeenCalled();
 });
 
-it("does not offer uploads to an account flagged as a minor", () => {
-  account.isMinor = true;
+it.each([true, undefined, null, "false"])("does not offer adult-only actions without an explicit adult flag (%s)", (isMinor) => {
+  account.isMinor = isMinor as boolean;
+  seed();
   render(<AiCoach policy={policy} />);
   expect(screen.getByText(/available only to adults|requires age screening/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Choose a clip" })).toBeNull();
+  expect(api.getAiCoachClipJob).not.toHaveBeenCalled();
 });
 
 it("requires both affirmative consent choices, preserves the clip and confirms revocation", async () => {
@@ -546,36 +548,55 @@ it("shows real racket tracking when present without substituting missing body po
 });
 
 it("refreshes expired playback without losing text, but clears results if consent is denied", async () => {
+  vi.useFakeTimers();
   seed();
   vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
-  const refreshed = { ...result, playbackUrl: "https://storage.example.test/refreshed" };
-  vi.spyOn(api, "getAiCoachClipFeedback")
-    .mockResolvedValueOnce({ ...result, playbackExpiresAt: "2000-01-01T00:00:00Z" })
+  const refreshed = { playbackUrl: "/api/v1/ai-coach/clips/upload/playback?grant=renewed", expiresAt: result.playbackExpiresAt };
+  const feedback = vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue({
+    ...result, playbackExpiresAt: new Date(Date.now() + 10_000).toISOString(),
+  });
+  const renew = vi.spyOn(api, "renewAiCoachClipPlayback")
     .mockRejectedValueOnce(new Error("network"))
     .mockResolvedValueOnce(refreshed)
     .mockRejectedValueOnce(new AuthError("CONSENT_REQUIRED", 403));
   render(<AiCoach policy={policy} />);
-  await screen.findByRole("button", { name: "View feedback" });
+  await tick();
   click("View feedback");
-  await screen.findByText("Rotate earlier.");
+  await tick();
+  expect(screen.getByText("Rotate earlier.")).toBeTruthy();
+  const expired = screen.getByLabelText<HTMLVideoElement>("Analyzed clip");
+  const pause = vi.spyOn(expired, "pause").mockImplementation(() => {});
+  const load = vi.spyOn(expired, "load").mockImplementation(() => {});
+  await tick(10_000);
   expect(screen.queryByLabelText("Analyzed clip")).toBeNull();
+  expect(expired.hasAttribute("src")).toBe(false);
+  expect(pause).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledOnce();
   click("Refresh playback");
-  await screen.findByText("We couldn't refresh playback. Try again.");
+  await tick();
+  expect(screen.getByText("We couldn't refresh playback. Try again.")).toBeTruthy();
   expect(screen.getByText("Rotate earlier.")).toBeTruthy();
   click("Refresh playback");
-  const video = await screen.findByLabelText("Analyzed clip");
+  await tick();
+  const video = screen.getByLabelText("Analyzed clip");
   expect(video.getAttribute("src")).toBe(refreshed.playbackUrl);
   fireEvent.error(video);
   click("Refresh playback");
-  await screen.findByText("Feedback is no longer available without consent for this clip.");
+  await tick();
+  expect(screen.getByText("Feedback is no longer available without consent for this clip.")).toBeTruthy();
   expect(screen.queryByText("Rotate earlier.")).toBeNull();
   expect(screen.queryByRole("list", { name: "Movement callouts" })).toBeNull();
+  expect(feedback).toHaveBeenCalledOnce();
+  expect(renew.mock.calls).toEqual([["upload"], ["upload"], ["upload"]]);
 });
 
 it("reloads failed playback after refreshing an unchanged grant", async () => {
   seed();
   vi.mocked(api.getAiCoachClipJob).mockResolvedValueOnce({ ...running, status: "succeeded" });
   const feedback = vi.spyOn(api, "getAiCoachClipFeedback").mockResolvedValue(result);
+  const renew = vi.spyOn(api, "renewAiCoachClipPlayback").mockResolvedValue({
+    playbackUrl: result.playbackUrl, expiresAt: result.playbackExpiresAt,
+  });
   render(<AiCoach policy={policy} />);
   await screen.findByRole("button", { name: "View feedback" });
   click("View feedback");
@@ -586,7 +607,8 @@ it("reloads failed playback after refreshing an unchanged grant", async () => {
   expect(after).not.toBe(before);
   expect(after.getAttribute("src")).toBe(result.playbackUrl);
   expect(screen.queryByText("We couldn't play your clip.")).toBeNull();
-  expect(feedback).toHaveBeenCalledTimes(2);
+  expect(feedback).toHaveBeenCalledOnce();
+  expect(renew).toHaveBeenCalledExactlyOnceWith("upload");
 });
 
 it("deletes the job separately from its source clip, and retries deletion failures", async () => {

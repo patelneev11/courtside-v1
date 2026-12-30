@@ -5,7 +5,7 @@ import { minTouchTarget, spacing, typeScale } from "@courtside/ui/tokens";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { AuthError, signIn, signUp, startGoogleSignIn, type Role } from "@/lib/auth";
+import { AuthError, safeGoogleReturnTo, signIn, signUp, startGoogleSignIn, takeGoogleReturnTo, type Role } from "@/lib/auth";
 import { focusHeading } from "@/lib/focus";
 import { DateField } from "./DateField";
 import { ErrorAlert, Screen, visuallyHidden } from "./Screen";
@@ -44,7 +44,7 @@ const errorMessages: Record<string, string> = {
 
 const googleErrors = new Map([
   ["OAUTH_CANCELLED", "Google sign-in was cancelled. Try again or sign in with email and password."],
-  ["ACCOUNT_LINK_REQUIRED", "You already have a Courtside account with this email. Sign in with your email and password."],
+  ["ACCOUNT_LINK_REQUIRED", "You already have a Courtside account with this email. Sign in with your email and password, then link Google in Account settings."],
   ["OAUTH_STATE_INVALID", "Your Google sign-in session expired. Select Continue with Google to start again."],
   ["OAUTH_CODE_EXCHANGE_FAILED", "Google sign-in couldn’t be completed. Start again or sign in with email and password."],
   ["GOOGLE_TOKEN_INVALID", "We couldn’t verify your Google sign-in. Try again or sign in with email and password."],
@@ -90,6 +90,9 @@ export function AuthForm({ mode, returnTo, googleError }: {
   const router = useRouter();
   const text = copy[mode];
   const isSignUp = mode === "sign-up";
+  const linkRequired = !isSignUp && googleError === "ACCOUNT_LINK_REQUIRED";
+  const destination = safeGoogleReturnTo(returnTo) ?? "/home";
+  const alternateAuthHref = destination === "/home" ? text.href : `${text.href}?next=${encodeURIComponent(destination)}`;
   const form = useRef<HTMLFormElement>(null);
   const focused = useRef<HTMLElement>(null);
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
@@ -189,7 +192,10 @@ export function AuthForm({ mode, returnTo, googleError }: {
         created = true;
       }
       await signIn(address, password);
-      router.replace("/home");
+      if (linkRequired) {
+        const target = takeGoogleReturnTo(returnTo === undefined ? undefined : destination);
+        router.replace(`/settings/account?next=${encodeURIComponent(target)}`);
+      } else router.replace(destination);
     } catch (error) {
       if (created) return setStatus({ kind: "created" });
       const code = error instanceof AuthError ? error.code : "UNKNOWN";
@@ -246,7 +252,7 @@ export function AuthForm({ mode, returnTo, googleError }: {
         </div>
         <button type="submit" disabled={disabled} className={`${styles.submit} ${pop ? styles.pop : ""}`}
           onAnimationEnd={() => setPop(false)}>
-          {loading ? `${text.busy}…` : status.kind === "offline" ? "Try again" : "Ace it"}
+          {loading ? `${text.busy}…` : linkRequired ? "Sign in to link Google" : status.kind === "offline" ? "Try again" : "Ace it"}
         </button>
       </form>
       <div className={styles.divider}>or</div>
@@ -259,7 +265,7 @@ export function AuthForm({ mode, returnTo, googleError }: {
         </svg>
         Continue with Google
       </button>
-      <div className={styles.foot}>{text.prompt} <Link className={styles.link} href={text.href}>{text.linkLabel}</Link></div>
+      <div className={styles.foot}>{text.prompt} <Link className={styles.link} href={alternateAuthHref}>{text.linkLabel}</Link></div>
     </SignInRally>
   </div>;
 
@@ -315,7 +321,7 @@ export function AuthForm({ mode, returnTo, googleError }: {
           )}
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: spacing.sm }}>
             <Text>{text.prompt}</Text>
-            <Link href={text.href} style={{ display: "inline-flex", alignItems: "center", minHeight: minTouchTarget, color: theme.text }}>
+            <Link href={alternateAuthHref} style={{ display: "inline-flex", alignItems: "center", minHeight: minTouchTarget, color: theme.text }}>
               {text.linkLabel}
             </Link>
           </div>

@@ -3,10 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthForm } from "@/components/AuthForm";
+import GoogleLinkPage from "@/app/(app)/settings/account/page";
 import SignInPage from "@/app/sign-in/page";
 import SignUpPage from "@/app/sign-up/page";
 import { SignedInHome } from "@/components/SignedInHome";
 import { Providers } from "@/app/providers";
+import { AppShell } from "@/components/AppShell";
 import * as auth from "@/lib/auth";
 
 const router = vi.hoisted(() => ({ replace: vi.fn() }));
@@ -114,9 +116,40 @@ it("offers Google sign-in in production", async () => {
 
 it("offers Google sign-up and passes through the requested destination", async () => {
   const start = vi.spyOn(auth, "startGoogleSignIn").mockImplementation(() => {});
-  render(await SignUpPage({ searchParams: Promise.resolve({ returnTo: "/book?tab=coaches" }) }));
+  render(await SignUpPage({ searchParams: Promise.resolve({ next: "/book?tab=coaches", returnTo: "/home" }) }));
   await userEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
   expect(start).toHaveBeenCalledWith("/book?tab=coaches");
+});
+
+it.each([["/analytics/history", "/analytics/history"], ["/analytics%2Fhistory", "/home"]])(
+  "uses only an allowed next destination after password sign-in (%s)", async (next, destination) => {
+    mockFetch(csrf(), loggedIn());
+    render(await SignInPage({ searchParams: Promise.resolve({ next }) }));
+    await submit("sign-in");
+    expect(router.replace).toHaveBeenCalledWith(destination);
+  },
+);
+
+it("opens account settings after password sign-in, where linking requires an explicit action", async () => {
+  const link = vi.spyOn(auth, "startGoogleLink").mockResolvedValue(undefined);
+  mockFetch(csrf(), failure("INVALID_CREDENTIALS", 401), csrf(), loggedIn());
+  render(await SignInPage({ searchParams: Promise.resolve({ next: "/profile", error: "ACCOUNT_LINK_REQUIRED" }) }));
+  const user = await fill("sign-in");
+  const linkButton = () => screen.getByRole("button", { name: "Sign in to link Google" });
+  await user.click(linkButton());
+  await screen.findByText("Email or password is incorrect.");
+  expect(router.replace).not.toHaveBeenCalled();
+  await user.type(input(/^password/i), "correct horse battery");
+  await user.click(linkButton());
+  expect(router.replace).toHaveBeenCalledWith("/settings/account?next=%2Fprofile");
+  expect(link).not.toHaveBeenCalled();
+
+  mockFetch(json({ id: "player", roles: ["player"] }));
+  const settings = await GoogleLinkPage({ searchParams: Promise.resolve({ next: "/profile", error: "GOOGLE_ALREADY_LINKED" }) });
+  render(<AppShell>{settings}</AppShell>);
+  expect(await screen.findByText("This Google account is already linked to another Courtside account.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Link Google" }));
+  expect(link).toHaveBeenCalledExactlyOnceWith("/profile");
 });
 
 it.each([

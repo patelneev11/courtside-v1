@@ -22,9 +22,9 @@ const futureRun = {
 const fail = (code: string, status = 403) => Response.json({ error: { code } }, { status });
 type Route = (path: string, request: RequestInit) => Response | undefined;
 
-async function openLiveCourt(route: Route = () => undefined, isMinor = false) {
+async function openLiveCourt(route: Route = () => undefined, ageFlag: { isMinor?: unknown } = { isMinor: false }) {
   vi.spyOn(appShell, "useAccount").mockReturnValue({
-    id: "player", roles: ["player"], isMinor, email: "player@example.test", emailVerified: null,
+    id: "player", roles: ["player"], isMinor: ageFlag.isMinor as boolean, email: "player@example.test", emailVerified: null,
     name: null, image: null, createdAt: "", updatedAt: "",
   });
   const fetch = vi.fn(async (path: string, request: RequestInit = {}) => {
@@ -150,11 +150,24 @@ it("loads hitting partners for the selected run and can return to court-wide res
 
 it("creates a run and displays the server's waitlist and leave results", async () => {
   const created = { ...futureRun, id: "new-run", format: "doubles", maxPlayers: 4, joinedCount: 1, status: "open", myStatus: "joined" };
+  let target = futureRun;
+  let saved = false;
   const { user, fetch } = await openLiveCourt((path, request) => {
-    if (path.endsWith("/runs")) return request.method === "POST"
-      ? Response.json(created, { status: 201 }) : Response.json({ items: [futureRun], nextCursor: null });
-    if (path.endsWith("/join")) return request.method === "DELETE" ? new Response(null, { status: 204 }) :
-      Response.json({ ...futureRun, myStatus: "waitlisted", waitlistCount: 1 });
+    if (path.endsWith("/runs")) {
+      if (request.method === "POST") {
+        saved = true;
+        return Response.json(created, { status: 201 });
+      }
+      return Response.json({ items: saved ? [target, created] : [target], nextCursor: null });
+    }
+    if (path.endsWith("/join")) {
+      if (request.method === "DELETE") {
+        target = futureRun;
+        return new Response(null, { status: 204 });
+      }
+      target = { ...futureRun, myStatus: "waitlisted", waitlistCount: 1 };
+      return Response.json(target);
+    }
   });
   const form = within(await screen.findByRole("form", { name: "Create run" }));
   await user.selectOptions(form.getByLabelText("Format"), "doubles");
@@ -170,13 +183,30 @@ it("creates a run and displays the server's waitlist and leave results", async (
   expect(await screen.findByText("Run created.")).toBeTruthy();
   const create = fetch.mock.calls.find(([path, request]) => path.endsWith("/runs") && request?.method === "POST");
   expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({ format: "doubles", maxPlayers: 4, matchmakingCriteria: { playstyle: "all_court" } });
-  const otherRun = within(screen.getByText("Singles · Full").closest("li")!);
+  let otherRun = within((await screen.findByText("Singles · Full")).closest("li")!);
   await user.click(otherRun.getByRole("button", { name: "Join waitlist" }));
   expect(await screen.findByText("You joined the waitlist.")).toBeTruthy();
+  otherRun = within((await screen.findByText("Singles · Full")).closest("li")!);
   expect(otherRun.getByText(/2 \/ 2 joined · 1 on waitlist/)).toBeTruthy();
   await user.click(otherRun.getByRole("button", { name: "Leave run" }));
   expect(await screen.findByText("You left the run.")).toBeTruthy();
   expect(await screen.findByRole("button", { name: "Join waitlist" })).toBeTruthy();
+});
+
+it("shows a server-side waitlist promotion the next time runs are refreshed", async () => {
+  let run = futureRun;
+  const { user } = await openLiveCourt((path) => {
+    if (path.endsWith("/runs")) return Response.json({ items: [run], nextCursor: null });
+    if (path.endsWith("/join")) {
+      run = { ...futureRun, myStatus: "waitlisted", waitlistCount: 1 };
+      return Response.json(run);
+    }
+  });
+  await user.click(await screen.findByRole("button", { name: "Join waitlist" }));
+  await screen.findByText(/1 on waitlist · Waitlisted/);
+  run = { ...run, myStatus: "joined", waitlistCount: 0 };
+  await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+  await screen.findByText(/0 on waitlist · Joined/);
 });
 
 it("uses a fresh join key after leaving a run whose first join response was lost", async () => {
@@ -240,11 +270,21 @@ it("discovers only shared details after opt-in is saved", async () => {
 });
 
 it.each([true, false])("blocks live writes for a minor or an API age rejection (minor: %s)", async (isMinor) => {
-  const { fetch } = await openLiveCourt((path) => path.endsWith("/matchmaking-preferences") ? fail("AGE_INELIGIBLE") : undefined, isMinor);
+  const { fetch } = await openLiveCourt((path) => path.endsWith("/matchmaking-preferences") ? fail("AGE_INELIGIBLE") : undefined, { isMinor });
   expect(await screen.findByText(/age-verified adult players only/)).toBeTruthy();
   expect(screen.queryByRole("form")).toBeNull();
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/runs"))).toBe(false);
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/matchmaking-preferences"))).toBe(!isMinor);
+});
+
+it.each([{}, { isMinor: null }, { isMinor: "false" }])("fails closed for an unknown adult status (%j)", async (ageFlag) => {
+  const locate = vi.fn();
+  stubGeolocation(locate);
+  const { fetch } = await openLiveCourt(undefined, ageFlag);
+  await screen.findByText(/age-verified adult players only/);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(locate).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.some(([path]) => /\/(check-ins|runs|matchmaking)/.test(path))).toBe(false);
 });
 
 it("includes only unique tennis facility coordinates in the official snapshot", () => {

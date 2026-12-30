@@ -1,4 +1,4 @@
-import { parseClipFeedback } from "./ai-coach";
+import { parseClipFeedback, parseClipPlayback } from "./ai-coach";
 import { AuthError, request, type Role } from "./auth";
 import type {
   CreatePublicCourtCheckInInput, CreatePublicCourtRunInput, PublicCourtCheckInResult, PublicCourtMatchmakingPage,
@@ -234,6 +234,8 @@ export const api = {
     await write(byId("/ai-coach/jobs", id), "DELETE", undefined, key);
   },
   getAiCoachClipFeedback: async (id: string) => parseClipFeedback(await get<unknown>(`${byId("/ai-coach/jobs", id)}/feedback`)),
+  renewAiCoachClipPlayback: async (uploadId: string) =>
+    parseClipPlayback(await get<unknown>(`${byId("/ai-coach/clips", uploadId)}/playback`)),
   me: () => get<Account>("/me"),
   updateMe: (input: { name?: string | null; image?: string | null }) => writeJson<Account>("/me", "PATCH", input),
   entitlements: () => get<Entitlements>("/me/entitlements"),

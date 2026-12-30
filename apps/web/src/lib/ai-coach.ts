@@ -49,6 +49,38 @@ export type ClipFeedback = {
   jobId: string; summary: string; recommendations: string[]; playbackUrl: string; playbackExpiresAt: string;
   hud: LegacyClipHud | CvClipHud;
 };
+export type ClipPlayback = { playbackUrl: string; expiresAt: string };
+export const maxFrameAngles = 32;
+const maxJointLabelLength = 64;
+
+export function approvedClipMediaOrigin() {
+  const configured = process.env.NEXT_PUBLIC_AI_COACH_MEDIA_ORIGIN?.trim();
+  if (!configured || !URL.canParse(configured)) return;
+  const url = new URL(configured);
+  if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash &&
+    url.pathname === "/" && !/\.invalid\.?$/i.test(url.hostname)) return url.origin;
+}
+
+function clipMediaUrl(value: string) {
+  if (value.startsWith("//") || /[\\\s\p{Cc}]/u.test(value)) return false;
+  if (value.startsWith("/")) {
+    const url = new URL(value, "https://courtside.invalid");
+    return url.origin === "https://courtside.invalid" &&
+      /^\/api\/v1\/ai-coach\/clips\/[^/%]+\/playback$/.test(url.pathname) && !url.hash;
+  }
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password && !url.hash &&
+    !/\.invalid\.?$/i.test(url.hostname) &&
+    (url.origin === approvedClipMediaOrigin() || url.origin === globalThis.location?.origin);
+}
+
+export function parseClipPlayback(value: unknown): ClipPlayback {
+  if (!object(value) || !text(value.playbackUrl) || !clipMediaUrl(value.playbackUrl) || !text(value.expiresAt) ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.expiresAt) ||
+    !(Date.parse(value.expiresAt) > Date.now())) throw new Error("Invalid clip playback grant");
+  return { playbackUrl: value.playbackUrl, expiresAt: value.expiresAt };
+}
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -69,7 +101,7 @@ function isCompatibilityHud(hud: Record<string, unknown>): hud is Record<string,
       index(frame.offsetMs) && onTimeline(frame.offsetMs, durationMs) &&
       (frame.racketHeadSpeedMps === null || (finite(frame.racketHeadSpeedMps) && frame.racketHeadSpeedMps >= 0)) &&
       listed(frame.points, 64, (p): p is ClipHudFrame["points"][number] => object(p) && text(p.landmark) && unit(p.x) && unit(p.y)) &&
-      listed(frame.angles, 32, (a): a is ClipHudFrame["angles"][number] =>
+      listed(frame.angles, maxFrameAngles, (a): a is ClipHudFrame["angles"][number] =>
         object(a) && text(a.joint) && finite(a.degrees) && a.degrees >= 0 && a.degrees <= 360)) &&
     frames.every((frame, i) => !i || frame.offsetMs > frames[i - 1].offsetMs) &&
     listed(markers, 256, (m): m is ClipStrokeMarker => object(m) && index(m.offsetMs) &&
@@ -106,14 +138,19 @@ function isCvHud(hud: Record<string, unknown> & CompatibilityHud): hud is Record
 
 export function parseClipFeedback(value: unknown): ClipFeedback {
   if (!object(value) || !text(value.jobId) || !text(value.summary) || !Array.isArray(value.recommendations) ||
-    !value.recommendations.every(text) || !text(value.playbackUrl) || !text(value.playbackExpiresAt) ||
+    !value.recommendations.slice(0, 8).every(text) ||
     !object(value.hud) || !isCompatibilityHud(value.hud)) throw new Error("Invalid clip feedback");
-  const { hud, jobId, summary, recommendations, playbackUrl, playbackExpiresAt } = value;
-  if (hud.schemaVersion === "cv_v1" && isCvHud(hud)) return { jobId, summary, recommendations, playbackUrl, playbackExpiresAt, hud };
+  const { hud, jobId } = value;
+  const { playbackUrl, expiresAt: playbackExpiresAt } = parseClipPlayback({ playbackUrl: value.playbackUrl, expiresAt: value.playbackExpiresAt });
+  const summary = value.summary.slice(0, 2000);
+  const recommendations = value.recommendations.slice(0, 8).map((item: string) => item.slice(0, 400));
+  const frames = hud.frames.map((frame) => ({ ...frame, angles: frame.angles.map(({ joint, degrees }) =>
+    ({ joint: joint.slice(0, maxJointLabelLength), degrees })) }));
+  if (hud.schemaVersion === "cv_v1" && isCvHud(hud)) return { jobId, summary, recommendations, playbackUrl, playbackExpiresAt, hud: { ...hud, frames } };
   if (["schemaVersion", "videoMetadata", "poseFrames", "strokePhases", "biomechanics"].some((key) => key in hud)) {
     throw new Error("Invalid clip HUD");
   }
-  const { durationMs, frames, markers } = hud;
+  const { durationMs, markers } = hud;
   return { jobId, summary, recommendations, playbackUrl, playbackExpiresAt, hud: { durationMs, frames, markers } };
 }
 

@@ -131,7 +131,8 @@ const actionInfo = {
 
 export function AiCoach({ policy }: { policy: ClipPolicy | null }) {
   const account = useAccount();
-  return <AiCoachSession key={account?.id} accountId={account?.id} isMinor={!!account?.isMinor} policy={policy} />;
+  const ageRestricted = account?.isMinor !== false;
+  return <AiCoachSession key={JSON.stringify([account?.id, ageRestricted])} accountId={account?.id} isMinor={ageRestricted} policy={policy} />;
 }
 
 function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; isMinor: boolean; policy: ClipPolicy | null }) {
@@ -419,7 +420,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
   return <div ref={root} className="cs-stack" onFocus={(event) => { focused.current = event.target; }}>
     <ProductHeader title="AI Coach" kicker="Your coach, 24/7" />
     <Feedback status={announcement || undefined} />
-    {feedback && current.jobId && !minor ? <AiCoachFeedback jobId={current.jobId} onBack={() => setFeedback(false)} onDenied={(code) => {
+    {feedback && current.jobId && !minor ? <AiCoachFeedback jobId={current.jobId} uploadId={uploadId} onBack={() => setFeedback(false)} onDenied={(code) => {
       if (isMinorCode(code)) setRestriction(code);
       else invalidate(code);
       setFeedback(false);

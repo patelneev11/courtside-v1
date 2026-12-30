@@ -91,6 +91,7 @@ it("opens Challenges with an honest unavailable state and links to live rankings
   backend();
   render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
+  expect(screen.getByRole("heading", { name: "Play" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Challenges" }).getAttribute("aria-current")).toBe("page");
   expect(within(nav).getByRole("link", { name: "AI Coach" }).getAttribute("href")).toBe("/ai-coach");
   expect(within(nav).getByRole("link", { name: "Feed" }).getAttribute("href")).toBe("/feed");

@@ -6,10 +6,10 @@ import { fonts, getTheme, maxWidth, minTouchTarget, motion, radii, spacing, toCs
 import type { Theme } from "../tokens/index.js";
 import { iconPaths, iconSizes } from "../tokens/icons.js";
 import { emblemPath, logoSizes } from "../logo.js";
-import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, selectionColors, typography } from "../styles.js";
+import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, hudValue, leaderboardRowLabel, progressValue, selectionColors, typography } from "../styles.js";
 import type {
   AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, IconProps, InputProps, LogoProps, ModalProps,
-  PillProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
+  HudCalloutProps, LeaderboardRowProps, PillProps, ProgressProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
 } from "../types.js";
 
 export type * from "../types.js";
@@ -43,6 +43,7 @@ export function ThemeProvider({ mode, children }: ThemeProviderProps) {
   return (
     <ThemeContext.Provider value={getTheme(mode)}>
       <style>{":where([data-courtside-input])::placeholder { color: var(--cs-placeholder-color); opacity: 1; }"}</style>
+      <style>{":where([data-courtside-leaderboard-row]):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }"}</style>
       <style>{motionStyles}</style>
       {children}
     </ThemeContext.Provider>
@@ -396,4 +397,64 @@ export function RatingBadge({ rating, label = "Elo", tier, provisional, accessib
       {provisional && <span style={{ ...textStyle("caption"), color: theme.textSecondary }}>Provisional</span>}
     </span>
   );
+}
+
+export function Progress({ label, value }: ProgressProps) {
+  const theme = useTheme();
+  const percent = progressValue(value);
+  return (
+    <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={percent} aria-valuetext={percent === undefined ? "In progress" : undefined}
+      style={{ display: "grid", gap: spacing.xs }}>
+      <span aria-hidden="true"><Text variant="label">{label} · {percent === undefined ? "In progress" : `${percent}%`}</Text></span>
+      <span aria-hidden="true" style={{
+        display: "block", height: spacing.sm, backgroundColor: theme.hud.scrubberTrack, border: `1px solid ${theme.border}`,
+        borderRadius: radii.pill, overflow: "hidden",
+      }}>
+        {percent !== undefined && <span style={{ display: "block", height: "100%", width: `${percent}%`, backgroundColor: theme.hud.scrubberFill }} />}
+      </span>
+    </div>
+  );
+}
+
+export function HudCallout({ label, value, unit, status }: HudCalloutProps) {
+  const { hud } = useTheme();
+  const reading = hudValue(value);
+  return (
+    <span style={{
+      display: "inline-flex", alignItems: "baseline", flexWrap: "wrap", gap: spacing.xs, maxWidth: "100%",
+      padding: `${spacing.xs}px ${spacing.sm}px`, boxSizing: "border-box", overflowWrap: "anywhere",
+      backgroundColor: hud.calloutBg, color: hud.calloutText, border: `1px solid ${hud.calloutBorder}`, borderRadius: radii.control,
+    }}>
+      <span style={textStyle("label")}>{label}</span>
+      {reading === undefined
+        ? <span style={textStyle("caption")}>{status ?? "Not measured"}</span>
+        : <><span style={textStyle("metric")}>{reading}{unit && ` ${unit}`}</span>
+          {status && <span style={textStyle("caption")}>{status}</span>}</>}
+    </span>
+  );
+}
+
+export function LeaderboardRow({ rank, name, avatarSrc, metric, delta, badge, isCurrentUser, onPress }: LeaderboardRowProps) {
+  const theme = useTheme();
+  const style: CSSProperties = {
+    display: "flex", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, width: "100%",
+    boxSizing: "border-box", minHeight: minTouchTarget, minWidth: minTouchTarget, padding: spacing.sm, textAlign: "start",
+    border: `1px solid ${isCurrentUser ? theme.primary : theme.border}`, borderRadius: radii.control,
+    backgroundColor: isCurrentUser ? theme.surface : theme.background, color: theme.text,
+  };
+  const content = <>
+    <Text variant="label">#{rank}</Text>
+    <span aria-hidden="true"><Avatar name={name} src={avatarSrc} size="sm" /></span>
+    <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+      <Text variant="label">{name}{isCurrentUser && " (You)"}</Text>
+    </span>
+    <Text variant="metric">{metric}</Text>
+    {delta && <Text variant="caption">{delta}</Text>}
+    {badge && <Badge variant="neutral">{badge}</Badge>}
+  </>;
+  return onPress
+    ? <button type="button" data-courtside-leaderboard-row="" onClick={onPress} aria-label={leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge })}
+      style={{ ...style, cursor: "pointer" }}>{content}</button>
+    : <div style={style}>{content}</div>;
 }

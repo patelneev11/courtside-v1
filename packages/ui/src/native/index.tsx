@@ -8,10 +8,10 @@ import { fonts, getTheme, maxWidth, minTouchTarget, radii, spacing } from "../to
 import type { Theme } from "../tokens/index.js";
 import { iconNames, iconPaths, iconSizes } from "../tokens/icons.js";
 import { logoSizes } from "../logo.js";
-import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, selectionColors, typography } from "../styles.js";
+import { alertColors, avatarInitials, avatarSizes, badgeColors, buttonColors, hudValue, leaderboardRowLabel, progressValue, selectionColors, typography } from "../styles.js";
 import type {
   AlertProps, AvatarProps, BadgeProps, ButtonProps, ContentProps, EmptyStateProps, IconProps, InputProps, LogoProps, ModalProps,
-  PillProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
+  HudCalloutProps, LeaderboardRowProps, PillProps, ProgressProps, RatingBadgeProps, TabsProps, TextProps, ThemeProviderProps,
 } from "../types.js";
 import { emblemImage } from "./emblem-image.js";
 import { iconStrokes } from "./icon-strokes.js";
@@ -404,4 +404,67 @@ export function RatingBadge({ rating, label = "Elo", tier, provisional, accessib
       {provisional && <NativeText style={{ ...textStyle("caption"), color: theme.textSecondary }}>Provisional</NativeText>}
     </View>
   );
+}
+
+export function Progress({ label, value }: ProgressProps) {
+  const theme = useTheme();
+  const percent = progressValue(value);
+  return (
+    <View accessible accessibilityRole="progressbar" accessibilityLabel={label}
+      accessibilityValue={percent === undefined ? { text: "In progress" } : { min: 0, max: 100, now: percent }}
+      style={{ gap: spacing.xs }}>
+      <Text variant="label">{label} · {percent === undefined ? "In progress" : `${percent}%`}</Text>
+      <View style={{
+        height: spacing.sm, backgroundColor: theme.hud.scrubberTrack, borderColor: theme.border,
+        borderWidth: 1, borderRadius: radii.pill, overflow: "hidden",
+      }}>
+        {percent !== undefined && <View style={{ flex: 1, width: `${percent}%`, backgroundColor: theme.hud.scrubberFill }} />}
+      </View>
+    </View>
+  );
+}
+
+export function HudCallout({ label, value, unit, status }: HudCalloutProps) {
+  const { hud } = useTheme();
+  const reading = hudValue(value);
+  return (
+    <View accessible style={{
+      alignSelf: "flex-start", flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: spacing.xs,
+      paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, backgroundColor: hud.calloutBg,
+      borderColor: hud.calloutBorder, borderWidth: 1, borderRadius: radii.control,
+    }}>
+      <NativeText style={{ ...textStyle("label"), color: hud.calloutText, flexShrink: 1 }}>{label}</NativeText>
+      {reading !== undefined && <NativeText style={{ ...textStyle("metric"), color: hud.calloutText, flexShrink: 1 }}>
+        {reading}{unit && ` ${unit}`}
+      </NativeText>}
+      {(status || reading === undefined) && <NativeText style={{ ...textStyle("caption"), color: hud.calloutText, flexShrink: 1 }}>
+        {status ?? "Not measured"}
+      </NativeText>}
+    </View>
+  );
+}
+
+export function LeaderboardRow({ rank, name, avatarSrc, metric, delta, badge, isCurrentUser, onPress }: LeaderboardRowProps) {
+  const theme = useTheme();
+  const style = {
+    flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.sm,
+    minHeight: minTouchTarget, minWidth: minTouchTarget, padding: spacing.sm,
+    borderColor: isCurrentUser ? theme.primary : theme.border, borderWidth: 1, borderRadius: radii.control,
+    backgroundColor: isCurrentUser ? theme.surface : theme.background,
+  } as const;
+  const content = <>
+    <Text variant="label">#{rank}</Text>
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"><Avatar name={name} src={avatarSrc} size="sm" /></View>
+    <View style={{ flexGrow: 1, flexShrink: 1, minWidth: minTouchTarget }}>
+      <Text variant="label">{name}{isCurrentUser && " (You)"}</Text>
+    </View>
+    <Text variant="metric">{metric}</Text>
+    {delta && <Text variant="caption">{delta}</Text>}
+    {badge && <Badge variant="neutral">{badge}</Badge>}
+  </>;
+  const accessibilityLabel = leaderboardRowLabel({ rank, name, isCurrentUser, metric, delta, badge });
+  return onPress
+    ? <Pressable accessible accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress}
+      style={({ pressed }) => ({ ...style, backgroundColor: pressed ? theme.surface : style.backgroundColor })}>{content}</Pressable>
+    : <View accessible accessibilityLabel={accessibilityLabel} style={style}>{content}</View>;
 }

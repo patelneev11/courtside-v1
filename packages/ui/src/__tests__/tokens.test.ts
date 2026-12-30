@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fonts, getTheme, iconNames, maxWidth, minTouchTarget, motion, toCssVariables, typeScale } from "../tokens/index.js";
+import { fonts, getTheme, glass, hud, iconNames, maxWidth, minTouchTarget, motion, toCssVariables, typeScale } from "../tokens/index.js";
 
 function luminance(hex: string): number {
   const linear = [1, 3, 5].map((offset) => {
@@ -54,6 +54,7 @@ describe("design tokens", () => {
     expect(iconNames).toEqual([
       "calendar", "clock", "mapPin", "search", "user", "users", "trophy", "court", "racquet", "tennisBall",
       "video", "sparkles", "check", "chevronRight", "chevronDown", "plus", "close", "bell", "settings", "arrowRight",
+      "play", "pause", "flame", "upload", "heart", "barChart",
     ]);
   });
 
@@ -90,5 +91,63 @@ describe("design tokens", () => {
   it.each(["light", "dark"] as const)("%s exposes the responsive content width", (mode) => {
     expect(maxWidth.content).toBe(480);
     expect(toCssVariables(mode)["--cs-max-width-content"]).toBe("480px");
+  });
+
+  it.each(["light", "dark"] as const)("%s exposes accessible HUD colors in the theme and CSS", (mode) => {
+    const colors = getTheme(mode).hud;
+    expect(colors).toBe(mode === "light" ? hud.day : hud.night);
+    expect(toCssVariables(mode)).toMatchObject({
+      "--cs-hud-tracking-primary": colors.trackingPrimary,
+      "--cs-hud-tracking-accent": colors.trackingAccent,
+      "--cs-hud-swing-arc": colors.swingArc,
+      "--cs-hud-callout-bg": colors.calloutBg,
+      "--cs-hud-callout-text": colors.calloutText,
+      "--cs-hud-callout-border": colors.calloutBorder,
+      "--cs-hud-scrubber-track": colors.scrubberTrack,
+      "--cs-hud-scrubber-fill": colors.scrubberFill,
+    });
+    expect(contrast(colors.calloutText, colors.calloutBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(colors.calloutBorder, colors.calloutBg)).toBeGreaterThanOrEqual(3);
+    expect(contrast(colors.scrubberFill, colors.scrubberTrack)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("exposes the exact dark-mode glass tokens and CSS variables", () => {
+    expect(glass.night).toEqual({
+      surface: "rgba(26, 31, 30, 0.72)",
+      opaqueSurface: "#1A1F1E",
+      border: "rgba(244, 244, 242, 0.08)",
+      highlight: "rgba(244, 244, 242, 0.26)",
+      backdropBlur: 16,
+    });
+    expect(toCssVariables("dark")).toMatchObject({
+      "--cs-glass-surface": "rgba(26, 31, 30, 0.72)",
+      "--cs-glass-border": "rgba(244, 244, 242, 0.08)",
+      "--cs-glass-backdrop-blur": "16px",
+    });
+  });
+
+  it.each(["light", "dark"] as const)("%s glass preserves text and focus contrast over supported backdrops", (mode) => {
+    const theme = getTheme(mode);
+    const surface = theme.glass;
+    expect(surface).toBe(mode === "light" ? glass.day : glass.night);
+    expect(toCssVariables(mode)).toMatchObject({
+      "--cs-glass-surface": surface.surface,
+      "--cs-glass-opaque-surface": surface.opaqueSurface,
+      "--cs-glass-border": surface.border,
+      "--cs-glass-highlight": surface.highlight,
+      "--cs-glass-backdrop-blur": `${surface.backdropBlur}px`,
+    });
+    const [red, green, blue, opacity] = surface.surface.slice(5, -1).split(", ").map(Number);
+    const composite = (backdrop: number[]) => "#" + [red, green, blue].map((channel, index) =>
+      Math.round(channel * opacity + backdrop[index] * (1 - opacity)).toString(16).padStart(2, "0"),
+    ).join("");
+    const brightestBackdrop = mode === "light" ? [255, 255, 255] : [1, 3, 5].map((offset) =>
+      parseInt(theme.surface.slice(offset, offset + 2), 16),
+    );
+    for (const background of [composite([0, 0, 0]), composite(brightestBackdrop), surface.opaqueSurface]) {
+      expect(contrast(theme.text, background)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(theme.textSecondary, background)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(theme.border, background)).toBeGreaterThanOrEqual(3);
+    }
   });
 });

@@ -10,5 +10,9 @@
 | [0006](0006-ai-coach-jobs.md) | Bounded asynchronous AI Coach jobs | Proposed — founder gate |
 | [0007](0007-courtside-rating.md) | Courtside Elo for competition, separate from UTR and NTRP | Proposed — founder gate |
 | [0008](0008-cloud-infra-and-edge.md) | AWS Terraform, ECS Fargate, ALB, CloudFront and WAFv2 | Accepted |
+| [0009](0009-ai-coach-cv-hud-pipeline.md) | Verified video, real CV telemetry and Range playback for the Jarvis HUD | Proposed — founder and security gates |
+| [0010](0010-leaderboards-and-challenges.md) | Courtside-owned challenge scoring and privacy-filtered leaderboards | Proposed — founder and security gates |
+| [0011](0011-marketing-to-product-routing.md) | Public marketing landing page and safe web and mobile product entry | Proposed — founder and security gates |
+| [0012](0012-chicago-public-courts.md) | US public parks directory, real check-ins and open play, starting in Chicago | Proposed — founder and security gates |
 
 See [Architecture](../architecture.md) for repository boundaries and build order.

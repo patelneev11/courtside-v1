@@ -913,7 +913,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(button("Add racket"));
     fillProfile("Racket, required", "Blade");
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Storage unavailable"); });
-    fireEvent.click(button("Save racket"));
+    await act(async () => { fireEvent.click(button("Save racket")); });
     expect(await screen.findByText("We couldn't save. Try again.")).toBeTruthy();
     fireEvent.click(button("Cancel racket edit"));
     expect(screen.getByText("No rackets yet. Add one to track your strings.")).toBeTruthy();

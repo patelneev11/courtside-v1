@@ -20,4 +20,6 @@ Start with **30 s per text attempt** and **90 s per clip attempt**. A clip job m
 
 Limit tokens, clip size/duration and provider calls per job. Reserve worst-case spend against per-user tier caps and global daily/monthly ceilings. Log cost per model call, include video costs in reconciliation and stop admission when capacity runs out. Use QA's fixed-clip and question evals to verify latency, quality and spend. Do not promise unlimited throughput without cost evidence.
 
+See [ADR 0009](0009-ai-coach-cv-hud-pipeline.md) for the CV/HUD media and telemetry contract.
+
 **Founder gate:** Approve production cloud/provider spend, customer-facing quotas/fair-use terms and live provider activation. Use fakes/sandbox in Foundation. Before enabling SMS/MMS in v2, obtain A2P 10DLC registration and Security & Privacy approval for recorded opt-in and STOP handling.

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { focusHeading } from "@/lib/focus";
 import { AppShell, useAccount } from "./AppShell";
-import { optionalProfile, useResource } from "./Phase2";
+import { collect, optionalProfile, useResource } from "./Phase2";
 import { ProductHeader } from "./ProductHeader";
 import { opponentName } from "./PlayMatches";
 
@@ -19,17 +19,17 @@ function HomeDashboard() {
   const playerKey = account?.roles.includes("player") ? key : null;
   const [now] = useState(() => new Date());
   const profile = useResource(() => optionalProfile(api.player), playerKey);
-  const matches = useResource(() => api.matches({ limit: 20 }), playerKey);
-  const bookings = useResource(() => api.bookings({ limit: 20 }), key);
+  const matches = useResource(() => collect((cursor) => api.matches({ cursor, limit: 100 })), playerKey);
+  const bookings = useResource(() => collect((cursor) => api.bookings({ cursor, limit: 100 })), key);
   const sessions = useResource(() => api.sessions({ limit: 20 }), playerKey);
   const feed = useResource(() => api.feed({ limit: 3 }), playerKey);
   useEffect(() => {
     if (document.activeElement === document.body) focusHeading();
   }, []);
-  const match = matches.data?.items.filter((item) => item.source === "league" && item.status === "scheduled" &&
+  const match = matches.data?.filter((item) => item.source === "league" && item.status === "scheduled" &&
     item.scheduledStartsAt && Date.parse(item.scheduledStartsAt) >= now.getTime())
     .sort((a, b) => Date.parse(a.scheduledStartsAt!) - Date.parse(b.scheduledStartsAt!))[0];
-  const booking = bookings.data?.items.filter((item) => item.status === "confirmed" && Date.parse(item.startsAt) >= now.getTime())
+  const booking = bookings.data?.filter((item) => item.status === "confirmed" && Date.parse(item.startsAt) >= now.getTime())
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))[0];
   const greeting = now.getHours() < 12 ? "Good morning" : now.getHours() < 18 ? "Good afternoon" : "Good evening";
   const name = account?.name?.trim().split(/\s+/)[0];

@@ -404,6 +404,35 @@ describe("signed-in screen", () => {
       .toEqual(["/home", "/book", "/public-courts", "/challenge", "/ai-coach", "/analytics", "/feed", "/profile", "/coach"]);
   });
 
+  it("finds the next match and booking on later pages", async () => {
+    const sooner = "2099-03-01T18:00:00Z";
+    const later = "2099-03-02T18:00:00Z";
+    const match = (displayName: string, scheduledStartsAt: string) => ({
+      source: "league", status: "scheduled", scheduledStartsAt,
+      playerA: { userId: "player", displayName: "Sam" }, playerB: { userId: "opponent", displayName },
+    });
+    const booking = (kind: string, startsAt: string) => ({ status: "confirmed", startsAt, item: { kind }, timezone: "UTC" });
+    const page = (items: object[], nextCursor: string | null = null) => json({ items, nextCursor });
+    const fetch = vi.fn(async (input: string) => {
+      const { pathname, searchParams } = new URL(input, "https://courtside.test");
+      const cursor = searchParams.get("cursor");
+      if (pathname === "/api/v1/me") return json({ id: "player", name: "Sam", roles: ["player"] });
+      if (pathname.endsWith("/matches")) return cursor
+        ? page([match("Sooner opponent", sooner)]) : page([match("Later opponent", later)], "matches-next");
+      if (pathname.endsWith("/bookings")) return cursor
+        ? page([booking("lesson", sooner)]) : page([booking("court", later)], "bookings-next");
+      if (pathname.endsWith("/profiles/player/me")) return failure("PROFILE_NOT_FOUND", 404);
+      return page([]);
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(<SignedInHome />);
+    expect(await screen.findByRole("heading", { name: "You vs. Sooner opponent" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Coaching lesson" })).toBeTruthy();
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining([
+      "/api/v1/matches?cursor=matches-next&limit=100", "/api/v1/bookings?cursor=bookings-next&limit=100",
+    ]));
+  });
+
   it("restores heading focus after the loading heading disappears on sign-in navigation", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     let resolveAccount!: (response: Response) => void;

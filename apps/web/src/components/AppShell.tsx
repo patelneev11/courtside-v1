@@ -42,7 +42,8 @@ export function AppNav({ account }: { account: Account }) {
   return (
     <nav aria-label="Main navigation" className="cs-nav">
       <ul>
-        {primary.map(([name, href]) => compact && href === "/play" ? link("Play", href, "/play?tab=leagues") : link(name, href))}
+        {primary.map(([name, href]) => href === "/play" ? compact ? link("Play", href, "/play?tab=leagues") :
+          link(name, href, "/play?tab=challenges") : link(name, href))}
         {compact && <li><details className="cs-nav-more" key={pathname} onKeyDown={(event) => {
           if (event.key !== "Escape" || !event.currentTarget.open) return;
           event.currentTarget.open = false;
@@ -54,7 +55,7 @@ export function AppNav({ account }: { account: Account }) {
             const menu = event.currentTarget.parentElement as HTMLDetailsElement;
             menu.open = false;
           }}>
-            {more.map(([name, href]) => link(name, href, href, href !== "/play"))}
+            {more.map(([name, href]) => link(name, href, href === "/play" ? "/play?tab=challenges" : href, href !== "/play"))}
           </ul>
         </details></li>}
       </ul>

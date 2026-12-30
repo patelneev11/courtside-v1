@@ -89,7 +89,7 @@ async function openMatch(match: SinglesMatch, routes: Routes = {}) {
 
 it("opens Challenges with an honest unavailable state and links to live rankings", async () => {
   backend();
-  render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
+  render(<AppShell>{await Page({ searchParams: Promise.resolve({ tab: "challenges" }) })}</AppShell>);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
   expect(screen.getByRole("heading", { name: "Play" })).toBeTruthy();
   expect(within(nav).getByRole("link", { name: "Challenges" }).getAttribute("aria-current")).toBe("page");
@@ -109,7 +109,7 @@ it("opens Challenges with an honest unavailable state and links to live rankings
 
 it("keeps search drafts in panels first opened through shortcuts", async () => {
   backend();
-  render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
+  render(<AppShell>{await Page({ searchParams: Promise.resolve({ tab: "challenges" }) })}</AppShell>);
   await userEvent.click(await screen.findByRole("button", { name: "Browse live leaderboards" }));
   await userEvent.type(screen.getByRole("textbox", { name: "City" }), "Chicago");
   await userEvent.click(await screen.findByRole("button", { name: "Find a league" }));
@@ -118,6 +118,12 @@ it("keeps search drafts in panels first opened through shortcuts", async () => {
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Chicago");
   await userEvent.click(screen.getByRole("tab", { name: "Leagues" }));
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Boston");
+});
+
+it("opens Leagues by default at /play", async () => {
+  backend();
+  render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
+  expect(await screen.findByRole("tab", { name: "Leagues", selected: true })).toBeTruthy();
 });
 
 it("keeps tabs visible during loading and can recover a failed matches read", async () => {

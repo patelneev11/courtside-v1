@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { webcrypto } from "node:crypto";
 import userEvent from "@testing-library/user-event";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from "@/app/(app)/play/page";
 import { AppShell } from "@/components/AppShell";
@@ -8,7 +9,11 @@ import { Play } from "@/components/Play";
 import { PlayerCard } from "@/components/ProfileCards";
 import type { Account, GauntletRun, League, LeagueEnrollment, PlayerProfile, SinglesMatch } from "@/lib/api";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/play", useRouter: () => ({ replace: vi.fn() }) }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/play",
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(useSyncExternalStore(subscribeToUrl, () => window.location.search)),
+}));
 vi.mock("@/components/StripeCheckout", () => ({
   StripeCheckout: ({ returnTo, total, onStart, onSettled }: {
     returnTo: string; total: string; onStart: () => boolean; onSettled: (uncertain: boolean) => void;
@@ -58,7 +63,18 @@ function backend(routes: Routes = {}, viewer = account) {
   return fetch;
 }
 
+function subscribeToUrl(onChange: () => void) {
+  window.addEventListener("popstate", onChange);
+  return () => window.removeEventListener("popstate", onChange);
+}
+
 beforeEach(() => {
+  window.history.replaceState(null, "", "/play");
+  const replaceState = window.history.replaceState.bind(window.history);
+  vi.spyOn(window.history, "replaceState").mockImplementation((...args) => {
+    replaceState(...args);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
   vi.stubGlobal("crypto", webcrypto);
   Object.assign(HTMLDialogElement.prototype, {
     close(this: HTMLDialogElement) { this.removeAttribute("open"); },
@@ -67,6 +83,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.mocked(window.history.replaceState).mockRestore();
   sessionStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -87,18 +104,78 @@ async function openMatch(match: SinglesMatch, routes: Routes = {}) {
   return fetch;
 }
 
-it("links Play alongside Feed and AI Coach and opens the real Play page", async () => {
+it("opens Challenges with an honest unavailable state and links to live rankings", async () => {
   backend();
+  window.history.replaceState(null, "", "/play?tab=challenges");
   render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getByRole("link", { name: "Play" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("heading", { name: "Play" })).toBeTruthy();
+  expect(within(nav).getByRole("link", { name: "Challenges" }).getAttribute("aria-current")).toBe("page");
   expect(within(nav).getByRole("link", { name: "AI Coach" }).getAttribute("href")).toBe("/ai-coach");
   expect(within(nav).getByRole("link", { name: "Feed" }).getAttribute("href")).toBe("/feed");
+  expect(screen.getByRole("tab", { name: "Challenges", selected: true })).toBeTruthy();
+  expect(screen.getByText("Challenge listings and joining or leaving challenges aren’t available yet.")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Browse live leaderboards" }));
+  expect(screen.getByRole("tab", { name: "Leaderboards", selected: true })).toBe(document.activeElement);
+  expect(screen.getByText(/Players are ranked by Courtside Singles Elo/)).toBeTruthy();
   expect(await screen.findByText("No matches yet.")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Find a league" }));
   expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Leagues" }));
   await userEvent.keyboard("{ArrowRight}");
   expect(screen.getByRole("tab", { name: "Gauntlet" }).getAttribute("aria-selected")).toBe("true");
+});
+
+it("keeps search drafts in panels first opened through shortcuts", async () => {
+  backend();
+  window.history.replaceState(null, "", "/play?tab=challenges");
+  render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
+  await userEvent.click(await screen.findByRole("button", { name: "Browse live leaderboards" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "City" }), "Chicago");
+  await userEvent.click(await screen.findByRole("button", { name: "Find a league" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "City" }), "Boston");
+  await userEvent.click(screen.getByRole("tab", { name: "Leaderboards" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Chicago");
+  await userEvent.click(screen.getByRole("tab", { name: "Leagues" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Boston");
+});
+
+it("opens Leagues by default at /play", async () => {
+  backend();
+  render(<AppShell>{await Page({ searchParams: Promise.resolve({}) })}</AppShell>);
+  expect(await screen.findByRole("tab", { name: "Leagues", selected: true })).toBeTruthy();
+});
+
+it("tracks the active tab in the URL and responds to navigation without remounting Play", async () => {
+  backend();
+  window.history.replaceState(null, "", "/play?tab=leagues");
+  openPlay();
+  await userEvent.type(await screen.findByRole("textbox", { name: "City" }), "Chicago");
+  await userEvent.click(screen.getByRole("tab", { name: "Gauntlet" }));
+  expect(window.location.search).toBe("?tab=gauntlet");
+  expect(screen.getByRole("tab", { name: "Gauntlet", selected: true })).toBeTruthy();
+
+  act(() => window.history.replaceState(null, "", "/play?tab=challenges"));
+  expect(screen.getByRole("tab", { name: "Challenges", selected: true })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Browse live leaderboards" }));
+  expect(window.location.search).toBe("?tab=leaderboards");
+
+  act(() => window.history.replaceState(null, "", "/play?tab=leagues"));
+  expect(screen.getByRole("tab", { name: "Leagues", selected: true })).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Chicago");
+});
+
+it("closes an open match when navigation selects another Play tab", async () => {
+  window.history.replaceState(null, "", "/play?tab=leagues");
+  await openMatch(fixture);
+  expect(screen.queryByRole("tab", { name: "Leagues" })).toBeNull();
+
+  act(() => window.history.replaceState(null, "", "/play?tab=challenges"));
+  expect(screen.getByRole("tab", { name: "Challenges", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Back to Play" })).toBeNull();
+
+  act(() => window.history.replaceState(null, "", "/play?tab=leagues"));
+  expect(screen.getByRole("tab", { name: "Leagues", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Back to Play" })).toBeNull();
 });
 
 it("keeps tabs visible during loading and can recover a failed matches read", async () => {

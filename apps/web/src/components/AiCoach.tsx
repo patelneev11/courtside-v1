@@ -415,7 +415,6 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
     remember({});
   }
 
-  const showProgress = !!current.jobId || (!selection && !awaitingAdmission && !minor && !locked && !consentRequired);
   return <div ref={root} className="cs-stack" onFocus={(event) => { focused.current = event.target; }}>
     <Text variant="display">AI Coach</Text>
     <Feedback status={announcement || undefined} />
@@ -447,6 +446,7 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
                 </> : <Feedback loading="Loading consent notice…" />}
             </div> :
             <>
+              {policy && !selection && !awaitingAdmission && <Text>Upload a video of your swing to see its measured racket path and available coaching insights.</Text>}
               {policy && <Text>Accepted formats: {policy.contentTypes.join(", ")}. Up to {clipSize(policy.maxBytes)}. Up to {clipDuration(policy.maxDurationMs)}.</Text>}
               {policy && <input ref={fileInput} type="file" aria-label="Choose video file" accept={policy.contentTypes.join(",")} hidden onChange={selectClip} />}
               {awaitingAdmission && !selection && <Text>{incomplete ? "Choose the file again to re-upload it, or try again if the transfer has finished." : "Your clip was uploaded. Check whether analysis started before uploading again."}</Text>}
@@ -470,24 +470,20 @@ function AiCoachSession({ accountId, isMinor, policy }: { accountId?: string; is
               {notice.code === "AI_COACH_QUOTA_EXHAUSTED" && notice.retryAt && <Text>Resets {new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeZone: "UTC" }).format(notice.retryAt)}.</Text>}
             </>}
       </Panel>}
-    {(!feedback || minor) && showProgress && <Panel>
-      {current.jobId ? <StepTitle>Clip analysis</StepTitle> : <h2 className="cs-step-title">Clip analysis</h2>}
-      {current.jobId ?
-        <>
-          <Feedback status={!restricted && !statusError ? jobStatus(job) : undefined} error={restricted ? restrictedMessage(restricted) : !statusError ? undefined :
-            statusError.code === "AI_COACH_JOB_NOT_FOUND" ? "This analysis is unavailable." :
-              statusError.code === "AI_COACH_FEEDBACK_UNAVAILABLE" ? "Feedback isn't available." : navigator.onLine ? pollError : offlineMessage} />
-          {!minor && <>
-            {job && activeJob(job) && <Text>Submitted at {clock.format(new Date(job.admittedAt))}. Analysis deadline {clock.format(new Date(job.deadlineAt))}.</Text>}
-            <div className="cs-row cs-cta">
-              {statusError?.code !== "AI_COACH_JOB_NOT_FOUND" && activeJob(job) && <Button variant="secondary" onPress={refresh}>Check status</Button>}
-              {job?.status === "succeeded" && !revoked && <Button onPress={() => setFeedback(true)}>View feedback</Button>}
-              {job?.status === "succeeded" && revoked && <Text>Feedback is no longer available because you withdrew consent.</Text>}
-              {(job && !activeJob(job) || statusError?.code === "AI_COACH_JOB_NOT_FOUND") && <Button variant="secondary" onPress={startOver}>Analyze another clip</Button>}
-            </div>
-          </>}
-        </> : restricted ? <Text>{restrictedMessage(restricted)}</Text> :
-          <><Text>Choose a clip to start.</Text><div><Button variant="secondary" disabled={!policy} onPress={() => fileInput.current?.click()}>Analyze a clip</Button></div></>}
+    {(!feedback || minor) && current.jobId && <Panel>
+      <StepTitle>Clip analysis</StepTitle>
+      <Feedback status={!restricted && !statusError ? jobStatus(job) : undefined} error={restricted ? restrictedMessage(restricted) : !statusError ? undefined :
+        statusError.code === "AI_COACH_JOB_NOT_FOUND" ? "This analysis is unavailable." :
+          statusError.code === "AI_COACH_FEEDBACK_UNAVAILABLE" ? "Feedback isn't available." : navigator.onLine ? pollError : offlineMessage} />
+      {!minor && <>
+        {job && activeJob(job) && <Text>Submitted at {clock.format(new Date(job.admittedAt))}. Analysis deadline {clock.format(new Date(job.deadlineAt))}.</Text>}
+        <div className="cs-row cs-cta">
+          {statusError?.code !== "AI_COACH_JOB_NOT_FOUND" && activeJob(job) && <Button variant="secondary" onPress={refresh}>Check status</Button>}
+          {job?.status === "succeeded" && !revoked && <Button onPress={() => setFeedback(true)}>View feedback</Button>}
+          {job?.status === "succeeded" && revoked && <Text>Feedback is no longer available because you withdrew consent.</Text>}
+          {(job && !activeJob(job) || statusError?.code === "AI_COACH_JOB_NOT_FOUND") && <Button variant="secondary" onPress={startOver}>Analyze another clip</Button>}
+        </div>
+      </>}
     </Panel>}
     <Panel>
       <h2 className="cs-step-title">AI Coach privacy</h2>

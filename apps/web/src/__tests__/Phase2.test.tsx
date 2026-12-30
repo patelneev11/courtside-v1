@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { webcrypto } from "node:crypto";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AppShell } from "@/components/AppShell";
+import { AppNav, AppShell } from "@/components/AppShell";
 import { Book } from "@/components/Book";
 import { BookingJourney } from "@/components/BookingJourney";
 import { Bookings } from "@/components/Bookings";
@@ -33,6 +33,27 @@ const account: Account = {
   id: "account", email: "coach@example.test", name: "Ace", roles: ["player", "coach"],
   emailVerified: null, isMinor: false, image: null, ...timestamps,
 };
+
+it("groups secondary destinations under More in the compact player navigation", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  try {
+    render(<AppNav account={{ ...account, roles: ["player"] }} />);
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(nav.querySelectorAll(":scope > ul > li")).toHaveLength(4);
+    expect(within(nav).getByRole("link", { name: "Play" }).getAttribute("href")).toBe("/play?tab=leagues");
+    const more = within(nav).getByText("More");
+    await user.click(more);
+    const challenges = within(nav).getByRole("link", { name: "Challenges" });
+    expect(challenges.getAttribute("href")).toBe("/play");
+    challenges.focus();
+    await user.keyboard("{Escape}");
+    expect(more.closest("details")?.open).toBe(false);
+    expect(document.activeElement).toBe(more);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 const player: PlayerProfile = {
   userId: account.id, displayName: "Ace", selfReportedUtr: 3.4, selfReportedNtrp: null, backhandStyle: null,
   dominantHand: "right", preferredSurface: "hard", homeCity: "Austin", homeState: "TX", homeZip: null,

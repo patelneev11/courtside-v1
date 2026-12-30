@@ -34,7 +34,7 @@ export function parseAppLink(url: string): AppLink | undefined {
   const forwarded = !route && params.has("google_auth");
   const next = params.get("next");
   // The API's Google callback sends new web accounts here to finish registering.
-  if (forwarded || route === "/auth/google/complete") return { screen: "sign-in", tab: "Home" };
+  if (forwarded || route === "/auth/google/complete") return { screen: "sign-in", tab: productTab(next) };
   if (route === "/sign-in" || route === "/sign-up") return { screen: route === "/sign-in" ? "sign-in" : "sign-up", tab: productTab(next) };
   if (route === "/app" || route.startsWith("/app/")) return { screen: "app", tab: productTab(route) };
 }

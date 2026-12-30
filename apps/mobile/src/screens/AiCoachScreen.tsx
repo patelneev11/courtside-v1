@@ -239,12 +239,14 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
 
   async function choose() {
     if (!policy || work) return;
+    let picked: PickedClip | undefined;
     try {
-      const picked = await pickClip(policy.contentTypes);
+      picked = await pickClip(policy.contentTypes, policy.maxBytes);
       if (!picked) return;
       attempt.current = { uploadKey: bookingKey(), jobKey: bookingKey() };
       // Checked before the clip is shown as selected, so it can't be submitted unchecked.
       const invalid = !await clipAllowed(picked, policy);
+      if (invalid) void picked.discard?.();
       setClip(picked);
       setNotice(undefined);
       setAnnouncement(undefined);
@@ -258,6 +260,9 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       }
       if (!invalid) setReplacing(false);
     } catch {
+      // The pick may already have replaced the last clip's cached copy.
+      setClip(undefined);
+      void picked?.discard?.();
       setClipError("We couldn't open that file. Choose another clip.");
     }
   }

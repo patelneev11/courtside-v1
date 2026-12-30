@@ -96,6 +96,8 @@ export async function finishPendingLogout() {
   try {
     // Also recovers the session's CSRF token, which a reload forgets.
     await getSession(cookieSession);
+    // Another tab may have signed in meanwhile; that new session isn't the one to end.
+    if (!logoutPending()) return true;
     await signOut(cookieSession);
   } catch (error) {
     if (!(error instanceof ApiError && error.code === "UNAUTHENTICATED")) return false;

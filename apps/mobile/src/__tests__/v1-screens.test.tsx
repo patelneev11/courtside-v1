@@ -396,6 +396,7 @@ it("maps allowlisted app links and ignores unsafe next paths", () => {
   for (const query of ["sign-in&", "complete"]) {
     expect(parseAppLink(`https://courtside.example/?google_auth=${query}`)).toEqual({ screen: "sign-in", tab: "Home" });
   }
+  expect(parseAppLink("https://courtside.example/?google_auth=sign-in&next=/app/public-courts")).toEqual({ screen: "sign-in", tab: "Courts" });
   expect(parseAppLink("courtside://app/challenge")).toEqual({ screen: "app", tab: "Challenges" });
   for (const next of ["//evil.test", "https://evil.test/app/book", "/%2Fevil", "/app\\book"])
     expect(parseAppLink(`courtside://sign-in?next=${next}`)).toEqual({ screen: "sign-in", tab: "Home" });

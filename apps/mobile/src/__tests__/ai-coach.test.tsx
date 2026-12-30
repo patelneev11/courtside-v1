@@ -137,10 +137,13 @@ describe("AI Coach consent and upload", () => {
     ["a clip over the duration cap", { read: reader(mp4(15_001)) }],
   ])("never uploads %s", async (_, change) => {
     vi.mocked(pickClip).mockResolvedValue({ name: "serve.mp4", size: 2_000_000, type: "video/mp4", body: "bytes", ...change });
+    const discard = vi.fn(async () => undefined);
+    vi.mocked(pickClip).mockResolvedValue({ ...(await vi.mocked(pickClip)([], 0))!, discard });
     view();
     await consent();
     click("Choose a clip");
     await screen.findByText("Selected: serve.mp4 (2 MB)");
+    expect(discard).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: "Upload clip" })).toBeNull();
     expect(FakeUpload.sent).toHaveLength(0);
   });

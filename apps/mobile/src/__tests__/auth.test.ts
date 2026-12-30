@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, getSession, signIn, signOut, signUp } from "../api/auth";
 import { cookieSession } from "../api/client";
 import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
+import { logoutPending, setLogoutPending } from "../api/pending-logout";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 
@@ -85,6 +86,20 @@ describe("Foundation auth API", () => {
       body: JSON.stringify({ ...credentials, transport: "bearer" }),
       headers: { Accept: "application/json", "Content-Type": "application/json" },
     }));
+  });
+
+  it("drops a pending sign-out once another tab clears the shared marker", () => {
+    vi.mocked(Platform).OS = "web";
+    const stored = new Map<string, string>();
+    vi.stubGlobal("window", { localStorage: {
+      setItem: (key: string, value: string) => stored.set(key, value),
+      getItem: (key: string) => stored.get(key) ?? null,
+      removeItem: (key: string) => stored.delete(key),
+    } });
+    setLogoutPending(true);
+    expect(logoutPending()).toBe(true);
+    stored.clear();
+    expect(logoutPending()).toBe(false);
   });
 
   it("refuses cleartext loopback outside development builds", async () => {

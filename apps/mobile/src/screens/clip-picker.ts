@@ -1,6 +1,6 @@
 import type { ClipReader } from "./clip-inspect";
 
-export type PickedClip = { name: string; size: number; type: string; body: unknown; read: ClipReader };
+export type PickedClip = { name: string; size: number; type: string; body: unknown; read: ClipReader; discard?: () => Promise<void> };
 
 /** FileReader rather than `Blob.arrayBuffer`, which not every DOM implements. */
 const slice = (file: Blob): ClipReader => (offset, length) => new Promise((resolve, reject) => {
@@ -10,8 +10,8 @@ const slice = (file: Blob): ClipReader => (offset, length) => new Promise((resol
   reader.readAsArrayBuffer(file.slice(offset, offset + length));
 });
 
-/** Opens the browser's file picker. Resolves undefined when the user cancels. */
-export function pickClip(contentTypes: string[]): Promise<PickedClip | undefined> {
+/** Opens the browser's file picker. Resolves undefined when the user cancels. Nothing is copied, so the limit is unused. */
+export function pickClip(...[contentTypes]: [contentTypes: string[], maxBytes: number]): Promise<PickedClip | undefined> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";

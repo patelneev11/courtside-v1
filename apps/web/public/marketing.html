@@ -538,9 +538,6 @@ svg { display:block; max-width:100% }
 :is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature) {
   background-image:linear-gradient(145deg, color-mix(in srgb, var(--ink) 5%, transparent), transparent 55%);
 }
-#public-courts { margin-top:24px }
-#public-courts h3 { margin:8px 0; font-size:24px; letter-spacing:-.03em }
-#public-courts .button { margin-top:16px }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
   .kinetic,.lift,[role=tab],.clip { translate:none !important; transform:none !important; scale:none !important }
@@ -654,12 +651,6 @@ svg { display:block; max-width:100% }
         <p class="muted">Find an open court, book a lesson with a local coach, or join a class with a code from your coach.</p>
       </div>
       <div id="booking-demo" class="demo reveal" style="--delay:80ms"></div>
-      <article id="public-courts" class="ch-card reveal">
-        <p class="label">Chicago / Public Courts</p>
-        <h3>Find a public court and a playing partner.</h3>
-        <p>Explore Chicago Park District tennis locations, with links to official park details. Court surface, capacity limits, and live conditions aren’t listed in Courtside yet. Matchmaking by similar playstyle and UTR or Courtside Elo isn’t available yet.</p>
-        <a class="button outline kinetic" href="/public-courts">Explore Chicago Public Courts</a>
-      </article>
     </div>
   </section>
   <section id="play" class="section competition">

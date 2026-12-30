@@ -26,7 +26,7 @@ function mockFetch(...responses: Array<Response | Promise<Response> | Error>) {
 }
 
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement;
-const button = () => screen.getByRole("button") as HTMLButtonElement;
+const button = () => screen.getByRole("button", { name: /^(Ace it|Create account|Signing in…|Creating account…|Try again)$/ }) as HTMLButtonElement;
 // The form-level region is first; field errors come after it.
 const errorRegion = () => screen.getAllByRole("alert")[0];
 const alert = () => waitFor(() => {
@@ -57,6 +57,38 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   router.replace.mockClear();
+});
+
+it("sits while the hidden password control is focused and resumes on Show or blur", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.click(input(/^password/i));
+  expect(scene.getAttribute("data-pose")).toBe("sit");
+  await user.click(screen.getByRole("button", { name: "Show password" }));
+  expect(input(/^password/i).type).toBe("text");
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.click(screen.getByRole("button", { name: "Hide password" }));
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  await user.click(input(/^email/i));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  expect((screen.getByRole("button", { name: "Continue with Google" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("uses immediate static poses when reduced motion is requested", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: query.includes("prefers-reduced-motion"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  })));
+  const animate = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", animate);
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  expect(scene.getAttribute("data-pose")).toBe("ready");
+  fireEvent.focus(input(/^password/i));
+  expect(scene.getAttribute("data-pose")).toBe("sit");
+  expect(scene.querySelector('[data-part="head"]')?.getAttribute("transform")).toBe("translate(112.0 258.0)");
+  expect(animate).not.toHaveBeenCalled();
 });
 
 describe.each([

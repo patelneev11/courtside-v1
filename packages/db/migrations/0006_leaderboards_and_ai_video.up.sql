@@ -672,7 +672,8 @@ CREATE POLICY public_court_sessions_read ON app.public_court_sessions
 CREATE FUNCTION app_private.public_court_runs_discovery() RETURNS TABLE (
   session_id uuid, park_id uuid, format text, status text, max_players smallint, spots_remaining integer,
   preferred_playstyle text, min_elo double precision, max_elo double precision,
-  min_utr numeric, max_utr numeric, starts_at timestamptz, is_closed boolean
+  min_utr numeric, max_utr numeric, starts_at timestamptz, is_closed boolean,
+  waitlist_count integer, ends_at timestamptz
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
@@ -680,7 +681,9 @@ AS $$
     CASE WHEN s.status IN ('open', 'full') AND s.ends_at > now() THEN s.max_players - s.participant_count ELSE 0 END,
     s.preferred_playstyle, s.min_elo, s.max_elo, s.min_utr, s.max_utr,
     date_bin(interval '1 hour', s.starts_at, '2000-01-01 00:00:00+00'::timestamptz),
-    s.status IN ('cancelled', 'completed') OR s.ends_at <= now()
+    s.status IN ('cancelled', 'completed') OR s.ends_at <= now(),
+    s.waitlist_count,
+    date_bin(interval '1 hour', s.ends_at, '2000-01-01 00:00:00+00:00'::timestamptz)
   FROM app.public_court_sessions s
   JOIN app.public_parks p ON p.id = s.park_id
   JOIN app.public_court_cities c ON c.slug = p.city_slug

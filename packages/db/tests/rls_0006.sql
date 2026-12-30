@@ -422,7 +422,9 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE park_i
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 INSERT INTO app.public_court_sessions (id, park_id, court_id, host_id, format, starts_at, ends_at, max_players)
-VALUES ('46700000-0000-4000-8000-000000000001', '46500000-0000-4000-8000-000000000001', '46600000-0000-4000-8000-000000000001', app.current_user_id(), 'singles', now(), now() + interval '1 hour', 2);
+VALUES ('46700000-0000-4000-8000-000000000001', '46500000-0000-4000-8000-000000000001',
+  '46600000-0000-4000-8000-000000000001', app.current_user_id(), 'singles', now(),
+  date_trunc('hour', now()) + interval '2 hours 17 minutes', 2);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions WHERE id = ''46700000-0000-4000-8000-000000000001'' AND title IS NULL AND participant_count = 1', 1);
 SELECT pg_temp.expect_rows('INSERT INTO app.public_court_participants (session_id, player_id) VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id()) ON CONFLICT DO NOTHING', 0);
 SELECT pg_temp.expect_error('UPDATE app.public_court_sessions SET participant_count = 0', '42501');
@@ -456,7 +458,10 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_court_sessions', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE status = ''waitlisted'' AND player_id = app.current_user_id()', 1);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants WHERE player_id <> app.current_user_id()', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery WHERE status = ''full'' AND spots_remaining = 0', 1);
-SELECT pg_temp.expect_error('SELECT host_id, court_id, ends_at FROM app.public_court_runs_discovery', '42703');
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery
+  WHERE waitlist_count = 1 AND ends_at = date_trunc(''hour'', now()) + interval ''2 hours''', 1);
+SELECT pg_temp.expect_error('SELECT host_id FROM app.public_court_runs_discovery', '42703');
+SELECT pg_temp.expect_error('SELECT court_id FROM app.public_court_runs_discovery', '42703');
 SAVEPOINT inactive_run_venue;
 SET LOCAL ROLE courtside_service;
 UPDATE app.public_parks SET is_active = false WHERE id = '46500000-0000-4000-8000-000000000001';

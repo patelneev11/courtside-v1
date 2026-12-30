@@ -177,7 +177,20 @@ jobs:
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${asset}" -o "$asset"
           printf '%s  %s\n' a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb "$asset" | sha256sum -c -
           tar -xzf "$asset" gitleaks
-          printf '[extend]\nuseDefault = true\n' > trusted.toml
+          cat > trusted.toml <<'TOML'
+          [extend]
+          useDefault = true
+
+          [[rules]]
+          id = "generic-api-key"
+
+          [[rules.allowlists]]
+          description = "Generic API key false positive spanning two empty template assignments"
+          condition = "AND"
+          paths = ['(^|/)infra/env/(local|staging|production)\.env\.example$']
+          regexTarget = "match"
+          regexes = ['\ASENTRY_DSN_API=\n\nANTHROPIC_API_KEY=\z']
+          TOML
           flags=(--config "$scan/trusted.toml" --ignore-gitleaks-allow --redact=100 --no-banner)
           ./gitleaks git "${flags[@]}" --log-opts "--diff-merges=first-parent $range" "$GITHUB_WORKSPACE/.git"
           ./gitleaks dir "${flags[@]}" "$scan/tree"

@@ -5,6 +5,7 @@ services:
     environment:
       POSTGRES_DB: courtside_mvp
       POSTGRES_PASSWORD: local-postgres
+      MVP_NO_SAMPLE_DATA: "${MVP_NO_SAMPLE_DATA:-0}"
     ports:
       - "127.0.0.1:5433:5432"
     volumes:

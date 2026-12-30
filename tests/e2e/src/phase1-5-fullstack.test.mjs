@@ -361,8 +361,13 @@ test("Phase 5: standalone consent/grant behavior and offline Postgres upload-to-
   }));
   assert.ok(clip.length > 0, "Chromium produced a synthetic WebM clip");
   const uploadInput = { contentType: "video/webm", sizeBytes: clip.length };
-  await send(player, "/ai-coach/clips/uploads", 403, uploadInput, "POST", "ENTITLEMENT_REQUIRED");
-  t.diagnostic("Standalone AI Coach consent persisted; upload grant refused with ENTITLEMENT_REQUIRED (no entitlement wiring)");
+  const standaloneGrant = await send(player, "/ai-coach/clips/uploads", 201, uploadInput);
+  const standaloneUrl = new URL(standaloneGrant.uploadUrl);
+  assert.equal(standaloneUrl.origin, web);
+  assert.equal(standaloneUrl.pathname, "/api/v1/ai-coach/clips/uploads/" + standaloneGrant.id);
+  assert.ok(standaloneUrl.searchParams.get("grant"));
+  assert.equal(standaloneGrant.contentType, uploadInput.contentType);
+  t.diagnostic("Standalone AI Coach issued a local upload grant with loopback sandbox terms");
 
   const [
     { createApiServer }, { PostgresAuthStore }, { PostgresCoachStore }, { PostgresPhaseReceipts }, { PostgresCoachJobStore },
@@ -410,8 +415,11 @@ test("Phase 5: standalone consent/grant behavior and offline Postgres upload-to-
       for await (const chunk of request) chunks.push(chunk);
       assert.deepEqual(Buffer.concat(chunks), clip);
       const updated = await service.query(
-        "UPDATE app.clips SET status='ready',duration_ms=2000 WHERE id=$1 AND user_id=$2 AND storage_key=$3 AND status='uploading' AND expires_at>now()",
-        [grant.id, player.id, url.searchParams.get("grant")],
+        `UPDATE app.clips c SET status='ready', duration_ms=2000
+          FROM app.consent_records v CROSS JOIN app.clip_upload_metadata($1) m
+          WHERE c.id=$1 AND m.storage_key=$2 AND c.user_id=$3 AND v.id=c.consent_id
+            AND c.status='uploading' AND c.expires_at>now()`,
+        [grant.id, url.searchParams.get("grant"), player.id],
       );
       response.writeHead(updated.rowCount === 1 ? 204 : 409).end();
     } catch {
@@ -449,7 +457,10 @@ test("Phase 5: standalone consent/grant behavior and offline Postgres upload-to-
   assert.equal(feedback.hud.durationMs, 2000);
   assert.ok(feedback.hud.frames.length > 0);
   assert.ok(feedback.hud.markers.some(({ phase }) => phase === "contact"));
-  assert.equal(new URL(feedback.playbackUrl).origin, "https://sandbox-playback.invalid");
+  const playbackUrl = new URL(feedback.playbackUrl);
+  assert.equal(playbackUrl.origin, "http://127.0.0.1");
+  assert.equal(playbackUrl.pathname, "/api/v1/ai-coach/clips/" + grant.id + "/playback");
+  assert.ok(playbackUrl.searchParams.get("grant"));
 });
 
 const assetTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf",
@@ -463,7 +474,7 @@ test("RN-Web: mobile Chromium renders and signs in through a same-origin API pro
       if (url.origin !== mobile) return response.writeHead(400).end();
       if (url.pathname.startsWith("/api/v1/")) {
         const headers = new Headers();
-        for (const name of ["accept", "authorization", "content-type", "idempotency-key"]) {
+        for (const name of ["accept", "authorization", "content-type", "cookie", "idempotency-key", "x-csrf-token"]) {
           if (request.headers[name]) headers.set(name, request.headers[name]);
         }
         if (request.headers.origin) {
@@ -475,7 +486,11 @@ test("RN-Web: mobile Chromium renders and signs in through a same-origin API pro
           ...(request.method !== "GET" && request.method !== "HEAD" && { body: request, duplex: "half" }),
           redirect: "error", signal: AbortSignal.timeout(8000),
         });
-        response.writeHead(upstream.status, { "Content-Type": upstream.headers.get("content-type") ?? "application/json" })
+        const cookies = upstream.headers.getSetCookie();
+        response.writeHead(upstream.status, {
+          "Content-Type": upstream.headers.get("content-type") ?? "application/json",
+          ...(cookies.length && { "Set-Cookie": cookies }),
+        })
           .end(Buffer.from(await upstream.arrayBuffer()));
       } else {
         const file = await realpath(resolve(mobileDist, "." + (url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname))));
@@ -498,15 +513,17 @@ test("RN-Web: mobile Chromium renders and signs in through a same-origin API pro
     return { status: response.status, body: await response.json() };
   });
   assert.deepEqual(health, { status: 200, body: { status: "ok" } });
-  await page.getByRole("button", { name: "Sign in", exact: true }).tap();
-  await page.getByPlaceholder("you@example.com").fill(player.email);
-  await page.getByPlaceholder("Enter your password").fill(password);
+  await page.getByRole("button", { name: "Get on court", exact: true }).tap();
+  await page.getByLabel("Email, required", { exact: true }).fill(player.email);
+  await page.getByLabel("Password, required", { exact: true }).fill(password);
   const [authenticated] = await Promise.all([
     page.waitForResponse((r) => r.url() === mobile + "/api/v1/auth/login" && r.request().method() === "POST"),
-    page.getByRole("button", { name: "Sign in", exact: true }).tap(),
+    page.getByRole("button", { name: "Ace it", exact: true }).tap(),
   ]);
-  assert.equal(authenticated.status(), 200);
-  assert.equal((await authenticated.json()).session.account.id, player.id);
-  await page.getByRole("button", { name: "My bookings", exact: true }).waitFor();
+  const login = await authenticated.json();
+  assert.equal(authenticated.status(), 200, login.error?.code);
+  assert.equal(login.transport, "cookie");
+  assert.equal(login.session.account.id, player.id);
+  await page.getByRole("tab", { name: "Book", exact: true }).waitFor();
   assert.deepEqual(uncaught, []);
 });

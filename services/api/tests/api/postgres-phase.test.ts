@@ -126,7 +126,9 @@ it.skipIf(!configured)("restarts with durable private sessions, social interacti
       await phaseAsUser(app, owner.id, (db) => db.query(
         "INSERT INTO app.consent_records (user_id, purpose, policy_version) VALUES ($1, 'health_data', 'test')", [owner.id],
       ));
-      const metric = await status(request(base, "/sessions", owner, "POST", { ...session, distanceMeters: 100 }), 201);
+      const metric = await status(request(base, "/sessions", owner, "POST", {
+        startsAt: session.endsAt, endsAt: "2026-02-01T12:00:00Z", distanceMeters: 100,
+      }), 201);
       const { id: metricId } = await metric.json();
       expect(await (await status(request(base, `/sessions/${metricId}`, owner), 200)).json()).toMatchObject({ distanceMeters: 100 });
     });

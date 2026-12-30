@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { PublicCourts } from "@/components/PublicCourts";
@@ -40,6 +40,7 @@ it("finds a court by its full displayed address", async () => {
   await user.paste(address);
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
   expect(screen.getByRole("status").textContent).toBe("1 court location");
+  await user.click(screen.getByRole("button", { name: "Map" }));
   const map = screen.getByRole("region", { name: "Map of Chicago public tennis courts" });
   await waitFor(() => expect(Array.from(map.querySelectorAll(".cs-court-pin"), (pin) => pin.getAttribute("title")))
     .toEqual(["Abbott Tennis Court"]));
@@ -60,7 +61,10 @@ it("focuses a keyboard-opened map popup and returns focus when it closes", async
   const user = userEvent.setup();
   render(<PublicCourts />);
   await user.type(screen.getByRole("searchbox"), "Abbott");
+  await user.click(screen.getByRole("button", { name: "Map" }));
   const pin = await screen.findByRole("button", { name: "Abbott Tennis Court" });
+  expect(pin.style.width).toBe("44px");
+  expect(pin.style.height).toBe("44px");
   pin.focus();
   await user.keyboard("{Enter}");
   const link = screen.getByRole("link", { name: /^Abbott Tennis Court$/ });
@@ -72,4 +76,18 @@ it("focuses a keyboard-opened map popup and returns focus when it closes", async
   expect(document.activeElement).toBe(screen.getByRole("link", { name: /^Abbott Tennis Court$/ }));
   await user.click(screen.getByRole("button", { name: "Close popup" }));
   expect(document.activeElement).toBe(pin);
+});
+
+it("only loads tiles in Map view and returns to the filtered list on tile error", async () => {
+  const user = userEvent.setup();
+  render(<PublicCourts />);
+  expect(screen.queryByRole("region", { name: "Map of Chicago public tennis courts" })).toBeNull();
+  await user.type(screen.getByRole("searchbox"), "Abbott");
+  await user.click(screen.getByRole("button", { name: "Map" }));
+  const map = screen.getByRole("region", { name: "Map of Chicago public tennis courts" });
+  await waitFor(() => expect(map.querySelector(".leaflet-tile")).not.toBeNull());
+  fireEvent.error(map.querySelector(".leaflet-tile")!);
+  expect(screen.getByRole("alert").textContent).toContain("Map unavailable");
+  expect(screen.getByRole("button", { name: "List", pressed: true })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
 });

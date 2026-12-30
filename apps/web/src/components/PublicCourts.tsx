@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Input, Text } from "@courtside/ui/web";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import courts from "@/lib/chicago-public-courts.json";
 import { Panel } from "./Phase2";
 import { PublicCourtsMap } from "./PublicCourtsMap";
@@ -21,6 +21,12 @@ function normalizeSearch(value: string) {
 export function PublicCourts() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
+  const [view, setView] = useState<"map" | "list">("list");
+  const [unavailable, setUnavailable] = useState(false);
+  const mapFailed = useCallback(() => {
+    setUnavailable(true);
+    setView("list");
+  }, []);
   const search = normalizeSearch(query);
   const matching = useMemo(() => courts.filter(({ name, address }) =>
     [name, address].some((field) => normalizeSearch(field).includes(search))), [search]);
@@ -34,14 +40,19 @@ export function PublicCourts() {
     <Panel>
       <Input label="Find a court" type="search" value={query} onChangeText={(value) => { setQuery(value); setLimit(pageSize); }} />
       <div role="status">{matching.length ? `${matching.length} ${matching.length === 1 ? "court location" : "court locations"}` : "No courts match your search."}</div>
-      <PublicCourtsMap locations={matching} />
-      {!!matching.length && <ul className="cs-court-directory" aria-label="Chicago public court locations">
+      <div role="group" aria-label="Court view" className="cs-cta">
+        <Button variant="secondary" aria-pressed={view === "list"} onPress={() => setView("list")}>List</Button>
+        <Button variant="secondary" aria-pressed={view === "map"} onPress={() => { setUnavailable(false); setView("map"); }}>Map</Button>
+      </div>
+      {unavailable && <p role="alert">Map unavailable. Use the court directory below.</p>}
+      {view === "map" && <PublicCourtsMap locations={matching} onUnavailable={mapFailed} />}
+      {view === "list" && !!matching.length && <ul className="cs-court-directory" aria-label="Chicago public court locations">
         {matching.slice(0, limit).map(({ slug, name, address }) => <li key={slug}>
           <div><Text variant="label">{name}</Text>{address && <Text variant="caption">{address}</Text>}</div>
-          <a className="cs-link" href={`${parkDistrict}/parks-facilities/${slug}`} aria-label={`Park details for ${name}`}>Park details</a>
+          <a className="cs-link" href={`${parkDistrict}/parks-facilities/${encodeURIComponent(slug)}`} aria-label={`Park details for ${name}`}>Park details</a>
         </li>)}
       </ul>}
-      {matching.length > limit && <div><Button variant="secondary" onPress={() => setLimit(limit + pageSize)}>Show more courts</Button></div>}
+      {view === "list" && matching.length > limit && <div><Button variant="secondary" onPress={() => setLimit(limit + pageSize)}>Show more courts</Button></div>}
       <a className="cs-link" href={`${parkDistrict}/facilities/tennis-courts`}>Directory source: Chicago Park District</a>
     </Panel>
     <Panel>

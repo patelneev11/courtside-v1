@@ -127,14 +127,15 @@ describe("local video storage", () => {
     vi.setSystemTime(new Date("2026-02-01T00:00:00Z"));
     const adapter = new LocalVideoStorageAdapter({ rootDir: tmpdir(), baseUrl, signingSecret: "local-test-fixture" });
     const upload = await adapter.createPresignedUpload(key, { contentType, sizeBytes: mp4.length, ttlSeconds: 0 });
-    const playback = await adapter.createPresignedPlayback(key, { ttlSeconds: 100_000 });
+    const etag = createHash("sha256").update(mp4).digest("hex");
+    const playback = await adapter.createPresignedPlayback(key, { ttlSeconds: 100_000, etag });
     expect(upload).toMatchObject({
       method: "PUT", expiresAt: "2026-02-01T00:00:01.000Z",
       headers: { "Content-Type": contentType, "Content-Length": String(mp4.length) },
     });
     expect(playback).toMatchObject({ method: "GET", expiresAt: "2026-02-01T00:15:00.000Z" });
     expect(adapter.verifySignedGrant(upload.url, "PUT")).toMatchObject({ key, contentType, sizeBytes: mp4.length });
-    expect(adapter.verifySignedGrant(playback.url, "GET")).toMatchObject({ key });
+    expect(adapter.verifySignedGrant(playback.url, "GET")).toMatchObject({ key, etag });
 
     const tampered = new URL(upload.url);
     const payload = tampered.searchParams.get("grant")!;
@@ -146,6 +147,13 @@ describe("local video storage", () => {
     expect(() => adapter.verifySignedGrant(playback.url.replace("/grant?", "/other?"), "GET")).toThrow(bad);
     vi.setSystemTime(new Date(upload.expiresAt));
     expect(() => adapter.verifySignedGrant(upload.url, "PUT")).toThrow(bad);
+  });
+
+  it.each([undefined, "", " \t "])("rejects local playback without a nonblank ETag (%j)", async (etag) => {
+    const adapter = new LocalVideoStorageAdapter({ rootDir: tmpdir(), baseUrl, signingSecret: "local-test-fixture" });
+    await expect(adapter.createPresignedPlayback(key, { etag })).rejects.toMatchObject({
+      code: "video_etag_required", provider: "local-media",
+    });
   });
 
   it("persists only validated uploads, streams exact slices, and removes blob and sidecar", async () => {
@@ -229,6 +237,23 @@ describe("local video storage", () => {
       await rm(rootDir, { recursive: true, force: true });
     }
   });
+
+  it.each([JSON.stringify({ contentType }), JSON.stringify({ blobName: "../outside" }), "{"])(
+    "hard-deletes blobs even with a legacy or malformed sidecar (%s)", async (sidecar) => {
+      const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
+      try {
+        const adapter = new LocalVideoStorageAdapter({ rootDir, baseUrl, signingSecret: "local-test-fixture" });
+        const prefix = createHash("sha256").update(key).digest("hex");
+        await writeFile(join(rootDir, `${prefix}.video.json`), sidecar);
+        await writeFile(join(rootDir, `${prefix}.video`), mp4);
+        await writeFile(join(rootDir, `${prefix}.superseded.video`), webm);
+        await expect(adapter.hardDelete(key)).resolves.toEqual({ key, deleted: true });
+        expect(await readdir(rootDir)).toEqual([]);
+      } finally {
+        await rm(rootDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("streams bytes in chunks, binds playback to the verified ETag, and removes superseded blobs", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "courtside-media-"));
@@ -376,6 +401,7 @@ describe("local video storage", () => {
 });
 
 describe("S3 video storage", () => {
+  const playbackVersionId = "verified-version+/=";
   const key = "users/user-1/clip + %.mp4";
   const options: S3VideoStorageOptions = {
     endpoint: "https://s3.example.test:9443",
@@ -430,7 +456,7 @@ describe("S3 video storage", () => {
     vi.setSystemTime(new Date("2026-02-01T20:15:12.875Z"));
     const adapter = new S3VideoStorageAdapter(options);
     const put = await adapter.createPresignedUpload(key, { contentType: "video/mp4", sizeBytes: 123, ttlSeconds: 999_999 });
-    const get = await adapter.createPresignedPlayback(key, { ttlSeconds: -4, contentType: "video/mp4" });
+    const get = await adapter.createPresignedPlayback(key, { ttlSeconds: -4, contentType: "video/mp4", versionId: playbackVersionId });
     for (const grant of [put, get]) {
       const url = new URL(grant.url);
       expect(url.origin).toBe(options.endpoint);
@@ -452,11 +478,11 @@ describe("S3 video storage", () => {
       "X-Amz-Expires": "1", "X-Amz-SignedHeaders": "host",
       "response-cache-control": "private, no-store", "response-content-type": "video/mp4", "response-content-disposition": "inline",
     });
-    const capped = await adapter.createPresignedPlayback(key, { ttlSeconds: 999_999 });
+    const capped = await adapter.createPresignedPlayback(key, { ttlSeconds: 999_999, versionId: playbackVersionId });
     expect(Object.fromEntries(new URL(capped.url).searchParams)).toMatchObject({
       "X-Amz-Expires": "900", "response-content-type": "video/mp4", "response-content-disposition": "inline",
     });
-    await expect(adapter.createPresignedPlayback("../clip")).rejects.toMatchObject({ code: "invalid_storage_key" });
+    await expect(adapter.createPresignedPlayback("../clip", { versionId: playbackVersionId })).rejects.toMatchObject({ code: "invalid_storage_key" });
   });
 
   it.each([206, 200])("validates S3 object bytes, then signs playback for the verified version (%s)", async (status) => {
@@ -482,15 +508,20 @@ describe("S3 video storage", () => {
     });
   });
 
-  it("signs If-Match and versionId together or an ETag alone for playback", async () => {
+  it("pins browser playback to versionId without signing If-Match, even when given an ETag", async () => {
     const adapter = new S3VideoStorageAdapter(options);
-    for (const versionId of ["verified-version+/=", undefined]) {
-      const grant = await adapter.createPresignedPlayback(key, { versionId, etag: '"verified"' });
-      const query = new URL(grant.url).searchParams;
-      expect(grant.headers).toEqual({ "If-Match": '"verified"' });
-      expect(query.get("versionId")).toBe(versionId ?? null);
-      expect(query.get("X-Amz-SignedHeaders")).toBe("host;if-match");
-    }
+    const grant = await adapter.createPresignedPlayback(key, { versionId: playbackVersionId, etag: '"verified"' });
+    const query = new URL(grant.url).searchParams;
+    expect(grant.headers).toEqual({});
+    expect(query.get("versionId")).toBe(playbackVersionId);
+    expect(query.get("X-Amz-SignedHeaders")).toBe("host");
+  });
+
+  it.each([undefined, "", " \t ", "null", " null "])("rejects S3 browser playback without a real version ID (%j)", async (versionId) => {
+    const adapter = new S3VideoStorageAdapter(options);
+    await expect(adapter.createPresignedPlayback(key, { versionId, etag: '"verified"' })).rejects.toMatchObject({
+      code: "video_version_required", provider: "s3-media",
+    });
   });
 
   it("rejects missing identities, spoofed bytes, oversized ranges and absent objects on verification", async () => {
@@ -550,12 +581,12 @@ describe("S3 video storage", () => {
     vi.setSystemTime(new Date("2026-02-01T20:15:12.875Z"));
     const adapter = new S3VideoStorageAdapter({ ...options, sessionExpiresAt });
     const upload = await adapter.createPresignedUpload(key, { contentType: "video/mp4", sizeBytes: 123 });
-    const playback = await adapter.createPresignedPlayback(key);
+    const playback = await adapter.createPresignedPlayback(key, { versionId: playbackVersionId });
     for (const grant of [upload, playback]) {
       expect(new URL(grant.url).searchParams.get("X-Amz-Expires")).toBe("4");
       expect(grant.expiresAt).toBe("2026-02-01T20:15:16.000Z");
     }
-    const shorter = await adapter.createPresignedPlayback(key, { ttlSeconds: 2 });
+    const shorter = await adapter.createPresignedPlayback(key, { ttlSeconds: 2, versionId: playbackVersionId });
     expect(new URL(shorter.url).searchParams.get("X-Amz-Expires")).toBe("2");
   });
 
@@ -567,7 +598,7 @@ describe("S3 video storage", () => {
       const adapter = new S3VideoStorageAdapter({ ...options, sessionExpiresAt });
       const error = { code: "session_expired", provider: "s3-media" };
       await expect(adapter.createPresignedUpload(key, { contentType: "video/mp4", sizeBytes: 123 })).rejects.toMatchObject(error);
-      await expect(adapter.createPresignedPlayback(key)).rejects.toMatchObject(error);
+      await expect(adapter.createPresignedPlayback(key, { versionId: playbackVersionId })).rejects.toMatchObject(error);
     },
   );
 

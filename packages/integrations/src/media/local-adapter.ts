@@ -31,7 +31,7 @@ export interface LocalVideoWriteOptions {
 
 export type LocalVideoGrantClaims = { key: string; expiresAt: number } & (
   | { method: "PUT"; contentType: AllowedVideoMimeType; sizeBytes: number }
-  | { method: "GET"; etag?: string }
+  | { method: "GET"; etag: string }
 );
 
 interface LocalSidecar {
@@ -116,7 +116,12 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
 
   async createPresignedPlayback(key: string, { ttlSeconds, etag }: VideoPlaybackOptions = {}): Promise<VideoStorageGrant> {
     assertSafeStorageKey(key);
-    return this.signGrant({ key, method: "GET", expiresAt: this.expiry(ttlSeconds), ...(etag !== undefined ? { etag } : {}) }, {});
+    if (!etag?.trim()) {
+      throw new IntegrationError({
+        code: "video_etag_required", provider: "local-media", userMessage: "A verified video ETag is required for playback.",
+      });
+    }
+    return this.signGrant({ key, method: "GET", expiresAt: this.expiry(ttlSeconds), etag }, {});
   }
 
   verifySignedGrant(url: string | URL, method: VideoStorageGrant["method"]): LocalVideoGrantClaims {
@@ -132,7 +137,8 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
     }
 
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as LocalVideoGrantClaims;
-    if (claims.method !== method || claims.expiresAt <= Date.now()) throw invalidGrant();
+    if (claims.method !== method || claims.expiresAt <= Date.now() ||
+        (claims.method === "GET" && !claims.etag?.trim())) throw invalidGrant();
     return claims;
   }
 
@@ -363,8 +369,10 @@ export class LocalVideoStorageAdapter implements VideoStorageAdapter {
       const root = await this.storageRoot();
       if (!root) return { key, deleted: false };
       const { prefix, metadataPath } = this.paths(key, root);
-      const previous = await this.readSidecar(key, root, false);
-      let deleted = previous ? await unlinkIfPresent(resolve(root, previous.blobName)) : false;
+      await assertNotSymlink(metadataPath).catch((error: unknown) => {
+        if (!isMissing(error)) throw error;
+      });
+      let deleted = false;
       for (const name of await readdir(root)) {
         if (name === `${prefix}.video` || (name.startsWith(`${prefix}.`) && name.endsWith(".video"))) {
           if (await unlinkIfPresent(resolve(root, name))) deleted = true;

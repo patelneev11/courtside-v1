@@ -271,13 +271,11 @@ export function postgresPublicCourtCompetition(appPool: Pool, secret: string): P
         [courtId, criteria?.playstyle, criteria?.eloRange?.min, criteria?.eloRange?.max,
           criteria?.utrRange?.min, criteria?.utrRange?.max],
       );
-      const result = paginate(rows.map(({ courtsideRating, selfReportedUtr, ...candidate }, index) => ({
-        index, candidate: {
-          ...candidate, ...(courtsideRating !== null && { courtsideRating }),
-          ...(selfReportedUtr !== null && { selfReportedUtr: Number(selfReportedUtr) }),
-        },
-      })), ({ index, candidate }) => [index, candidate.playerId], 1, ["park-partners", actorId, courtId, runId], page);
-      return { items: result.items.map(({ candidate }) => candidate), nextCursor: result.nextCursor };
+      const result = paginate(rows, ({ playerId }) => [0, playerId], 1, ["park-partners-by-id", actorId, courtId, runId], page);
+      return { items: result.items.map(({ courtsideRating, selfReportedUtr, ...candidate }) => ({
+        ...candidate, ...(courtsideRating !== null && { courtsideRating }),
+        ...(selfReportedUtr !== null && { selfReportedUtr: Number(selfReportedUtr) }),
+      })), nextCursor: result.nextCursor };
     }),
   };
 }

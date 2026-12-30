@@ -262,4 +262,32 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     await block(candidate.id, viewer.id);
     expect(await json(await request(target, viewer), 200)).toEqual({ items: [], nextCursor: null });
   });
+
+  it("keeps later matchmaking candidates reachable when earlier candidates opt out", async () => {
+    const [, app] = instance.pools;
+    const viewer = await player();
+    const candidates = await Promise.all([player(), player(), player()]);
+    const directory = await json(await request("/public-courts?city=chicago"), 200);
+    const otherCourt = (directory.items as PublicCourt[]).find(({ id }) => id !== court.id)!;
+    const interested = { ...defaults, optedIn: true, interestedCourtIds: [otherCourt.id] };
+    for (const candidate of candidates) {
+      await phaseAsUser(app, candidate.id, (client) => client.query(
+        "INSERT INTO app.player_profiles (user_id, display_name) VALUES ($1, 'Candidate')", [candidate.id]));
+      cleanups.push(() => phaseAsUser(app, candidate.id, (client) =>
+        client.query("DELETE FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id])));
+      await json(await request(preferences, candidate, "PUT", interested), 200);
+    }
+    const target = `/public-courts/${otherCourt.id}/matchmaking`;
+    const first = await json(await request(`${target}?limit=2`, viewer), 200);
+    expect(first.items).toHaveLength(2);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const shown = new Set(first.items.map((item: { playerId: string }) => item.playerId));
+    for (const candidate of candidates.filter(({ id }) => shown.has(id))) {
+      await json(await request(preferences, candidate, "PUT", { ...interested, optedIn: false }), 200);
+    }
+    const remaining = candidates.find(({ id }) => !shown.has(id))!;
+    expect(await json(await request(`${target}?cursor=${first.nextCursor}&limit=2`, viewer), 200)).toEqual({
+      items: [{ playerId: remaining.id, displayName: "Candidate", playstyle: null }], nextCursor: null,
+    });
+  });
 });

@@ -169,6 +169,7 @@ it("creates a run and displays the server's waitlist and leave results", async (
       return Response.json(target);
     }
   });
+  await screen.findByRole("list", { name: "Court runs" });
   const form = within(await screen.findByRole("form", { name: "Create run" }));
   await user.selectOptions(form.getByLabelText("Format"), "doubles");
   expect(form.getByLabelText("Maximum players")).toHaveProperty("value", "4");

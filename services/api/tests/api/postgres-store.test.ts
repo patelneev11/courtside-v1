@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { Pool } from "pg";
 import { afterAll, expect, it, describe } from "vitest";
 import { createApiServer } from "../../src/app.js";
+import { hashSessionToken } from "../../src/auth/session.js";
 import { createCourtsideAuthAdapter } from "../../src/db/adapter.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import { EmailAlreadyExists } from "../../src/db/types.js";
@@ -96,12 +97,13 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     }
   });
 
-  it("does not move a Google link between accounts and revokes sessions on unlink without schema changes", async () => {
+  it("does not move a Google link between accounts and revokes only its sessions on legacy and migrated schemas", async () => {
     const subject = `link-${suffix}`;
     const input = { name: null, role: "player", isMinor: false, passwordHash: null } as const;
     const addresses = [`first-${googleOtherEmail}`, `second-${googleOtherEmail}`];
     const expires = new Date(Date.now() + 60_000);
     const token = () => randomBytes(32).toString("base64url");
+    const marker = `courtside:google:session:${hashSessionToken(subject)}`;
     try {
       const accounts = await Promise.all(addresses.map((email) => store.register({ ...input, email })));
       const sessions = await Promise.all(accounts.map(({ id }) => store.createSession({ userId: id, expires, sessionToken: token() })));
@@ -111,6 +113,23 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       expect(await store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).toBe(true);
       expect(await store.attachGoogleSubject(other.userId, subject, other.sessionToken)).toBe(false);
       expect(await store.getUserByAccount("google", subject)).toMatchObject({ id: winner.userId });
+      await expect(store.createSession({ ...other, sessionToken: token() }, subject))
+        .rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      const { rows: [link] } = await auth.query(
+        "SELECT id FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1", [subject],
+      );
+      const first = await store.createSession({ ...winner, sessionToken: token() }, subject);
+      const { rows: [provenance] } = await auth.query(
+        `SELECT to_jsonb(s) ? 'oauth_account_id' AS migrated, to_jsonb(s) ->> 'oauth_account_id' AS account,
+                EXISTS (SELECT FROM app.verification_tokens v WHERE v.identifier = $1 AND v.token = s.session_token) AS marked
+         FROM app.sessions s WHERE session_token = $2`, [marker, hashSessionToken(first.sessionToken)],
+      );
+      expect(provenance).toEqual(provenance.migrated
+        ? { migrated: true, account: link.id, marked: false }
+        : { migrated: false, account: null, marked: true });
+      const legacy = await store.createSession({ ...winner, sessionToken: token() });
+      await auth.query("INSERT INTO app.verification_tokens (identifier, token, expires) VALUES ($1, $2, $3)",
+        [marker, hashSessionToken(legacy.sessionToken), expires]);
       const independentSubject = `other-${subject}`;
       expect(await store.attachGoogleSubject(winner.userId, independentSubject, winner.sessionToken)).toBe(true);
       const independent = await store.createSession({ ...winner, sessionToken: token() }, independentSubject);
@@ -126,6 +145,8 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
         if (issued.status === "rejected") expect(issued.reason).toMatchObject({ code: "UNAUTHENTICATED" });
         expect(await store.getSessionAndUser(prior.sessionToken)).toBeNull();
         expect(await store.getSessionAndUser(racing.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(first.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(legacy.sessionToken)).toBeNull();
         expect(await store.getSessionAndUser(winner.sessionToken)).not.toBeNull();
         expect(await store.getSessionAndUser(other.sessionToken)).not.toBeNull();
         expect(await store.getSessionAndUser(independent.sessionToken)).not.toBeNull();
@@ -136,6 +157,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       await expect(store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
       expect(await store.getUserByAccount("google", subject)).toBeNull();
     } finally {
+      await auth.query("DELETE FROM app.verification_tokens WHERE identifier = $1", [marker]);
       await auth.query("DELETE FROM app.users WHERE email = ANY($1)", [addresses]);
     }
   });

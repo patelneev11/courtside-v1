@@ -455,20 +455,27 @@ export class PostgresAuthStore implements AuthStore {
 
   async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string, replacedToken?: string) {
     return this.transaction(async (client) => {
+      let oauthAccountId: string | undefined;
       if (googleSubject !== undefined) {
-        const link = await client.query(
-          "SELECT 1 FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1 AND user_id = $2 FOR KEY SHARE",
+        const { rows: [link] } = await client.query<{ id: string }>(
+          "SELECT id FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1 AND user_id = $2 FOR KEY SHARE",
           [googleSubject, userId],
         );
-        if (!link.rowCount) throw new ApiError("UNAUTHENTICATED");
+        if (!link) throw new ApiError("UNAUTHENTICATED");
+        const provenance = await client.query(
+          `SELECT 1 FROM pg_attribute WHERE attrelid = 'app.sessions'::regclass
+           AND attname = 'oauth_account_id' AND NOT attisdropped`,
+        );
+        if (provenance.rowCount) oauthAccountId = link.id;
       }
       if (replacedToken !== undefined) await this.removeSession(client, replacedToken);
       const hash = hashSessionToken(sessionToken);
       const { rows: [row] } = await client.query<StoredSession>(
-        `INSERT INTO app.sessions (session_token, user_id, expires) VALUES ($1, $2, $3) RETURNING ${sessionColumns}`,
-        [hash, userId, expires],
+        `INSERT INTO app.sessions (session_token, user_id, expires${oauthAccountId ? ", oauth_account_id" : ""})
+         VALUES ($1, $2, $3${oauthAccountId ? ", $4" : ""}) RETURNING ${sessionColumns}`,
+        oauthAccountId ? [hash, userId, expires, oauthAccountId] : [hash, userId, expires],
       );
-      if (googleSubject !== undefined) await client.query(
+      if (googleSubject !== undefined && !oauthAccountId) await client.query(
         "INSERT INTO app.verification_tokens (identifier, token, expires) VALUES ($1, $2, $3)",
         [googleSessionIdentifier(googleSubject), hash, expires],
       );

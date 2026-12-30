@@ -99,7 +99,9 @@ need an allowlisted Origin and the session's CSRF token. Linking does not start
 a new session and never moves a subject owned by another account
 (`GOOGLE_ALREADY_LINKED`). Unlinking revokes sessions issued through that
 Google link and leaves password sessions and other Google links' sessions
-intact. Cookie sign-in replaces only the session in the incoming request.
+intact. PostgreSQL uses migration 0007's `oauth_account_id` cascade when available.
+Google sessions issued on older schemas retain their revocation markers across
+the upgrade. Cookie sign-in replaces only the session in the incoming request.
 
 New users must submit their role, date of birth, `termsVersion`, and `acceptedTerms: true` to
 `POST /api/v1/auth/google/complete` before an account or session is created.

@@ -467,6 +467,42 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_park_live_status WHERE park_i
 
 \echo 'PASS: public park directory, forced RLS, check-in role/privacy boundaries and live status TTL'
 
+SAVEPOINT atomic_checkin_receipt;
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('SELECT FROM pg_class WHERE oid = ''app.idempotency_keys''::regclass
+  AND relrowsecurity AND relforcerowsecurity', 1);
+INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
+VALUES (app.current_user_id(), 'phase:POST:/api/v1/public-courts/46500000-0000-4000-8000-000000000001/check-ins',
+  '0006-checkin', 'checkin-fingerprint'),
+  (app.current_user_id(), 'phase:POST:/api/v1/public-courts/46500000-0000-4000-8000-000000000001/runs',
+  '0006-run', 'run-fingerprint');
+INSERT INTO app.public_court_checkins (park_id, player_id, open_courts_estimate, wait_minutes, crowdedness, surface_condition, notes)
+VALUES ('46500000-0000-4000-8000-000000000001', app.current_user_id(), 1, 0, 'light', 'dry', 'receipt fixture');
+SELECT pg_temp.expect_rows('UPDATE app.idempotency_keys SET response_status = 201, response_body = ''{}'',
+  completed_at = clock_timestamp() WHERE key = ''0006-checkin''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.idempotency_keys WHERE key = ''0006-checkin'' AND response_status = 201', 1);
+SELECT pg_temp.expect_rows('DELETE FROM app.idempotency_keys WHERE key = ''0006-checkin''', 0);
+SELECT pg_temp.expect_rows('UPDATE app.idempotency_keys SET response_status = 200 WHERE key = ''0006-checkin''', 0);
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.idempotency_keys', 0);
+SELECT pg_temp.expect_rows('UPDATE app.idempotency_keys SET response_status = 201, response_body = ''{}'',
+  completed_at = clock_timestamp()', 0);
+SELECT pg_temp.expect_rows('DELETE FROM app.idempotency_keys', 0);
+SELECT pg_temp.expect_error('INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
+  VALUES (''46000000-0000-4000-8000-000000000002'',
+  ''phase:POST:/api/v1/public-courts/46500000-0000-4000-8000-000000000001/runs'', ''spoof'', ''fingerprint'')', '42501');
+SELECT pg_temp.expect_error('INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint)
+  VALUES (app.current_user_id(), ''phase:PUT:/api/v1/ai-coach/consent'', ''spoof'', ''fingerprint'')', '42501');
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('DELETE FROM app.idempotency_keys WHERE key = ''0006-run'' AND completed_at IS NULL', 1);
+ROLLBACK TO SAVEPOINT atomic_checkin_receipt;
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('SELECT FROM app.idempotency_keys WHERE key = ''0006-checkin''', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins WHERE notes = ''receipt fixture''', 0);
+\echo 'PASS: actor-scoped public court receipt writes roll back with the check-in'
+
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 INSERT INTO app.public_court_sessions (id, park_id, court_id, host_id, format, starts_at, ends_at, max_players)
@@ -654,6 +690,36 @@ SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking_opt_ins', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE park_id = ''46500000-0000-4000-8000-000000000001'' AND player_id = ''46000000-0000-4000-8000-000000000002'' AND playstyle = ''counterpuncher''
   AND courtside_rating IS NULL AND self_reported_utr BETWEEN 5 AND 6 AND preferred_formats = ARRAY[''hitting'']', 1);
+SAVEPOINT derived_playstyle;
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.consent_records (user_id, purpose, policy_version)
+  VALUES ('46000000-0000-4000-8000-000000000002', 'video_analysis', '1');
+INSERT INTO app.clips (id, user_id, storage_key, content_type, size_bytes, status)
+  VALUES ('46200000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000002',
+    'owner/second-swing.mp4', 'video/mp4', 65536, 'ready');
+INSERT INTO app.ai_coach_jobs (id, user_id, clip_id, kind, idempotency_key, deadline_at)
+  VALUES ('46300000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000002',
+    '46200000-0000-4000-8000-000000000002', 'clip_analysis', '0006-playstyle', now() + interval '1 hour');
+INSERT INTO app.clip_analyses (job_id, clip_id, user_id, playstyle, summary, hud)
+  VALUES ('46300000-0000-4000-8000-000000000002', '46200000-0000-4000-8000-000000000002',
+    '46000000-0000-4000-8000-000000000002', 'all_court', 'All-court player', '{}');
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+UPDATE app.public_court_matchmaking_opt_ins SET playstyle = NULL;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE playstyle = ''all_court''', 1);
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+UPDATE app.public_court_matchmaking_opt_ins SET share_playstyle = false;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE playstyle IS NULL', 1);
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+UPDATE app.public_court_matchmaking_opt_ins SET share_playstyle = true;
+UPDATE app.consent_records SET revoked_at = now() WHERE user_id = app.current_user_id()
+  AND purpose = 'video_analysis' AND revoked_at IS NULL;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE playstyle IS NULL', 1);
+ROLLBACK TO SAVEPOINT derived_playstyle;
+\echo 'PASS: matchmaking shares derived playstyle only while sharing and analysis consent are active'
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000004';
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE park_id = ''46500000-0000-4000-8000-000000000001''', 0);

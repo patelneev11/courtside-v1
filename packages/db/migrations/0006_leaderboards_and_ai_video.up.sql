@@ -1,5 +1,20 @@
 BEGIN;
 
+GRANT SELECT, DELETE, INSERT (user_id, operation, key, request_fingerprint),
+  UPDATE (response_status, response_body, completed_at) ON app.idempotency_keys TO courtside_app;
+CREATE POLICY idempotency_keys_app_read_own ON app.idempotency_keys FOR SELECT TO courtside_app
+  USING (user_id = app.current_user_id());
+CREATE POLICY idempotency_keys_app_reserve_run_write ON app.idempotency_keys FOR INSERT TO courtside_app
+  WITH CHECK (user_id = app.current_user_id() AND completed_at IS NULL
+    AND operation ~ '^phase:POST:/api/v1/public-courts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/(check-ins|runs)$');
+CREATE POLICY idempotency_keys_app_complete_run_write ON app.idempotency_keys FOR UPDATE TO courtside_app
+  USING (user_id = app.current_user_id() AND completed_at IS NULL
+    AND operation ~ '^phase:POST:/api/v1/public-courts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/(check-ins|runs)$')
+  WITH CHECK (user_id = app.current_user_id() AND completed_at IS NOT NULL);
+CREATE POLICY idempotency_keys_app_release_run_write ON app.idempotency_keys FOR DELETE TO courtside_app
+  USING (user_id = app.current_user_id() AND completed_at IS NULL
+    AND operation ~ '^phase:POST:/api/v1/public-courts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/(check-ins|runs)$');
+
 ALTER TABLE app.challenges
   DROP CONSTRAINT challenges_metric_check,
   ADD CONSTRAINT challenges_metric_check
@@ -948,7 +963,15 @@ CREATE FUNCTION app_private.public_court_matchmaking() RETURNS TABLE (
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT p.id, o.player_id, pp.display_name,
-    CASE WHEN o.share_playstyle THEN o.playstyle END,
+    CASE WHEN o.share_playstyle THEN COALESCE(o.playstyle, (
+      SELECT a.playstyle
+      FROM app.clip_analyses a
+      JOIN app.ai_coach_jobs j ON j.id = a.job_id
+      WHERE a.user_id = o.player_id AND a.playstyle IS NOT NULL
+        AND app_private.is_clip_usable(a.clip_id) AND app_private.is_job_feedback_visible(a.job_id)
+        AND j.purged_at IS NULL
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+    )) END,
     CASE WHEN o.share_rating IN ('courtside_elo', 'both') THEN pp.courtside_rating END,
     CASE WHEN o.share_rating IN ('self_reported_utr', 'both') THEN pp.self_reported_utr END,
     o.preferred_formats

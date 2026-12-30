@@ -1,5 +1,12 @@
 BEGIN;
 
+DROP POLICY idempotency_keys_app_read_own ON app.idempotency_keys;
+DROP POLICY idempotency_keys_app_reserve_run_write ON app.idempotency_keys;
+DROP POLICY idempotency_keys_app_complete_run_write ON app.idempotency_keys;
+DROP POLICY idempotency_keys_app_release_run_write ON app.idempotency_keys;
+REVOKE SELECT, DELETE, INSERT (user_id, operation, key, request_fingerprint),
+  UPDATE (response_status, response_body, completed_at) ON app.idempotency_keys FROM courtside_app;
+
 DROP VIEW app.public_court_matchmaking;
 DROP VIEW app.public_court_runs_discovery;
 DROP FUNCTION app_private.public_court_runs_discovery();

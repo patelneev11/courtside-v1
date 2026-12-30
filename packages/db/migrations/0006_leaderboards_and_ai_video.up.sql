@@ -775,7 +775,7 @@ BEGIN
   IF run.status NOT IN ('open', 'full') OR run.ends_at <= clock_timestamp() THEN
     RAISE EXCEPTION 'Public court session is closed' USING ERRCODE = 'check_violation';
   END IF;
-  IF run.participant_count = run.max_players THEN
+  IF run.participant_count >= run.max_players OR run.waitlist_count > 0 THEN
     NEW.status := 'waitlisted';
     NEW.waitlist_position := run.waitlist_sequence;
   ELSE

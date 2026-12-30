@@ -469,6 +469,21 @@ SELECT pg_temp.expect_rows('SELECT FROM app.public_court_runs_discovery', 0);
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_error('INSERT INTO app.public_court_participants (session_id, player_id)
   VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', '42501');
+SAVEPOINT venue_reopens;
+SET LOCAL ROLE courtside_service;
+UPDATE app.public_parks SET is_active = true WHERE id = '46500000-0000-4000-8000-000000000001';
+SET LOCAL ROLE courtside_app;
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000006';
+SELECT pg_temp.expect_rows('INSERT INTO app.public_court_participants (session_id, player_id)
+  VALUES (''46700000-0000-4000-8000-000000000001'', app.current_user_id())', 1);
+SET LOCAL ROLE courtside_service;
+SELECT pg_temp.expect_rows('SELECT FROM app.public_court_participants newcomer
+  JOIN app.public_court_participants earlier ON earlier.session_id = newcomer.session_id
+  WHERE newcomer.player_id = ''46000000-0000-4000-8000-000000000006''
+    AND earlier.player_id = ''46000000-0000-4000-8000-000000000003''
+    AND newcomer.status = ''waitlisted'' AND earlier.status = ''waitlisted''
+    AND newcomer.waitlist_position > earlier.waitlist_position', 1);
+ROLLBACK TO SAVEPOINT venue_reopens;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 SELECT pg_temp.expect_rows('UPDATE app.public_court_sessions SET status = ''cancelled''
   WHERE id = ''46700000-0000-4000-8000-000000000001''', 1);

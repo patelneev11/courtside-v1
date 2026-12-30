@@ -1,8 +1,11 @@
 import {
-  CLIP_DEADLINE_MS, MAX_ATTEMPTS, checkCapacity, reservationMicroUsd,
-  type AdmissionTerms, type ClipAnalysisJob, type JobOutcome, type JobStore, type RejectionReason,
+  CLIP_DEADLINE_MS, MAX_ATTEMPTS, MAX_CV_PROVIDER_RESULT_BYTES, MAX_PROVIDER_RESULT_BYTES,
+  checkCapacity, reservationMicroUsd,
+  type AdmissionTerms, type ClipAnalysisJob, type ClipProvider, type JobOutcome, type JobStore,
+  type RejectionReason, type Stroke,
 } from "@courtside/ai-coach";
 import type { Pool, PoolClient } from "pg";
+import { z } from "zod";
 import { hud } from "../ai-coach-hud.js";
 import { phaseTransaction } from "./postgres-phase-transaction.js";
 import { serviceTransaction } from "./service-transaction.js";
@@ -21,6 +24,17 @@ export type CoachWorkerStore = Pick<JobStore,
 const at = (param: string) => `(to_timestamp(0) + ${param}::bigint * interval '1 millisecond')`;
 const unsettledCallTime = (now: string) => `COALESCE(j.next_retry_at, LEAST(${at(now)}, j.deadline_at))`;
 const open = (status: string) => status === "queued" || status === "running";
+
+const playstyleSchema = z.enum([
+  "aggressive_baseliner", "defensive_baseliner", "counterpuncher", "all_court", "serve_and_volley", "big_server",
+]);
+type Playstyle = z.infer<typeof playstyleSchema>;
+
+function derivePlaystyle(strokes: Stroke[]): Playstyle {
+  const serves = strokes.filter(({ type }) => type === "serve").length;
+  const volleys = strokes.filter(({ type }) => type === "volley").length;
+  return serves && volleys && serves + volleys > strokes.length / 2 ? "serve_and_volley" : "all_court";
+}
 
 /** True while job `j` may still be processed: its clip is ready and both grants it needs are current. */
 const usable = (policy: string) => `EXISTS (SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
@@ -138,6 +152,8 @@ export function expireClipJobs(pool: Pool, now: number, jobId?: string) {
 }
 
 export class PostgresCoachJobStore implements CoachWorkerStore {
+  private workerAttempt?: { jobId: string; owner: string; clip: ClipAnalysisJob["clip"]; playstyle?: Playstyle };
+
   constructor(
     private readonly servicePool: Pool,
     private readonly tokenLimits: { maxInputTokens: number; maxOutputTokens: number },
@@ -167,8 +183,10 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
     return transaction(this.servicePool, async (db) => {
       await db.query("SELECT 1 FROM app.ai_coach_jobs WHERE id = $1 FOR UPDATE", [jobId]);
       const { rows: [row] } = await db.query<Row & { usable: boolean }>(
-        `SELECT j.*, k.size_bytes, k.duration_ms, k.updated_at AS uploaded_at, ${usable("$2")} AS usable
+        `SELECT j.*, m.size_bytes, m.duration_ms, COALESCE(m.upload_completed_at, k.updated_at) AS uploaded_at,
+            (m.size_bytes IS NOT NULL AND ${usable("$2")}) AS usable
           FROM app.ai_coach_jobs j LEFT JOIN app.clips k ON k.id = j.clip_id
+          LEFT JOIN LATERAL app.clip_processing_metadata(j.id) m ON true
           WHERE j.id = $1 AND j.kind = 'clip_analysis'`, [jobId, this.scopedPolicy],
       );
       return work(db, row, !!row && !row.deleted_at && row.usable);
@@ -204,6 +222,10 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
   claim(jobId: string, owner: string, now: number, leaseMs: number) {
     return this.withJob(jobId, async (db, row, isUsable) => {
       if (!row || !open(row.status)) return { kind: "done" as const };
+      if (now >= +row.deadline_at) {
+        await end(db, jobId, "expired", "deadline_exceeded", now);
+        return { kind: "done" as const };
+      }
       if (!isUsable) {
         await fail(db, jobId, "consent_withdrawn", now);
         return { kind: "done" as const };
@@ -221,6 +243,32 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
     });
   }
 
+  providerForWorker(provider: ClipProvider): ClipProvider {
+    return {
+      mode: provider.mode,
+      analyze: async (input) => {
+        // runWorker processes deliveries serially. Keep the extension scoped to this lease and call.
+        const attempt = this.workerAttempt;
+        const response = await provider.analyze(input);
+        if (!attempt || attempt.clip !== input.clip || input.signal.aborted || typeof response.result !== "string") return response;
+        const bytes = Buffer.byteLength(response.result);
+        if (bytes > MAX_CV_PROVIDER_RESULT_BYTES) return response;
+        let decoded: unknown;
+        try {
+          decoded = JSON.parse(response.result);
+        } catch {
+          return response;
+        }
+        if (!decoded || typeof decoded !== "object" || Array.isArray(decoded) || !Object.hasOwn(decoded, "playstyle") ||
+          !("playstyle" in decoded) || (bytes > MAX_PROVIDER_RESULT_BYTES && !("hud" in decoded))) return response;
+
+        const { playstyle, ...result } = decoded;
+        attempt.playstyle = playstyleSchema.safeParse(playstyle).data;
+        return { ...response, result: JSON.stringify(result) };
+      },
+    };
+  }
+
   startAttempt(jobId: string, owner: string, now: number) {
     return this.withJob(jobId, async (db, row, isUsable) => {
       if (!this.holdsLease(row, owner, now) || now >= +row.deadline_at || row.attempts >= MAX_ATTEMPTS) return null;
@@ -236,6 +284,7 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
       const { rows: [{ settled }] } = await db.query<{ settled: string }>(
         "SELECT COALESCE(sum(cost_microusd), 0) AS settled FROM app.ai_coach_spend_ledger WHERE job_id = $1", [jobId],
       );
+      this.workerAttempt = { jobId, owner, clip: job.clip };
       return { ...job, committedMicroUsd: Number(settled) + job.worstCaseCallMicroUsd };
     });
   }
@@ -263,6 +312,7 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
   }
 
   release(jobId: string, owner: string, retryAt: number, now: number) {
+    if (this.workerAttempt?.jobId === jobId && this.workerAttempt.owner === owner) this.workerAttempt = undefined;
     return this.withJob(jobId, async (db, row, isUsable) => {
       if (!this.holdsLease(row, owner, now)) {
         await this.chargeFailed(db, row, owner, now);
@@ -280,28 +330,49 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
   }
 
   finish(jobId: string, owner: string, outcome: JobOutcome, now: number) {
+    const attempt = this.workerAttempt;
+    const matchesAttempt = attempt?.jobId === jobId && attempt.owner === owner;
+    if (matchesAttempt) this.workerAttempt = undefined;
     return this.withJob(jobId, async (db, row, isUsable) => {
       if (!this.holdsLease(row, owner, now)) {
         await this.chargeFailed(db, row, owner, now);
         return false;
       }
-      if (!isUsable) await fail(db, jobId, "consent_withdrawn", now);
+      if (now >= +row.deadline_at) await end(db, jobId, "expired", "deadline_exceeded", now);
+      else if (!isUsable) await fail(db, jobId, "consent_withdrawn", now);
       else if (outcome.status !== "succeeded") {
         await end(db, jobId, outcome.status, outcome.reason === "consent_withdrawn" ? "CONSENT_REVOKED" : outcome.reason, now);
       } else {
         const duration = row.duration_ms;
-        if (!duration || outcome.result.strokes.some((stroke) =>
+        if (!duration || (outcome.result.hud && outcome.result.hud.durationMs !== duration) || outcome.result.strokes.some((stroke) =>
           stroke.phases.some(({ atMs }) => atMs >= duration) ||
           stroke.swingPath.some(({ atMs, x, y }, i, points) =>
             atMs >= duration || (i > 0 && atMs <= points[i - 1].atMs) || x < 0 || x > 1 || y < 0 || y > 1),
         )) await fail(db, jobId, "invalid_result", now);
         else {
           const { feedback } = outcome.result;
-          await db.query(`INSERT INTO app.clip_analyses (job_id, clip_id, user_id, summary, recommendations, hud)
-            VALUES ($1, $2, $3, $4, $5, $6)`, [
-            jobId, row.clip_id, row.user_id, feedback[0], JSON.stringify(feedback.slice(0, 8)),
-            JSON.stringify(hud(duration, outcome.result)),
+          const overlay = hud(duration, outcome.result);
+          const playstyle = (matchesAttempt ? attempt.playstyle : undefined) ?? derivePlaystyle(outcome.result.strokes);
+          const { rows: [analysis] } = await db.query<{ id: string }>(
+            `INSERT INTO app.clip_analyses (job_id, clip_id, user_id, playstyle, summary, recommendations, hud)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [
+            jobId, row.clip_id, row.user_id, playstyle, feedback[0], JSON.stringify(feedback.slice(0, 8)),
+            JSON.stringify(overlay),
           ]);
+          const phases = new Map(overlay.markers.map(({ offsetMs, phase }) => [offsetMs, phase]));
+          const frames = overlay.frames.map(({ offsetMs, points, angles, racketHeadSpeedMps }, index) => ({
+            frame_index: index, timestamp_ms: offsetMs, stroke_phase: phases.get(offsetMs) ?? null,
+            landmarks: points.map(({ landmark, x, y }) => ({ joint: landmark, x, y })),
+            kinematics: { angles, racket_speed_m_s: racketHeadSpeedMps },
+          }));
+          await db.query(
+            `INSERT INTO app.clip_analysis_frames
+              (analysis_id, clip_id, user_id, frame_index, timestamp_ms, stroke_phase, landmarks, kinematics)
+             SELECT $1, $2, $3, frame_index, timestamp_ms, stroke_phase, landmarks, kinematics
+             FROM jsonb_to_recordset($4::jsonb) AS frames
+              (frame_index int, timestamp_ms int, stroke_phase text, landmarks jsonb, kinematics jsonb)`,
+            [analysis.id, row.clip_id, row.user_id, JSON.stringify(frames)],
+          );
           await end(db, jobId, "succeeded", null, now);
         }
       }

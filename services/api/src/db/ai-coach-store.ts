@@ -2,18 +2,18 @@ import { randomUUID } from "node:crypto";
 import {
   InMemoryClipUploads, InMemoryJobStore, MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type JobOutcome,
 } from "@courtside/ai-coach";
+import type { ClipVideoStorage } from "./clip-video-storage.js";
 
 type Grant = { id: string; policyVersion: string; grantedAt: number; revokedAt?: number };
 type Owned = { ownerId: string; grant: Grant; deletedAt?: number };
 export type ClipRecord = Owned & { id: string; expiresAt: number };
 export type JobRecord = Owned & { id: string; uploadId: string };
-type Playback = { job: JobRecord; expiresAt: number };
 type Measurement = Parameters<InMemoryClipUploads["complete"]>[1];
 
 export interface CoachLifecycleStore {
   current(ownerId: string): Grant | undefined;
   grant(ownerId: string, key: string): void;
-  revoke(ownerId: string): void;
+  revoke(ownerId: string, media?: ClipVideoStorage): Promise<void>;
   clip(id: string): ClipRecord | undefined;
   job(id: string): JobRecord | undefined;
   addJob(id: string, clip: ClipRecord): void;
@@ -66,7 +66,7 @@ class FencedJobs extends InMemoryJobStore {
     if (!(await this.isEligible(id)) || !this.isActive(id)) return super.finish(id, owner, withdrawn, now);
     if (outcome.status === "succeeded") {
       const duration = this.durationFor(id);
-      if (duration === undefined || outcome.result.strokes.some((stroke) =>
+      if (duration === undefined || (outcome.result.hud && outcome.result.hud.durationMs !== duration) || outcome.result.strokes.some((stroke) =>
         stroke.phases.some(({ atMs }) => atMs >= duration) ||
         stroke.swingPath.some(({ atMs, x, y }, i, points) =>
           atMs >= duration || (i > 0 && atMs <= points[i - 1].atMs) || x < 0 || x > 1 || y < 0 || y > 1),
@@ -88,7 +88,7 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly uploadJobs = new Map<string, JobRecord>();
   private readonly clipDurations = new Map<string, number>();
-  private readonly playback = new Map<string, Playback>();
+  private readonly pendingMediaDeletion = new Set<string>();
   private readonly uploads = new InMemoryClipUploads(MAX_UPLOAD_GRANT_TTL_MS);
   readonly pipeline: FencedJobs;
 
@@ -132,11 +132,26 @@ export class SandboxCoachStore implements CoachLifecycleStore {
     this.grants.set(ownerId, grant);
   }
 
-  revoke(ownerId: string) {
+  async revoke(ownerId: string, media?: ClipVideoStorage) {
     const grant = this.grants.get(ownerId);
-    if (!grant || grant.revokedAt !== undefined) return;
-    grant.revokedAt = Date.now();
-    for (const job of this.jobs.values()) if (job.grant === grant) void this.pipeline.cancel(job.id);
+    const now = Date.now();
+    if (grant && grant.revokedAt === undefined) grant.revokedAt = now;
+    for (const clip of this.clips.values()) {
+      if (clip.ownerId !== ownerId || clip.deletedAt !== undefined) continue;
+      clip.deletedAt = now;
+      this.clipDurations.delete(clip.id);
+      if (media) this.pendingMediaDeletion.add(clip.id);
+    }
+    for (const job of this.jobs.values()) {
+      if (job.ownerId === ownerId && job.deletedAt === undefined) job.deletedAt = now;
+    }
+    await this.pipeline.deleteUserData(ownerId, now);
+    if (media) {
+      await Promise.all([...this.pendingMediaDeletion].filter((id) => this.clips.get(id)?.ownerId === ownerId).map(async (id) => {
+        await media.hardDelete(id);
+        this.pendingMediaDeletion.delete(id);
+      }));
+    }
   }
 
   active(record: Owned) {
@@ -167,9 +182,12 @@ export class SandboxCoachStore implements CoachLifecycleStore {
   async presign(ownerId: string, grant: Grant, input: Parameters<InMemoryClipUploads["presign"]>[1], now: number) {
     const issued = await this.uploads.presign(ownerId, input, now);
     this.clips.set(issued.uploadId, { id: issued.uploadId, ownerId, grant, expiresAt: issued.expiresAt, grantUrl: issued.url });
-    if (!this.uploadBaseUrl) return issued;
-    const token = URL.parse(issued.url)?.searchParams.get("grant");
-    return token ? { ...issued, url: `${this.uploadBaseUrl}/${issued.uploadId}?grant=${token}` } : issued;
+    return issued;
+  }
+
+  uploadUrl(issued: Awaited<ReturnType<InMemoryClipUploads["presign"]>>) {
+    if (!this.uploadBaseUrl) return issued.url;
+    return `${this.uploadBaseUrl}/${issued.uploadId}${new URL(issued.url).search}`;
   }
 
   upload(id: string) { return this.uploads.upload(id); }
@@ -211,19 +229,5 @@ export class SandboxCoachStore implements CoachLifecycleStore {
     if (!job || job.deletedAt !== undefined) return;
     job.deletedAt = Date.now();
     void this.pipeline.cancel(id);
-  }
-
-  playbackFor(job: JobRecord) {
-    const now = Date.now();
-    for (const [url, grant] of this.playback) if (grant.expiresAt <= now) this.playback.delete(url);
-    const url = `https://sandbox-playback.invalid/clips/${job.uploadId}?grant=${randomUUID()}`;
-    const expiresAt = now + MAX_UPLOAD_GRANT_TTL_MS;
-    this.playback.set(url, { job, expiresAt });
-    return { playbackUrl: url, playbackExpiresAt: new Date(expiresAt).toISOString() };
-  }
-
-  canPlay(url: string, now = Date.now()) {
-    const playback = this.playback.get(url);
-    return !!playback && playback.expiresAt > now && this.activeJob(playback.job);
   }
 }

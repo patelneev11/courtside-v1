@@ -2,7 +2,7 @@ import "leaflet/dist/leaflet.css";
 import { useEffect, useRef, useState } from "react";
 import type { Map as LeafletMap, TileLayer } from "leaflet";
 
-type Location = { slug: string; name: string; latitude: number; longitude: number; sourceUrl?: string };
+type Location = { name: string; latitude: number; longitude: number; sourceUrl: string };
 
 export function PublicCourtsMap({ locations, onUnavailable }: { locations: readonly Location[]; onUnavailable: () => void }) {
   const container = useRef<HTMLDivElement>(null);
@@ -36,9 +36,9 @@ export function PublicCourtsMap({ locations, onUnavailable }: { locations: reado
     const { view, leaflet } = map;
     const pins = leaflet.featureGroup().addTo(view);
     const icon = leaflet.divIcon({ className: "cs-court-pin", iconSize: [44, 44] });
-    for (const { slug, name, latitude, longitude, sourceUrl } of locations) {
+    for (const { name, latitude, longitude, sourceUrl } of locations) {
       const link = document.createElement("a");
-      link.href = sourceUrl ?? `https://www.chicagoparkdistrict.com/parks-facilities/${encodeURIComponent(slug)}`;
+      link.href = sourceUrl;
       link.textContent = name;
       const marker = leaflet.marker([latitude, longitude], { icon, title: name }).bindPopup(link).addTo(pins);
       const pin = marker.getElement();

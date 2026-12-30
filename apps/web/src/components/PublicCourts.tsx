@@ -3,11 +3,24 @@
 import { Button, Input, Text } from "@courtside/ui/web";
 import { useCallback, useMemo, useState } from "react";
 import courts from "@/lib/chicago-public-courts.json";
-import { Panel } from "./Phase2";
+import { getPublicCourt, listPublicCourts, type PublicCourt } from "@/lib/public-courts";
+import { collect, Panel, useResource } from "./Phase2";
 import { PublicCourtsMap } from "./PublicCourtsMap";
 
 const parkDistrict = "https://www.chicagoparkdistrict.com";
 const pageSize = 12;
+const captureDate = "2026-12-29";
+const directory = courts.map((court) => ({
+  ...court, sourceUrl: `${parkDistrict}/parks-facilities/${encodeURIComponent(court.slug)}`,
+  verifiedAt: captureDate, facts: null as PublicCourt | null,
+}));
+const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+const filters = [
+  ["neighborhood", "Neighborhood"], ["surface", "Surface"], ["venueType", "Venue"], ["lit", "Lighting"],
+] as const;
+type Filter = (typeof filters)[number][0];
+const filterLabel = (key: Filter, value: string) => key === "lit" ? (value === "true" ? "Lights" : "No lights") :
+  key === "neighborhood" ? value : value.charAt(0).toUpperCase() + value.slice(1);
 const streetSuffixes: Record<string, string> = {
   street: "st", avenue: "ave", boulevard: "blvd", road: "rd", drive: "dr", place: "pl", parkway: "pkwy",
 };
@@ -18,18 +31,46 @@ function normalizeSearch(value: string) {
     .replace(/\s+/g, " ").trim();
 }
 
+function CourtDetails({ court }: { court: PublicCourt }) {
+  const detail = useResource(() => getPublicCourt(court.id), court.id);
+  const facts = detail.data ?? court;
+  const access = { free_walk_up: "Free walk-up", permit_required: "Permit required", reservation_required: "Reservation required" };
+  return <div className="cs-stack">
+    {detail.loading && <Text>Loading court details…</Text>}
+    {!!detail.error && <><Text>Additional court details couldn’t be loaded.</Text>
+      <Button variant="secondary" onPress={detail.retry}>Try again</Button></>}
+    <Text>{facts.courtCount} {facts.courtCount === 1 ? "court" : "courts"}</Text>
+    <Text>{facts.access ? access[facts.access] : "Access rules not listed."}</Text>
+    {facts.lightsOffLocalTime && <Text>Lights off at {facts.lightsOffLocalTime} local time.</Text>}
+    {detail.data && <Text>{!facts.liveStatus ? "No recent check-ins." : facts.liveStatus.isStale ? "Stale check-in report." :
+      `Recent check-in estimates: ${facts.liveStatus.openCourts} open, ${facts.liveStatus.waitMinutes} min wait; ${facts.liveStatus.surfaceCondition}.`}</Text>}
+  </div>;
+}
+
 export function PublicCourts() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
   const [view, setView] = useState<"map" | "list">("list");
   const [unavailable, setUnavailable] = useState(false);
+  const [selected, setSelected] = useState<string>();
+  const [applied, setApplied] = useState<Partial<Record<Filter, string>>>({});
+  const live = useResource(() => collect(listPublicCourts), "chicago");
   const mapFailed = useCallback(() => {
     setUnavailable(true);
     setView("list");
   }, []);
   const search = normalizeSearch(query);
-  const matching = useMemo(() => courts.filter(({ name, address }) =>
-    [name, address].some((field) => normalizeSearch(field).includes(search))), [search]);
+  const locations = useMemo(() => live.data ? live.data.map((court) => ({
+    slug: court.id, name: court.parkName, address: "", latitude: court.lat, longitude: court.lng,
+    sourceUrl: court.sourceUrl, verifiedAt: court.verifiedAt, facts: court,
+  })) : directory, [live.data]);
+  const choices = useMemo(() => filters.map(([key, label]) => ({
+    key, label, values: Array.from(new Set(locations.flatMap(({ facts }) =>
+      facts?.[key] != null ? [String(facts[key])] : []))).sort(),
+  })).filter(({ values }) => values.length), [locations]);
+  const matching = useMemo(() => locations.filter(({ name, address, facts }) =>
+    [name, address, facts?.neighborhood ?? ""].some((field) => normalizeSearch(field).includes(search)) &&
+    filters.every(([key]) => !applied[key] || String(facts?.[key]) === applied[key])), [applied, locations, search]);
 
   return <>
     <div className="cs-stack">
@@ -39,6 +80,18 @@ export function PublicCourts() {
     </div>
     <Panel>
       <Input label="Find a court" type="search" value={query} onChangeText={(value) => { setQuery(value); setLimit(pageSize); }} />
+      {choices.length > 0 && <div className="cs-cta" role="group" aria-label="Court filters">
+        {choices.map(({ key, label, values }) => <label key={key}>{label}{" "}
+          <select value={applied[key] ?? ""} onChange={(event) => { setApplied({ ...applied, [key]: event.target.value }); setLimit(pageSize); }}>
+            <option value="">Any</option>
+            {values.map((value) => <option key={value} value={value}>{filterLabel(key, value)}</option>)}
+          </select>
+        </label>)}
+      </div>}
+      {(query || Object.values(applied).some(Boolean)) && <div><Button variant="secondary" onPress={() => {
+        setQuery(""); setApplied({}); setLimit(pageSize);
+      }}>Clear filters</Button></div>}
+      {!live.data && <Text variant="caption">Showing the official Chicago Park District directory snapshot{live.loading ? " while checking the live directory" : ""}. Neighborhood, surface, venue and lighting filters require verified details.</Text>}
       <div role="status">{matching.length ? `${matching.length} ${matching.length === 1 ? "court location" : "court locations"}` : "No courts match your search."}</div>
       <div role="group" aria-label="Court view" className="cs-cta">
         <Button variant="secondary" aria-pressed={view === "list"} onPress={() => setView("list")}>List</Button>
@@ -47,9 +100,20 @@ export function PublicCourts() {
       {unavailable && <p role="alert">Map unavailable. Use the court directory below.</p>}
       {view === "map" && <PublicCourtsMap locations={matching} onUnavailable={mapFailed} />}
       {view === "list" && !!matching.length && <ul className="cs-court-directory" aria-label="Chicago public court locations">
-        {matching.slice(0, limit).map(({ slug, name, address }) => <li key={slug}>
-          <div><Text variant="label">{name}</Text>{address && <Text variant="caption">{address}</Text>}</div>
-          <a className="cs-link" href={`${parkDistrict}/parks-facilities/${encodeURIComponent(slug)}`} aria-label={`Park details for ${name}`}>Park details</a>
+        {matching.slice(0, limit).map(({ slug, name, address, sourceUrl, verifiedAt, latitude, longitude, facts }) => <li key={slug}>
+          <div>
+            <Text variant="label">{name}</Text>{address && <Text variant="caption">{address}</Text>}
+            {filters.map(([key]) => facts?.[key] != null && <Text key={key} variant="caption">{filterLabel(key, String(facts[key]))}</Text>)}
+            <Text variant="caption">Verified {date.format(new Date(verifiedAt))}</Text>
+          </div>
+          <div className="cs-cta">
+            <a className="cs-link" href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${latitude},${longitude}`)}`} aria-label={`Get directions to ${name}`}>Get directions</a>
+            <a className="cs-link" href={sourceUrl} aria-label={`Park details for ${name}`}>Park details</a>
+            {facts && <Button variant="secondary" aria-expanded={selected === slug} onPress={() => setSelected(selected === slug ? undefined : slug)}>
+              {selected === slug ? "Hide court details" : "View court details"}
+            </Button>}
+          </div>
+          {facts && selected === slug && <CourtDetails court={facts} />}
         </li>)}
       </ul>}
       {view === "list" && matching.length > limit && <div><Button variant="secondary" onPress={() => setLimit(limit + pageSize)}>Show more courts</Button></div>}
@@ -57,8 +121,9 @@ export function PublicCourts() {
     </Panel>
     <Panel>
       <Text variant="subheading">Court details and availability</Text>
-      <Text>Court counts, surfaces, and capacity limits aren’t listed in Courtside yet.</Text>
-      <Text>Live conditions and player check-ins aren’t available yet. Check the park’s official page before heading out.</Text>
+      {!live.data && <Text>Court counts, surfaces, and capacity limits aren’t listed in Courtside yet.</Text>}
+      <Text>{live.data ? "Capacity and submitting check-ins aren’t available yet. See court details for recent check-in estimates when available." :
+        "Live conditions and player check-ins aren’t available yet. Check the park’s official page before heading out."}</Text>
     </Panel>
     <Panel>
       <Text variant="subheading">Public court matchmaking</Text>

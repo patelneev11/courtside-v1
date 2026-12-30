@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { PublicCourts } from "@/components/PublicCourts";
 import snapshot from "@/lib/chicago-public-courts.json";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("includes only unique tennis facility coordinates in the official snapshot", () => {
   expect(snapshot).toHaveLength(127);
@@ -17,6 +17,10 @@ it("finds real Chicago park courts and does not present live activity as availab
   await userEvent.type(screen.getByRole("searchbox", { name: "Find a court" }), "abbott");
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" }).getAttribute("href"))
     .toBe("https://www.chicagoparkdistrict.com/parks-facilities/abbott-tennis-court");
+  expect(screen.getByRole("link", { name: "Get directions to Abbott Tennis Court" }).getAttribute("href"))
+    .toMatch(/^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=/);
+  expect(screen.getByText("Verified Dec 29, 2026")).toBeTruthy();
+  expect(screen.queryByLabelText("Surface")).toBeNull();
   expect(screen.queryByRole("link", { name: "Park details for Ada Tennis Court" })).toBeNull();
   expect(screen.getByText(/Live conditions and player check-ins aren’t available yet/)).toBeTruthy();
   expect(screen.getByText(/Court counts, surfaces, and capacity limits aren’t listed/)).toBeTruthy();
@@ -24,6 +28,28 @@ it("finds real Chicago park courts and does not present live activity as availab
   expect(screen.getByText(/similar playstyle and UTR or Courtside Elo isn’t available yet/)).toBeTruthy();
   await userEvent.type(screen.getByRole("searchbox"), " no-result");
   expect(screen.getByRole("status").textContent).toBe("No courts match your search.");
+});
+
+it("uses the directory contract and encoded detail route for verified live facts", async () => {
+  const court = {
+    id: "test/identifier", parkName: "Court from the API", neighborhood: "Example neighborhood", lat: 41.9, lng: -87.6,
+    courtCount: 3, surface: "clay", venueType: "outdoor", lit: true, access: "free_walk_up",
+    lightsOffLocalTime: "21:00", verifiedAt: "2026-12-30T12:00:00Z", liveStatus: null,
+    sourceUrl: "https://www.chicagoparkdistrict.com/parks-facilities/official-source",
+  };
+  const fetchCourt = vi.fn(async (path: string) => Response.json(path.includes("?") ? { items: [court], nextCursor: null } : court));
+  vi.stubGlobal("fetch", fetchCourt);
+  const user = userEvent.setup();
+  render(<PublicCourts />);
+  await screen.findByText("Court from the API");
+  expect(fetchCourt).toHaveBeenCalledWith("/api/v1/public-courts?city=chicago", expect.anything());
+  for (const [label, value] of [["Neighborhood", court.neighborhood], ["Surface", court.surface], ["Venue", court.venueType], ["Lighting", "true"]]) {
+    await user.selectOptions(screen.getByLabelText(label), value);
+  }
+  expect(screen.getByText("Verified Dec 30, 2026")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "View court details" }));
+  expect(fetchCourt).toHaveBeenCalledWith("/api/v1/public-courts/test%2Fidentifier", expect.anything());
+  expect(await screen.findByText("No recent check-ins.")).toBeTruthy();
 });
 
 it("finds abbreviated street addresses when the query spells out the suffix", async () => {

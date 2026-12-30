@@ -47,9 +47,22 @@ const receiptLifetimeMs = 24 * 60 * 60 * 1000;
 export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => number) {
   return async (
     ctx: Context, input: unknown, execute: (scope: string) => Reply | Promise<Reply>,
-    options: { limited?: boolean; authorize?: (replay?: Reply) => void | Promise<void>;
-      referenceOnly?: boolean; restore?: (receipt: Reply) => Promise<Reply>; rateLimit?: (actor: string) => number } = {},
+    options: { limited?: boolean; unkeyed?: boolean; authorize?: (replay?: Reply) => void | Promise<void>;
+      referenceOnly?: boolean; restore?: (receipt: Reply) => Promise<Reply | undefined>; rateLimit?: (actor: string) => number } = {},
   ) => {
+    const admit = () => {
+      if (!options.limited) return;
+      const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
+      if (retry) {
+        ctx.response.setHeader("Retry-After", retry);
+        throw new ApiError("RATE_LIMITED");
+      }
+    };
+    if (options.unkeyed) {
+      await options.authorize?.();
+      admit();
+      return execute("");
+    }
     const key = ctx.request.headers["idempotency-key"];
     if (typeof key !== "string" || !key.length || key.length > 255) throw new ApiError("VALIDATION_ERROR");
     const now = Date.now();
@@ -67,15 +80,13 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
           throw new ApiError("IDEMPOTENCY_CONFLICT");
         }
         if (!receipt.response) throw new ApiError("IDEMPOTENCY_IN_PROGRESS");
-        return store.atomic && options.restore ? options.restore(receipt.response) : receipt.response;
+        if (!options.restore || (options.referenceOnly && !store.atomic)) return receipt.response;
+        const restored = await options.restore(receipt.response);
+        if (restored) return restored;
+        admit();
+        return execute(scope);
       }
-      if (options.limited) {
-        const retry = (options.rateLimit ?? rateLimit)(ctx.actor.id);
-        if (retry) {
-          ctx.response.setHeader("Retry-After", retry);
-          throw new ApiError("RATE_LIMITED");
-        }
-      }
+      admit();
       const reservation = store.saveReceipt(scope, { fingerprint, expiresAt: now + receiptLifetimeMs });
       if (reservation) await reservation;
       try {
@@ -95,16 +106,16 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
 }
 export type Mutate = ReturnType<typeof mutations>;
 
-type SortKey = [number, string];
 export function paginator(secret: string) {
   const key = createHash("sha256").update("courtside-phase-pagination\0").update(secret).digest();
-  return <T>(
-    rows: T[], sortKey: (row: T) => SortKey, direction: 1 | -1,
+  return <T, K extends [number, ...unknown[]] = [number, string]>(
+    rows: T[], sortKey: (row: T) => K, ordering: 1 | -1 | ((a: K, b: K) => number),
     binding: unknown[], page: { cursor?: string; limit: number },
   ) => {
     const aad = Buffer.from(JSON.stringify(binding));
-    const compare = (a: SortKey, b: SortKey) => direction * (a[0] - b[0]) || a[1].localeCompare(b[1]);
-    let after: SortKey | undefined;
+    const compare = typeof ordering === "function" ? ordering
+      : (a: K, b: K) => ordering * (a[0] - b[0]) || String(a[1]).localeCompare(String(b[1]));
+    let after: K | undefined;
     if (page.cursor) {
       try {
         const raw = Buffer.from(page.cursor, "base64url");
@@ -112,7 +123,7 @@ export function paginator(secret: string) {
         const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
         decipher.setAAD(aad);
         decipher.setAuthTag(raw.subarray(12, 28));
-        after = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString()) as SortKey;
+        after = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString()) as K;
       } catch {
         throw new ApiError("VALIDATION_ERROR");
       }

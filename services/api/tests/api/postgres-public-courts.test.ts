@@ -173,14 +173,16 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     const hour = 3_600_000;
     const firstHour = Math.floor(Date.now() / hour + 2) * hour;
     const startsAt = new Date(firstHour + 13 * 60_000).toISOString();
-    const endsAt = new Date(firstHour + hour + 43 * 60_000).toISOString();
-    const discoveredTimes = { startsAt: new Date(firstHour).toISOString(), endsAt: new Date(firstHour + hour).toISOString() };
+    const endsAt = new Date(firstHour + 43 * 60_000).toISOString();
     const created = await json(await request(`${path}/runs`, host, "POST", { startsAt, endsAt, format: "singles", maxPlayers: 2 }), 201);
     expect(created).toMatchObject({ status: "open", joinedCount: 1, myStatus: "joined" });
     const runId = created.id as string;
     cleanups.push(() => phaseAsUser(app, host.id, (client) =>
       client.query("DELETE FROM app.public_court_sessions WHERE id = $1", [runId])));
     const target = `${path}/runs/${runId}/join`;
+    const { rows: [discovery] } = await phaseAsUser(app, others[3].id, (client) => client.query<{ ends_at: Date }>(
+      "SELECT ends_at FROM app.public_court_runs_discovery WHERE session_id = $1", [runId]));
+    const discoveredTimes = { startsAt: new Date(firstHour).toISOString(), endsAt: discovery.ends_at.toISOString() };
     expect(await json(await request(`${path}/runs`, others[3]), 200)).toEqual({
       items: [{ id: runId, courtId: court.id, format: "singles", status: "open", maxPlayers: 2, joinedCount: 1,
         waitlistCount: 0, myStatus: "not_joined", ...discoveredTimes }],

@@ -1,6 +1,6 @@
 "use client";
 
-import { Alert, Button, Card, Input, Text, useTheme } from "@courtside/ui/web";
+import { Alert, Button, Card, Input, Logo, Text, useTheme } from "@courtside/ui/web";
 import { minTouchTarget, spacing, typeScale } from "@courtside/ui/tokens";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -9,6 +9,8 @@ import { AuthError, signIn, signUp, type Role } from "@/lib/auth";
 import { focusHeading } from "@/lib/focus";
 import { DateField } from "./DateField";
 import { ErrorAlert, Screen, visuallyHidden } from "./Screen";
+import { SignInTennis } from "./SignInTennis";
+import styles from "./sign-in.module.css";
 
 const copy = {
   "sign-up": {
@@ -83,6 +85,10 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const loading = status.kind === "loading";
   const disabled = loading || !hydrated;
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [passwordFocused, setPasswordFocused] = useState(false);
+  const [passwordEditing, setPasswordEditing] = useState(false);
+  const [pop, setPop] = useState(false);
 
   function validate(): Errors {
     const address = email.trim();
@@ -142,6 +148,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (loading) return;
+    if (!isSignUp) setPop(true);
     const invalid = validate();
     const firstInvalid = fields.find((field) => invalid[field]);
     setSubmitted(true);
@@ -168,6 +175,7 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
       const code = error instanceof AuthError ? error.code : "UNKNOWN";
       if (code === "INVALID_CREDENTIALS") {
         setPassword("");
+        setPasswordVisible(false);
         setSubmitted(false);
         setRejected(true);
       }
@@ -175,6 +183,70 @@ export function AuthForm({ mode }: { mode: keyof typeof copy }) {
       setStatus(error instanceof TypeError ? { kind: "offline" } : { kind: "error", code });
     }
   }
+
+  if (!isSignUp) return <div className={styles.page}>
+    <SignInTennis sitting={passwordEditing || (passwordFocused && !passwordVisible)} disabled={disabled} />
+    <main><div className={styles.panel}>
+      <div className={styles.brand}>
+        <span className={styles["emblem-tile"]}><Logo variant="emblem" size="lg" /></span>
+        <span className={styles.wordmark}>courtside</span>
+      </div>
+      <h1>{text.title}</h1>
+      <p className={styles.lede}>{text.body}</p>
+      <ErrorAlert id={errorId} message={errorMessage} />
+      <div role="status" style={visuallyHidden}>{loading && text.busy}</div>
+      <form ref={form} noValidate method="post" onSubmit={onSubmit}>
+        <div className={`${styles.field} ${errors.email ? styles.invalid : ""}`}>
+          <label htmlFor={`${errorId}-email`}>Email</label>
+          <div className={styles.control}>
+            <input id={`${errorId}-email`} name="email" type="email" autoComplete="username" required disabled={disabled}
+              value={email} onChange={(event) => setEmail(event.target.value)}
+              aria-invalid={!!errors.email || undefined} aria-describedby={errors.email ? `${errorId}-email-error` : undefined} />
+          </div>
+          {errors.email && <p role="alert" className={styles.error} id={`${errorId}-email-error`}>{errors.email}</p>}
+        </div>
+        <div className={`${styles.field} ${errors.password || rejected ? styles.invalid : ""}`}>
+          <label htmlFor={`${errorId}-password`}>Password</label>
+          <div className={styles.control} onFocus={() => setPasswordFocused(true)}
+            onBlur={(event) => {
+              if (event.currentTarget.contains(event.relatedTarget)) return;
+              setPasswordFocused(false);
+              setPasswordVisible(false);
+              setPasswordEditing(false);
+            }}>
+            <input id={`${errorId}-password`} name="password" type={passwordVisible ? "text" : "password"}
+              autoComplete="current-password" autoCapitalize="off" spellCheck={false} required disabled={disabled}
+              value={password} onFocus={() => setPasswordVisible(false)}
+              onChange={(event) => { setPassword(event.target.value); setRejected(false); setPasswordEditing(true); }}
+              aria-invalid={!!errors.password || undefined} aria-describedby={errors.password ? `${errorId}-password-error` : undefined} />
+            <button className={styles.toggle} type="button" disabled={disabled} aria-controls={`${errorId}-password`}
+              aria-label={passwordVisible ? "Hide typed characters" : "Show typed characters"}
+              onMouseDown={(event) => { if (passwordFocused) event.preventDefault(); }}
+              onClick={() => { setPasswordVisible(!passwordVisible); setPasswordEditing(false); }}>{passwordVisible ? "Hide" : "Show"}</button>
+          </div>
+          {errors.password && <p role="alert" className={styles.error} id={`${errorId}-password-error`}>{errors.password}</p>}
+        </div>
+        <button type="submit" disabled={disabled} className={`${styles.submit} ${pop ? styles.pop : ""}`}
+          onAnimationEnd={() => setPop(false)}>
+          {loading ? `${text.busy}…` : status.kind === "offline" ? "Try again" : "Ace it"}
+        </button>
+      </form>
+      {process.env.NODE_ENV !== "production" && <>
+        <div className={styles.divider}>or</div>
+        <button type="button" disabled className={styles.google} aria-describedby={`${errorId}-google`}>
+        <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.9-6.9C35.9 2.4 30.5 0 24 0 14.6 0 6.5 5.4 2.6 13.2l8 6.2C12.4 13.7 17.7 9.5 24 9.5z"/>
+          <path fill="#4285F4" d="M47 24.6c0-1.6-.2-3.1-.4-4.6H24v9h12.9c-.6 3-2.3 5.5-4.8 7.2l7.7 6c4.5-4.2 7.2-10.4 7.2-17.6z"/>
+          <path fill="#FBBC05" d="M10.5 28.6A14.5 14.5 0 0 1 9.7 24c0-1.6.3-3.1.8-4.6l-8-6.2A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8z"/>
+          <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.7-6c-2.2 1.5-4.9 2.3-8.2 2.3-6.3 0-11.6-4.2-13.5-9.9l-8 6.2C6.5 42.6 14.6 48 24 48z"/>
+        </svg>
+        Continue with Google
+        </button>
+        <p className={styles.note} id={`${errorId}-google`}>Google sign-in is coming soon.</p>
+      </>}
+      <div className={styles.foot}>{text.prompt} <Link className={styles.link} href={text.href}>{text.linkLabel}</Link></div>
+    </div></main>
+  </div>;
 
   return (
     <Screen title={text.title} body={text.body}>

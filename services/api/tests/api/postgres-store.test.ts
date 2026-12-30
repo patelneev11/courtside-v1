@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { Pool } from "pg";
 import { afterAll, expect, it, describe } from "vitest";
 import { createApiServer } from "../../src/app.js";
+import { hashSessionToken } from "../../src/auth/session.js";
 import { createCourtsideAuthAdapter } from "../../src/db/adapter.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 import { EmailAlreadyExists } from "../../src/db/types.js";
@@ -25,17 +26,242 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
   const app = new Pool({ connectionString: TEST_APP_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const service = new Pool({ connectionString: TEST_SERVICE_DATABASE_URL, connectionTimeoutMillis: 2000 });
   const store = new PostgresAuthStore(auth, app, service);
+  const sandboxStore = new PostgresAuthStore(auth, app, service, true);
   const suffix = randomUUID();
   const email = `player-${suffix}@example.test`;
   const otherEmail = `Other-${suffix}@Example.test`;
   const sessionEmail = `session-${suffix}@example.test`;
   const rejectedEmail = `rejected-${suffix}@example.test`;
+  const googleEmail = `google-${suffix}@example.test`;
+  const googleOtherEmail = `google-other-${suffix}@example.test`;
+  const completionEmail = `google-complete-${suffix}@example.test`;
+
+  async function googleSchema() {
+    const { rows: [schema] } = await auth.query(
+      `SELECT (SELECT count(*) = 2 FROM pg_attribute WHERE NOT attisdropped
+               AND attrelid = 'app.users'::regclass AND attname IN ('terms_version', 'accepted_terms_at')) AS terms,
+              EXISTS (
+                SELECT 1 FROM pg_constraint WHERE conrelid = 'app.sessions'::regclass
+                  AND confrelid = 'app.accounts'::regclass AND convalidated
+                  AND pg_get_constraintdef(oid) LIKE
+                    'FOREIGN KEY (oauth_account_id, user_id) REFERENCES %accounts(id, user_id)% ON DELETE CASCADE%'
+              ) AS cascade`,
+    );
+    return { ...schema, ready: schema.terms && schema.cascade };
+  }
 
   afterAll(async () => {
     try {
-      await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [[email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail]]);
+      await auth.query("DELETE FROM app.users WHERE lower(email) = ANY($1)", [
+        [email, otherEmail.toLowerCase(), sessionEmail, rejectedEmail, googleEmail, googleOtherEmail, completionEmail],
+      ]);
     } finally {
       await Promise.all([auth.end(), app.end(), service.end()]);
+    }
+  });
+
+  it("persists Google registration atomically and consumes state once across concurrent requests", async () => {
+    const registration = { role: "player", name: null, passwordHash: null, isMinor: true } as const;
+    const now = new Date();
+    const expiry = new Date(Date.now() + 60_000);
+    const state = createHash("sha256").update(suffix).digest("hex");
+    const pendingHash = createHash("sha256").update(`pending:${suffix}`).digest("hex");
+    const revokedHash = createHash("sha256").update(`revoked:${suffix}`).digest("hex");
+    const google = { subject: suffix, pendingHash, expiresAt: expiry };
+    try {
+      const input = { ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, google,
+        terms: { version: "v1", acceptedAt: now } };
+      await store.revokeGoogleRegistration(revokedHash, expiry);
+      await expect(store.register({ ...input, google: { ...google, pendingHash: revokedHash } }))
+        .rejects.toMatchObject({ code: "PENDING_TOKEN_INVALID" });
+      expect(await store.getUserByEmail(googleEmail)).toBeNull();
+      expect((await Promise.all([store.consumeGoogleState(state, expiry), store.consumeGoogleState(state, expiry)]))
+        .filter(Boolean)).toHaveLength(1);
+      if (!(await googleSchema()).ready) {
+        await expect(store.register(input)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+        expect(await store.getUserByEmail(googleEmail)).toBeNull();
+        expect(await store.getUserByAccount("google", suffix)).toBeNull();
+        expect((await auth.query("SELECT 1 FROM app.verification_tokens WHERE token = $1", [pendingHash])).rowCount).toBe(0);
+        return;
+      }
+      const registrations = await Promise.allSettled([store.register(input), store.register(input)]);
+      expect(registrations).toEqual(expect.arrayContaining([
+        { status: "fulfilled", value: expect.objectContaining({ email: googleEmail }) },
+        { status: "rejected", reason: expect.objectContaining({ code: "PENDING_TOKEN_INVALID" }) },
+      ]));
+      expect(await store.getUserByAccount("google", suffix)).toMatchObject({ email: googleEmail, emailVerified: now });
+      expect(await store.getUserByEmail(googleEmail)).toMatchObject({ passwordHash: null, isMinor: true, ageScreenedAt: now });
+      expect(await store.getUserByEmail(googleEmail)).not.toHaveProperty("dateOfBirth");
+      const { rows: [acceptance] } = await auth.query(
+        `SELECT terms_version AS version, accepted_terms_at AS "acceptedAt" FROM app.users WHERE email = $1`, [googleEmail],
+      );
+      expect(acceptance).toEqual(input.terms);
+      const account = await store.getUserByAccount("google", suffix);
+      expect(await store.getPlayerProfile(account!.id)).toBeNull();
+      await expect(store.register({ ...input, email: googleOtherEmail, google: { ...google, pendingHash: `${pendingHash}2` } }))
+        .rejects.toBeInstanceOf(EmailAlreadyExists);
+      expect(await store.getUserByEmail(googleOtherEmail)).toBeNull();
+    } finally {
+      await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[state, pendingHash, revokedHash]]);
+    }
+  });
+
+  it("requires migration 0007 including the validated session cascade for Google registration and linked sign-in over HTTP", async () => {
+    const sub = `complete-${suffix}`;
+    const aud = "android-client";
+    const termsVersion = "v1";
+    let nonce: string;
+    const server = createApiServer({
+      store, origin: "http://127.0.0.1", authSecret: randomBytes(32).toString("hex"), googleTermsVersion: termsVersion,
+      googleOAuthCredentialKey: randomBytes(32).toString("base64url"),
+      googleOAuth: {
+        config: { mobile: { idTokenAudiences: { android: aud } } },
+        exchangeCode: async () => { throw new Error("Unexpected code exchange"); },
+        verifyIdToken: async () => {
+          const iat = Math.floor(Date.now() / 1000);
+          return { iss: "https://accounts.google.com", aud, sub, nonce, iat, exp: iat + 600,
+            email: completionEmail, email_verified: true };
+        },
+      },
+    });
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("No test server port");
+      const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${address.port}/api/v1/auth/google/${path}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      const mobile = { mode: "id_token", platform: "android" };
+      async function signIn() {
+        const start = await post("mobile/start", mobile);
+        expect(start.status).toBe(200);
+        ({ nonce } = await start.json());
+        return post("mobile", { ...mobile, nonce, idToken: "provider-token" });
+      }
+      const pending = await signIn();
+      expect(pending.status).toBe(202);
+      const { pendingToken } = await pending.json();
+      const migrated = (await googleSchema()).ready;
+      const startedAt = Date.now();
+      const response = await post("complete", { transport: "bearer", pendingToken, role: "player", dateOfBirth: "1990-01-01",
+        acceptedTerms: true, termsVersion });
+      if (!migrated) {
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({ error: { code: "SERVICE_UNAVAILABLE" } });
+        expect(await store.getUserByEmail(completionEmail)).toBeNull();
+        expect(await store.getUserByAccount("google", sub)).toBeNull();
+        const linked = await store.register({ email: completionEmail, name: null, role: "player", isMinor: false, passwordHash: "fixture" });
+        await store.linkAccount({ userId: linked.id, providerAccountId: sub, provider: "google", type: "oauth" });
+        const issued = await signIn();
+        expect(issued.status).toBe(503);
+        expect(await issued.json()).toMatchObject({ error: { code: "SERVICE_UNAVAILABLE" } });
+        expect((await auth.query("SELECT 1 FROM app.sessions WHERE user_id = $1", [linked.id])).rowCount).toBe(0);
+        expect((await auth.query("SELECT 1 FROM app.verification_tokens WHERE identifier = $1",
+          [`courtside:google:session:${hashSessionToken(sub)}`])).rowCount).toBe(0);
+        return;
+      }
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ transport: "bearer", accessToken: expect.any(String) });
+      const { rows: [consent] } = await auth.query(
+        "SELECT terms_version, accepted_terms_at FROM app.users WHERE email = $1", [completionEmail],
+      );
+      expect(consent.terms_version).toBe(termsVersion);
+      expect(consent.accepted_terms_at.getTime()).toBeGreaterThanOrEqual(startedAt);
+      expect(consent.accepted_terms_at.getTime()).toBeLessThanOrEqual(Date.now());
+      expect((await signIn()).status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("does not move a Google link between accounts and revokes only its sessions on legacy and migrated schemas", async () => {
+    const subject = `link-${suffix}`;
+    const input = { name: null, role: "player", isMinor: false, passwordHash: null } as const;
+    const addresses = [`first-${googleOtherEmail}`, `second-${googleOtherEmail}`];
+    const expires = new Date(Date.now() + 60_000);
+    const token = () => randomBytes(32).toString("base64url");
+    const marker = `courtside:google:session:${hashSessionToken(subject)}`;
+    const schema = await googleSchema();
+    const sessionStore = schema.ready ? store : sandboxStore;
+    try {
+      const accounts = await Promise.all(addresses.map((email) => store.register({ ...input, email })));
+      const sessions = await Promise.all(accounts.map(({ id }) => store.createSession({ userId: id, expires, sessionToken: token() })));
+      const attached = await Promise.all(accounts.map(({ id }, i) => store.attachGoogleSubject(id, subject, sessions[i].sessionToken)));
+      expect(attached.filter(Boolean)).toHaveLength(1);
+      const [winner, other] = attached[0] ? sessions : [...sessions].reverse();
+      expect(await store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).toBe(true);
+      expect(await store.attachGoogleSubject(other.userId, subject, other.sessionToken)).toBe(false);
+      expect(await store.getUserByAccount("google", subject)).toMatchObject({ id: winner.userId });
+      await expect(sessionStore.createSession({ ...other, sessionToken: token() }, subject))
+        .rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      const { rows: [link] } = await auth.query(
+        "SELECT id FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1", [subject],
+      );
+      const first = await sessionStore.createSession({ ...winner, sessionToken: token() }, subject);
+      const { rows: [provenance] } = await auth.query(
+        `SELECT to_jsonb(s) ->> 'oauth_account_id' AS account,
+                EXISTS (SELECT FROM app.verification_tokens v WHERE v.identifier = $1 AND v.token = s.session_token) AS marked
+         FROM app.sessions s WHERE session_token = $2`, [marker, hashSessionToken(first.sessionToken)],
+      );
+      expect(provenance).toEqual(schema.cascade
+        ? { account: link.id, marked: false }
+        : { account: null, marked: true });
+      const legacy = await store.createSession({ ...winner, sessionToken: token() });
+      await auth.query("INSERT INTO app.verification_tokens (identifier, token, expires) VALUES ($1, $2, $3)",
+        [marker, hashSessionToken(legacy.sessionToken), expires]);
+      const independentSubject = `other-${subject}`;
+      expect(await store.attachGoogleSubject(winner.userId, independentSubject, winner.sessionToken)).toBe(true);
+      const independent = await sessionStore.createSession({ ...winner, sessionToken: token() }, independentSubject);
+      for (const unlinkFirst of [false, true]) {
+        expect(await store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).toBe(true);
+        const prior = await sessionStore.createSession({ ...winner, sessionToken: token() }, subject);
+        const racing = { ...winner, sessionToken: token() };
+        const signIn = () => sessionStore.createSession(racing, subject);
+        const unlink = () => store.unlinkAccount("google", subject);
+        const settled = await Promise.allSettled(unlinkFirst ? [unlink(), signIn()] : [signIn(), unlink()]);
+        expect(settled[unlinkFirst ? 0 : 1].status).toBe("fulfilled");
+        const issued = settled[unlinkFirst ? 1 : 0];
+        if (issued.status === "rejected") expect(issued.reason).toMatchObject({ code: "UNAUTHENTICATED" });
+        expect(await store.getSessionAndUser(prior.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(racing.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(first.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(legacy.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(winner.sessionToken)).not.toBeNull();
+        expect(await store.getSessionAndUser(other.sessionToken)).not.toBeNull();
+        expect(await store.getSessionAndUser(independent.sessionToken)).not.toBeNull();
+        await expect(sessionStore.createSession({ ...winner, sessionToken: token() }, subject)).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      }
+      await store.unlinkAccount("google", independentSubject);
+      await store.deleteSession(winner.sessionToken);
+      await expect(store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      expect(await store.getUserByAccount("google", subject)).toBeNull();
+    } finally {
+      await auth.query("DELETE FROM app.verification_tokens WHERE identifier = $1", [marker]);
+      await auth.query("DELETE FROM app.users WHERE email = ANY($1)", [addresses]);
+    }
+  });
+
+  it("binds mobile nonces and atomically rejects concurrent code, nonce and token replays", async () => {
+    const binding = "courtside:google:mobile:ios:pkce";
+    const expiry = new Date(Date.now() + 60_000);
+    const [nonce, otherNonce, code, token] = ["nonce", "other", "code", "token"].map((use) =>
+      createHash("sha256").update(`${suffix}:${use}`).digest("hex"));
+    try {
+      await store.createGoogleMobileNonce(binding, nonce, expiry);
+      expect(await store.checkGoogleMobileNonce("courtside:google:mobile:android:pkce", nonce, code)).toBe(false);
+      const checks = await Promise.all([store.checkGoogleMobileNonce(binding, nonce, code),
+        store.checkGoogleMobileNonce(binding, nonce, code)]);
+      expect(checks.sort()).toEqual([false, true]);
+      const uses = await Promise.all([store.consumeGoogleMobileNonce(binding, nonce, token, expiry),
+        store.consumeGoogleMobileNonce(binding, nonce, token, expiry)]);
+      expect(uses.sort()).toEqual([false, true]);
+      expect(await store.checkGoogleMobileNonce(binding, nonce)).toBe(false);
+      await store.createGoogleMobileNonce(binding, otherNonce, expiry);
+      expect(await store.checkGoogleMobileNonce(binding, otherNonce, code)).toBe(false);
+      expect(await store.consumeGoogleMobileNonce(binding, otherNonce, token, expiry)).toBe(false);
+    } finally {
+      await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[nonce, otherNonce, code, token]]);
     }
   });
 

@@ -597,6 +597,7 @@ svg { display:block; max-width:100% }
 .court-match-status { margin:0 0 9px; color:var(--sub) }
 .court-match-list { list-style:none; padding:0; margin:0; display:grid; gap:8px }
 .court-match-list .listing { display:grid; grid-template-columns:minmax(0,1fr) auto; min-height:0; gap:5px 12px; padding:13px 16px }
+.court-match-list .listing[hidden] { display:none }
 .court-match-list h4 { margin:0; font-size:18px; font-weight:800; letter-spacing:-.025em }
 .court-match-tags { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:5px }
 .court-match .capacity { align-self:start; margin-top:1px; color:var(--pine); background:var(--cream); border-color:transparent; letter-spacing:0 }
@@ -758,8 +759,17 @@ svg { display:block; max-width:100% }
             <div class="court-match-intro">
               <p class="label">Match finder</p>
               <h4>Find your next hit.</h4>
-              <p>Choose a playstyle or enter a rating to filter the sample sessions.</p>
+              <p>Search by court or filter the sample sessions by surface, playstyle, or rating.</p>
             </div>
+            <label class="court-match-field court-match-style">Search courts
+              <input type="search" name="court" placeholder="Court name">
+            </label>
+            <label class="court-match-field court-match-style">Surface
+              <select name="surface">
+                <option value="">Any surface</option>
+                <option value="hard">Outdoor hard</option>
+              </select>
+            </label>
             <label class="court-match-field court-match-style">Playstyle
               <select name="style">
                 <option value="">Any playstyle</option>
@@ -778,17 +788,17 @@ svg { display:block; max-width:100% }
           <div>
             <p class="court-match-status label" id="court-match-status" role="status">Showing 3 sample sessions.</p>
             <ul class="court-match-list" id="court-match-list" role="list" aria-label="Sample court sessions">
-              <li class="listing" data-style="all-court" data-utr="4,6" data-elo="1200,1450">
+              <li class="listing" data-surface="hard" data-style="all-court" data-utr="4,6" data-elo="1200,1450">
                 <h4>Waveland Tennis Courts</h4><strong class="court-tag capacity num">2/4 Open</strong>
                 <div class="court-match-tags"><span class="court-tag">Public park</span><span class="court-tag">Outdoor hard</span><span class="court-tag">Dry · nets taut</span></div>
                 <p class="muted">All-court doubles · <span class="num">UTR 4–6</span> · <span class="num">Elo 1,200–1,450</span></p>
               </li>
-              <li class="listing" data-style="baseliner" data-utr="6,8" data-elo="1450,1700">
+              <li class="listing" data-surface="hard" data-style="baseliner" data-utr="6,8" data-elo="1450,1700">
                 <h4>Oz Park Tennis Courts</h4><strong class="court-tag capacity full num">4/4 Full</strong>
                 <div class="court-match-tags"><span class="court-tag">Public park</span><span class="court-tag">Outdoor hard</span><span class="court-tag">Dry · clear lines</span></div>
                 <p class="muted">Aggressive baseliner doubles · <span class="num">UTR 6–8</span> · <span class="num">Elo 1,450–1,700</span></p>
               </li>
-              <li class="listing" data-style="counterpuncher" data-utr="3,5" data-elo="1050,1280">
+              <li class="listing" data-surface="hard" data-style="counterpuncher" data-utr="3,5" data-elo="1050,1280">
                 <h4>Oz Park Tennis Courts</h4><strong class="court-tag capacity num">1/2 Open</strong>
                 <div class="court-match-tags"><span class="court-tag">Public park</span><span class="court-tag">Outdoor hard</span><span class="court-tag">Slightly damp</span></div>
                 <p class="muted">Counterpuncher singles · <span class="num">UTR 3–5</span> · <span class="num">Elo 1,050–1,280</span></p>
@@ -1302,24 +1312,31 @@ svg { display:block; max-width:100% }
     const [low, high] = range.split(",").map(Number);
     return Number(value) >= low && Number(value) <= high;
   }
-  function showMatches(style = "", utr = "", elo = "") {
+  function showMatches() {
+    const filters = new FormData(form);
+    const court = filters.get("court").trim().toLowerCase();
+    const surface = filters.get("surface");
+    const style = filters.get("style");
     let count = 0;
     cards.forEach(card => {
-      const shown = (!style || card.dataset.style === style)
-        && inRange(utr, card.dataset.utr) && inRange(elo, card.dataset.elo);
+      const shown = card.querySelector("h4").textContent.toLowerCase().includes(court)
+        && (!surface || card.dataset.surface === surface)
+        && (!style || card.dataset.style === style)
+        && inRange(filters.get("utr"), card.dataset.utr) && inRange(filters.get("elo"), card.dataset.elo);
       card.hidden = !shown;
       if (shown) count++;
     });
     status.textContent = count
       ? `Showing ${count} sample session${count === 1 ? "" : "s"}.`
-      : "No sample sessions match these filters. Try a different playstyle or clear a rating.";
+      : "No sample sessions match these filters. Try changing or clearing a filter.";
   }
+  form.addEventListener("input", showMatches);
+  form.addEventListener("change", showMatches);
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const ratings = new FormData(form);
-    showMatches(ratings.get("style"), ratings.get("utr"), ratings.get("elo"));
+    showMatches();
   });
-  form.addEventListener("reset", () => showMatches());
+  form.addEventListener("reset", () => queueMicrotask(showMatches));
 })();
 </script>
 </body>

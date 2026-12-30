@@ -13,8 +13,10 @@ it("serves the public landing at the root with a direct product sign-in link", a
 
 it("includes the reference’s labeled Public Courts matchmaking demo", () => {
   const landing = new DOMParser().parseFromString(readFileSync("public/marketing.html", "utf8"), "text/html");
-  const feature = landing.querySelector("#book #public-courts");
+  const feature = landing.querySelector("#play #public-courts");
   expect(feature?.querySelector("h3")?.textContent).toBe("Public Courts & matchmaking.");
+  expect(feature?.textContent).toContain("Interactive Chicago preview");
+  expect(feature?.textContent).toContain("not live court or player data");
   expect(feature?.querySelector("#court-match-status")?.textContent).toBe("Showing 6 sample sessions.");
   expect(feature?.querySelector("#court-match-form")).not.toBeNull();
 });

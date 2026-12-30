@@ -1,6 +1,23 @@
 import type { ClipAnalysisJob } from "@courtside/ai-coach";
+import { z } from "zod";
+
+const offsetMs = z.number().int().nonnegative();
+const coordinate = z.number().min(0).max(1);
+export const legacyClipHudSchema = z.object({
+  durationMs: z.number().int().positive(),
+  frames: z.array(z.object({
+    offsetMs,
+    points: z.array(z.object({ landmark: z.string().min(1), x: coordinate, y: coordinate })).max(64),
+    angles: z.array(z.object({ joint: z.string().min(1), degrees: z.number().min(0).max(360) })).max(32),
+    racketHeadSpeedMps: z.number().nonnegative().nullable(),
+  })).max(3600),
+  markers: z.array(z.object({ offsetMs, phase: z.enum(["unit_turn", "contact", "follow_through"]) })).max(256),
+}).refine(({ durationMs, frames, markers }) =>
+  frames.every((frame, i) => frame.offsetMs < durationMs && (!i || frames[i - 1].offsetMs < frame.offsetMs)) &&
+  markers.every((marker) => marker.offsetMs < durationMs));
 
 export function hud(durationMs: number, result: ClipAnalysisJob["result"]) {
+  if (result?.hud) return result.hud;
   const frames = new Map<number, {
     offsetMs: number; points: { landmark: string; x: number; y: number }[];
     angles: { joint: string; degrees: number }[]; racketHeadSpeedMps: number | null;

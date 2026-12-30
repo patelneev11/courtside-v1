@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { AccountRecord, AuthStore } from "../db/types.js";
@@ -9,24 +9,25 @@ import { loginCsrfCookieName, matchesCsrfToken, openLoginCsrfToken } from "./ses
 
 const stateCookie = "__Host-courtside-google-oauth";
 const pendingCookie = "__Host-courtside-google-pending";
-const stateMaxAge = 600;
-const pendingMaxAge = 900;
+const credentialMaxAge = 600;
+const pendingTokenMaxLength = 2048;
 const randomToken = () => randomBytes(32).toString("base64url");
 const nonce = z.string().min(1).max(256);
 const name = z.string().trim().min(1).max(100).refine((value) => !value.includes("\0"));
 const code = z.string().min(1).max(2048);
 const mobileInput = z.discriminatedUnion("mode", [
-  z.strictObject({ mode: z.literal("id_token"), idToken: z.string().min(1).max(8192), nonce }),
+  z.strictObject({ mode: z.literal("id_token"), idToken: z.string().min(1).max(4096), nonce }),
   z.strictObject({
     mode: z.literal("pkce"), code, codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
-    redirectUri: z.string().max(2048).pipe(z.url()), nonce: nonce.optional(),
+    redirectUri: z.string().refine((value) => !/[\s\p{Cc}]/u.test(value) && z.url().safeParse(value).success),
+    nonce: nonce.optional(),
   }),
 ]);
 const completion = {
   role: z.enum(["player", "coach"]), dateOfBirth: z.iso.date(), acceptedTerms: z.literal(true),
-  termsVersion: z.string().optional(), name: name.optional(),
+  termsVersion: z.string().max(64).optional(), name: z.string().max(120).refine((value) => !value.includes("\0")).optional(),
 };
-const pendingToken = z.string().min(1).max(4096);
+const pendingToken = z.string().min(1).max(pendingTokenMaxLength);
 const completionInput = z.discriminatedUnion("transport", [
   z.strictObject({ ...completion, transport: z.literal("cookie"), pendingToken: pendingToken.optional() }),
   z.strictObject({ ...completion, transport: z.literal("bearer"), pendingToken }),
@@ -37,7 +38,7 @@ const statePayload = z.object({
 const profilePayload = z.object({
   sub: z.string().regex(/^[!-~]{1,255}$/), email, name: name.nullable(), image: z.string().nullable(),
 });
-const pendingPayload = profilePayload.extend({ jti: z.string(), exp: z.int() });
+const pendingPayload = profilePayload.extend({ exp: z.int() });
 const claimsPayload = z.object({
   iss: z.enum(["accounts.google.com", "https://accounts.google.com"]), aud: z.string(), exp: z.int(),
   sub: profilePayload.shape.sub, email, email_verified: z.boolean().optional(),
@@ -64,7 +65,7 @@ function safeReturnTo(params: URLSearchParams, origin: string) {
   if (!values.length) return "/";
   const [returnTo] = values;
   const isUnsafe = (value: string) => !value.startsWith("/") || value.startsWith("//") || /[\\\p{Cc}]/u.test(value);
-  if (values.length !== 1 || returnTo.length > 512 || isUnsafe(returnTo)) throw new ApiError("VALIDATION_ERROR");
+  if (values.length !== 1 || returnTo.length > 2048 || isUnsafe(returnTo)) throw new ApiError("VALIDATION_ERROR");
   try {
     const path = decodeURIComponent(returnTo.split(/[?#]/, 1)[0]);
     const url = new URL(returnTo, origin);
@@ -73,7 +74,7 @@ function safeReturnTo(params: URLSearchParams, origin: string) {
       || url.origin !== origin || /^\/api(?:\/|$)/i.test(normalizedPath)) {
       throw new ApiError("VALIDATION_ERROR");
     }
-    return url.pathname + url.search + url.hash;
+    return returnTo;
   } catch {
     throw new ApiError("VALIDATION_ERROR");
   }
@@ -83,20 +84,24 @@ function flowCookie(key: string, value: string, maxAge: number) {
   return `${key}=${value}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
 }
 
-function signature(kind: string, body: string, secret: string) {
-  return createHmac("sha256", secret).update(`courtside:google:${kind}:${body}`).digest("base64url");
+function seal(kind: string, payload: object, key: Buffer) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(kind));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload)), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64url");
 }
 
-function seal(kind: string, payload: object, secret: string) {
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return `${body}.${signature(kind, body, secret)}`;
-}
-
-function open<T extends { exp: number }>(kind: string, token: string | undefined, secret: string, schema: z.ZodType<T>) {
-  const parts = token && token.length <= 4096 && /^([\w-]+)\.([\w-]{43})$/.exec(token);
-  if (!parts || !matchesCsrfToken(parts[2], signature(kind, parts[1], secret))) return;
+function open<T extends { exp: number }>(kind: string, token: string | undefined, key: Buffer, schema: z.ZodType<T>) {
+  if (!token || token.length > 4000 || !/^[\w-]+$/.test(token)) return;
   try {
-    const result = schema.safeParse(JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")));
+    const raw = Buffer.from(token, "base64url");
+    if (raw.length <= 28 || raw.toString("base64url") !== token) return;
+    const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+    decipher.setAAD(Buffer.from(kind));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    const payload = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]);
+    const result = schema.safeParse(JSON.parse(payload.toString("utf8")));
     if (result.success && result.data.exp > Date.now()) return result.data;
   } catch {
     return;
@@ -140,6 +145,8 @@ export function googleRoutes({
   store, webOrigin, authSecret, oauth, readJson, isTrustedOrigin, requireCsrf,
   issueSession, sessionCookie, sessionMaxAge, bootstrapCookie, json,
 }: Options) {
+  const credentialKey = createHash("sha256").update("courtside-google-oauth\0").update(authSecret).digest();
+
   function redirectToWeb(response: ServerResponse, path: string) {
     return redirect(response, new URL(path, webOrigin).href);
   }
@@ -181,11 +188,11 @@ export function googleRoutes({
   }
 
   function createPending(profile: Profile, transport: Transport) {
-    const exp = Date.now() + pendingMaxAge * 1000;
-    return {
-      token: seal(`pending:${transport}`, { ...profile, jti: randomToken(), exp }, authSecret),
-      expiresAt: new Date(exp),
-    };
+    const exp = Date.now() + credentialMaxAge * 1000;
+    const kind = `pending:${transport}`;
+    const token = seal(kind, { ...profile, exp }, credentialKey);
+    return { token: token.length <= pendingTokenMaxLength ? token
+      : seal(kind, { ...profile, name: null, image: null, exp }, credentialKey), expiresAt: new Date(exp) };
   }
 
   async function completeRegistration(request: IncomingMessage, response: ServerResponse) {
@@ -199,12 +206,12 @@ export function googleRoutes({
       throw new ApiError("CSRF_INVALID");
     }
     const token = transport === "cookie" ? cookieToken(request, pendingCookie) : input.pendingToken;
-    const pending = open(`pending:${transport}`, token, authSecret, pendingPayload);
+    const pending = open(`pending:${transport}`, token, credentialKey, pendingPayload);
     if (!pending || !token) throw new ApiError("PENDING_TOKEN_INVALID");
     const now = new Date();
     const isMinor = signupIsMinor(input.dateOfBirth, input.role, now);
     const account = await store.register({
-      name: input.name ?? pending.name, email: pending.email, image: pending.image, passwordHash: null,
+      name: input.name?.trim() || pending.name, email: pending.email, image: pending.image, passwordHash: null,
       emailVerified: now, ageScreenedAt: now, isMinor, role: input.role,
       google: { subject: pending.sub, pendingHash: createHash("sha256").update(token).digest("hex"), expiresAt: new Date(pending.exp) },
     });
@@ -232,8 +239,9 @@ export function googleRoutes({
       const state = randomToken();
       const nonce = randomToken();
       const codeVerifier = randomToken();
-      const value = seal("state", { state, nonce, codeVerifier, returnTo, exp: Date.now() + stateMaxAge * 1000 }, authSecret);
-      response.setHeader("Set-Cookie", flowCookie(stateCookie, value, stateMaxAge));
+      const value = seal("state", { state, nonce, codeVerifier, returnTo, exp: Date.now() + credentialMaxAge * 1000 }, credentialKey);
+      if (value.length > 4000) throw new ApiError("VALIDATION_ERROR");
+      response.setHeader("Set-Cookie", flowCookie(stateCookie, value, credentialMaxAge));
       const authorization = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       authorization.search = new URLSearchParams({
         client_id: config.clientId, redirect_uri: config.redirectUri, response_type: "code", scope: "openid email profile",
@@ -244,7 +252,7 @@ export function googleRoutes({
     }
 
     if (route === "callback") {
-      const flow = open("state", cookieToken(request, stateCookie), authSecret, statePayload);
+      const flow = open("state", cookieToken(request, stateCookie), credentialKey, statePayload);
       const states = params.getAll("state");
       if (!flow || states.length !== 1 || !matchesCsrfToken(states[0], flow.state)
         || !await store.consumeGoogleState(createHash("sha256").update(flow.state).digest("hex"), new Date(flow.exp))) {
@@ -263,10 +271,8 @@ export function googleRoutes({
         response.appendHeader("Set-Cookie", sessionCookie(sessionToken, sessionMaxAge));
         return redirectToWeb(response, flow.returnTo);
       }
-      response.appendHeader("Set-Cookie", flowCookie(pendingCookie, createPending(profile, "cookie").token, pendingMaxAge));
-      const completionPath = "/auth/google/complete";
-      return redirectToWeb(response, flow.returnTo === "/" ? completionPath
-        : `${completionPath}?returnTo=${encodeURIComponent(flow.returnTo)}`);
+      response.appendHeader("Set-Cookie", flowCookie(pendingCookie, createPending(profile, "cookie").token, credentialMaxAge));
+      return redirectToWeb(response, "/auth/google/complete");
     }
 
     if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("VALIDATION_ERROR");
@@ -277,6 +283,7 @@ export function googleRoutes({
     let audiences = config.mobileClientIds;
     if (input.mode === "pkce") {
       const { code, codeVerifier, redirectUri } = input;
+      if (!config.mobileRedirectUris.includes(redirectUri)) throw new ApiError("VALIDATION_ERROR");
       const scheme = new URL(redirectUri).protocol;
       const nativeClientId = audiences.find((id) => id !== config.clientId
         && scheme === `${id.split(".").reverse().join(".").toLowerCase()}:`);

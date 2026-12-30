@@ -178,6 +178,10 @@ export class PostgresAuthStore implements AuthStore {
     return this.transaction((client) => this.recordGoogleUse(client, "courtside:google:used-state", stateHash, expires));
   }
 
+  async revokeGoogleRegistration(pendingHash: string, expires: Date) {
+    await this.transaction((client) => this.recordGoogleUse(client, "courtside:google:used-registration", pendingHash, expires));
+  }
+
   private async recordGoogleUse(client: PoolClient, identifier: string, hash: string, expires: Date) {
     await client.query("DELETE FROM app.verification_tokens WHERE identifier = $1 AND expires <= now()", [identifier]);
     const inserted = await client.query(

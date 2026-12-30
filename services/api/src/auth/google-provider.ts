@@ -8,6 +8,7 @@ type GoogleConfig = {
   clientSecret: string;
   redirectUri: string;
   mobileClientIds: string[];
+  mobileRedirectUris: string[];
 };
 export type GoogleOAuth = {
   config: GoogleConfig;
@@ -35,6 +36,7 @@ export function createGoogleOAuth(
     clientId, clientSecret,
     redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || new URL("/api/v1/auth/google/callback", origin).href,
     mobileClientIds: [...new Set([clientId, ...mobileClientIds])],
+    mobileRedirectUris: splitList(env.GOOGLE_MOBILE_REDIRECT_URIS),
   };
   let keys = new Map<string, KeyObject>();
   let fetchedAt = 0;

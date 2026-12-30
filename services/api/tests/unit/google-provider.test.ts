@@ -23,14 +23,16 @@ describe("Google provider", () => {
     expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_ID: "" })).toBeUndefined();
     expect(createGoogleOAuth(origin, env)?.config).toMatchObject({
       clientId: env.GOOGLE_CLIENT_ID, redirectUri: `${origin}/api/v1/auth/google/callback`,
-      mobileClientIds: [env.GOOGLE_CLIENT_ID],
+      mobileClientIds: [env.GOOGLE_CLIENT_ID], mobileRedirectUris: [],
     });
     expect(createGoogleOAuth(origin, { ...env,
       GOOGLE_OAUTH_REDIRECT_URI: "https://web.example.test/api/v1/auth/google/callback",
       GOOGLE_MOBILE_CLIENT_IDS: " native-ios, native-android ",
+      GOOGLE_MOBILE_REDIRECT_URIS: " com.example.ios:/oauth, com.example.android:/oauth ",
     })?.config).toMatchObject({
       redirectUri: "https://web.example.test/api/v1/auth/google/callback",
       mobileClientIds: [env.GOOGLE_CLIENT_ID, "native-ios", "native-android"],
+      mobileRedirectUris: ["com.example.ios:/oauth", "com.example.android:/oauth"],
     });
   });
 

@@ -51,19 +51,25 @@ auth is unaffected. Completion requires a previously issued pending credential.
 Register `GOOGLE_OAUTH_REDIRECT_URI` with Google (defaults to
 `AUTH_URL`'s origin plus `/api/v1/auth/google/callback`). The Web client starts
 at `GET /api/v1/auth/google/start` with an optional same-origin relative
-`returnTo` path (defaults to `/`), and Google returns to
+`returnTo` path (defaults to `/`, maximum 2048 characters). It must start with
+a single slash, stay on the same origin, and contain no backslashes or control
+characters. Google returns to
 `GET /api/v1/auth/google/callback`.
 When Web proxies the API, start OAuth and set `GOOGLE_OAUTH_REDIRECT_URI`
 on the same Web origin so the browser sends the host-only transaction cookie
-(`__Host-courtside-google-oauth`). The callback redirects on that origin,
+(`__Host-courtside-google-oauth`). The transaction cookie is authenticated and
+encrypted; it expires within 10 minutes and the state is single-use. The
+callback redirects on that origin,
 which must match `AUTH_URL`'s origin or an entry in `CORS_ORIGINS`.
 
 `POST /api/v1/auth/google/mobile` accepts `{ mode: "id_token", idToken, nonce }`
 or `{ mode: "pkce", code, codeVerifier, redirectUri, nonce? }`. Use
 `GOOGLE_MOBILE_CLIENT_IDS` to configure additional, comma-separated token
-audiences alongside the web client ID. Google checks the redirect URI as part
-of code exchange; a reverse-client-ID URI scheme selects the corresponding
-configured native client, otherwise the exchange uses the web client ID.
+audiences alongside the web client ID. PKCE requires an exact match in the
+comma-separated `GOOGLE_MOBILE_REDIRECT_URIS` allowlist (empty by default).
+The API rejects unlisted URIs with `400 VALIDATION_ERROR` before contacting
+Google. A reverse-client-ID URI scheme selects the corresponding configured
+native client, otherwise the exchange uses the web client ID.
 
 Existing Google links are resolved by Google subject. Automatic email linking
 requires a Google-verified email matching an already-verified Courtside email.
@@ -75,7 +81,12 @@ The browser redirects to `/auth/google/complete` with
 `__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
 `X-CSRF-Token` from `GET /api/v1/auth/csrf` and its matching cookie. Mobile
 receives `202 pending_registration` and submits `transport: "bearer"` and
-the returned `pendingToken`. Successful completion returns `201 LoginResult`.
+the returned `pendingToken`. Both transports use encrypted pending credentials
+that expire within 10 minutes, can be revoked, and are consumed atomically
+with account creation. Successful completion returns `201 LoginResult`.
+The API uses the date of birth only to screen for eligibility; it never logs or
+stores it. Players aged 13–17 start without a public profile, public
+participation, or shared location.
 
 ### Local PostgreSQL 16 dev startup
 

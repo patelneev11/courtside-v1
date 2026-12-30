@@ -49,9 +49,14 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     const expiry = new Date(Date.now() + 60_000);
     const state = createHash("sha256").update(suffix).digest("hex");
     const pendingHash = createHash("sha256").update(`pending:${suffix}`).digest("hex");
+    const revokedHash = createHash("sha256").update(`revoked:${suffix}`).digest("hex");
     const google = { subject: suffix, pendingHash, expiresAt: expiry };
     try {
       const input = { ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, google };
+      await store.revokeGoogleRegistration(revokedHash, expiry);
+      await expect(store.register({ ...input, google: { ...google, pendingHash: revokedHash } }))
+        .rejects.toMatchObject({ code: "PENDING_TOKEN_INVALID" });
+      expect(await store.getUserByEmail(googleEmail)).toBeNull();
       const registrations = await Promise.allSettled([store.register(input), store.register(input)]);
       expect(registrations).toEqual(expect.arrayContaining([
         { status: "fulfilled", value: expect.objectContaining({ email: googleEmail }) },
@@ -59,6 +64,9 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       ]));
       expect(await store.getUserByAccount("google", suffix)).toMatchObject({ email: googleEmail, emailVerified: now });
       expect(await store.getUserByEmail(googleEmail)).toMatchObject({ passwordHash: null, isMinor: true, ageScreenedAt: now });
+      expect(await store.getUserByEmail(googleEmail)).not.toHaveProperty("dateOfBirth");
+      const account = await store.getUserByAccount("google", suffix);
+      expect(await store.getPlayerProfile(account!.id)).toBeNull();
       await expect(store.register({ ...registration, email: googleOtherEmail, google: { ...google, pendingHash: `${pendingHash}2` } }))
         .rejects.toBeInstanceOf(EmailAlreadyExists);
       expect(await store.getUserByEmail(googleOtherEmail)).toBeNull();
@@ -70,7 +78,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       expect((await Promise.all([store.consumeGoogleState(state, expiry), store.consumeGoogleState(state, expiry)]))
         .filter(Boolean)).toHaveLength(1);
     } finally {
-      await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[state, pendingHash]]);
+      await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[state, pendingHash, revokedHash]]);
     }
   });
 

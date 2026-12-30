@@ -117,6 +117,12 @@ export class MemoryAuthStore implements AuthStore {
     return true;
   }
 
+  async revokeGoogleRegistration(pendingHash: string, expires: Date) {
+    if (expires.getTime() > Date.now() && !this.googleRegistrations.has(pendingHash)) {
+      this.googleRegistrations.set(pendingHash, expires.getTime());
+    }
+  }
+
   async unlinkAccount(provider: string, accountId: string) {
     this.accounts.delete(JSON.stringify([provider, accountId]));
   }

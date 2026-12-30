@@ -49,6 +49,7 @@ export interface AuthStore {
   linkAccount(account: AdapterAccount): Promise<void>;
   linkGoogleAccount(userId: string, email: string, subject: string): Promise<boolean>;
   consumeGoogleState(stateHash: string, expires: Date): Promise<boolean>;
+  revokeGoogleRegistration(pendingHash: string, expires: Date): Promise<void>;
   unlinkAccount(provider: string, accountId: string): Promise<void>;
   getAccount(userId: string): Promise<AccountRecord | null>;
   updateAccount(userId: string, input: AccountUpdate): Promise<AccountRecord | null>;

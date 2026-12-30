@@ -30,10 +30,11 @@ interface CvOptions {
 }
 
 export interface LocalCvClipProviderOptions extends CvOptions {
+  allowedRoot: string;
   resolveVideoPath: (uploadId: string) => Promise<ResolvedVideo | null> | ResolvedVideo | null;
 }
 
-type ResolvedVideo = string | { path: string; contentType: string };
+type ResolvedVideo = { path: string; contentType: string };
 
 export interface AnalyzeClipVideoOptions extends CvOptions {
   videoPath?: string | null;
@@ -47,18 +48,21 @@ async function withStagedVideo<T>(
   video: ResolvedVideo | null | undefined, allowedRoot: string | undefined, signal: AbortSignal,
   analyze: (path: string) => Promise<T>,
 ): Promise<T> {
-  const { path, contentType } = typeof video === 'string' ? { path: video, contentType: undefined } : video ?? {};
-  if (!path?.trim()) throw new ProviderError('no_video_uploaded', false);
+  if (video == null) throw new ProviderError('no_video_uploaded', false);
+  const { path, contentType } = video;
   const invalid = () => new ProviderError('invalid_video', false);
+  if (typeof path !== 'string' || !path.trim() || typeof contentType !== 'string' || !contentType ||
+    typeof allowedRoot !== 'string' || !isAbsolute(allowedRoot)) throw invalid();
   if (/^(?:[a-z][a-z\d+.-]*:|#EXTM3U)/i.test(path.trim())) throw invalid();
   const absolute = resolve(path);
-  const root = allowedRoot === undefined ? undefined : resolve(allowedRoot);
-  const withinRoot = (candidate: string) => {
-    if (!root) return true;
-    const rel = relative(root, candidate);
-    return !!rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
-  };
-  if (!withinRoot(absolute)) throw invalid();
+  const root = resolve(allowedRoot);
+  const rel = relative(root, absolute);
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw invalid();
+  try {
+    if (!(await lstat(root)).isDirectory() || await realpath(root) !== root) throw invalid();
+  } catch {
+    throw invalid();
+  }
   let directory: string | undefined;
   try {
     const ancestors: string[] = [];
@@ -87,7 +91,7 @@ async function withStagedVideo<T>(
         ogv: ['video/ogg'],
         avi: ['video/x-msvideo', 'video/avi'],
       };
-      if (contentType !== undefined && !containerTypes[extension].includes(contentType)) throw invalid();
+      if (!containerTypes[extension].includes(contentType)) throw invalid();
       signal.throwIfAborted();
       directory = await mkdtemp(join(tmpdir(), 'courtside-cv-job-'));
       staged = join(directory, `clip.${extension}`);
@@ -124,7 +128,7 @@ async function withStagedVideo<T>(
 
 async function bounded<T>(
   { signal, timeoutMs = CLIP_ATTEMPT_TIMEOUT_MS }: AnalyzeClipVideoOptions,
-  operation: (signal: AbortSignal) => Promise<T>,
+  operation: (signal: AbortSignal, untilAborted: <R>(promise: Promise<R>) => Promise<R>) => Promise<T>,
 ): Promise<T> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > CLIP_ATTEMPT_TIMEOUT_MS) {
     throw new ProviderError('provider_timeout', true);
@@ -137,10 +141,14 @@ async function bounded<T>(
   if (combined.aborted) throw failure();
   let listener: ReturnType<typeof addAbortListener> | undefined;
   try {
-    return await Promise.race([
-      new Promise<never>((_, reject) => { listener = addAbortListener(combined, () => reject(failure())); }),
-      operation(combined),
-    ]);
+    const result = await operation(combined, (promise) => Promise.race([
+      new Promise<never>((_, reject) => { listener = addAbortListener(combined, () => reject(failure())); }), promise,
+    ]));
+    combined.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (combined.aborted) throw failure();
+    throw error;
   } finally {
     listener?.[Symbol.dispose]();
   }
@@ -161,20 +169,29 @@ async function runAnalyzer(
   ];
   const stdout = await new Promise<string>((fulfill, reject) => {
     let aborted = false;
+    let completed: { error: Error | null; output: string } | undefined;
+    let closed = false;
+    const finish = () => {
+      if (!closed || !completed) return;
+      listener[Symbol.dispose]();
+      if (completed.error || aborted) reject(new ProviderError('analyzer_unavailable', false));
+      else fulfill(completed.output);
+    };
     const child = execFile(pythonBin, args, {
       killSignal: 'SIGKILL', maxBuffer: MAX_CV_PROVIDER_RESULT_BYTES,
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         PYTHONDONTWRITEBYTECODE: '1',
+        COURTSIDE_CV_SUPERVISED: '1',
         COURTSIDE_POSE_MODEL_PATH: modelPath ? resolve(modelPath) : process.env.COURTSIDE_POSE_MODEL_PATH,
       },
     }, (error, output) => {
-      listener[Symbol.dispose]();
-      if (error || aborted) reject(new ProviderError('analyzer_unavailable', false));
-      else fulfill(output);
+      completed = { error, output };
+      finish();
     });
     const listener = addAbortListener(signal, () => { aborted = true; child.kill('SIGKILL'); });
+    child.once('close', () => { closed = true; finish(); });
   });
   let decoded: unknown;
   try {
@@ -203,7 +220,8 @@ export async function analyzeClipVideo(options: AnalyzeClipVideoOptions): Promis
 > {
   const { videoPath, contentType } = options;
   if (!videoPath?.trim()) return emptyJarvisHudState();
-  const video = contentType === undefined ? videoPath : { path: videoPath, contentType };
+  if (!contentType) throw new ProviderError('invalid_video', false);
+  const video = { path: videoPath, contentType };
   return bounded(options, (signal) => withStagedVideo(video, options.allowedRoot, signal,
     (path) => runAnalyzer(options, path, signal)));
 }
@@ -214,8 +232,8 @@ export class LocalCvClipProvider implements ClipProvider {
   constructor(private readonly options: LocalCvClipProviderOptions) {}
 
   analyze(input: ProviderInput) {
-    return bounded(input, async (signal) => {
-      const source = await this.options.resolveVideoPath(input.clip.uploadId);
+    return bounded(input, async (signal, untilAborted) => {
+      const source = await untilAborted(Promise.resolve(this.options.resolveVideoPath(input.clip.uploadId)));
       const { statedInjuries } = readUntrusted(input.untrustedData);
       const { providerResult } = await withStagedVideo(source, this.options.allowedRoot, signal, (path) => runAnalyzer(
         { ...this.options, statedInjuriesCount: statedInjuries.length }, path, signal, input.clip.durationMs,

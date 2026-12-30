@@ -1,12 +1,17 @@
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import signal
 import stat
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
+import time
 
 from decoder_sandbox import limit_resources, restrict_files
 
@@ -15,6 +20,7 @@ MODEL_SHA256 = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
 MAX_DURATION_MS = 60_000
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_FRAMES = 3600
+MAX_TIMEOUT_MS = 90_000
 MIN_ANALYSIS_FPS = 5
 MIN_CONFIDENCE = 0.5
 PHASES = ("unit_turn", "contact", "follow_through")
@@ -93,13 +99,25 @@ def open_video(path):
     return capture
 
 
-def video_frames(capture, fps, duration):
+def check_deadline(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise AnalysisError("provider_timeout")
+
+
+def video_frames(capture, fps, duration, deadline=None):
     start_pts = None
     previous = -1
     for index in range(MAX_FRAMES + 1):
+        check_deadline(deadline)
         ok, image = capture.read()
+        check_deadline(deadline)
         if not ok:
             return
+        height, width = image.shape[:2]
+        if min(height, width) <= 0:
+            raise AnalysisError("invalid_video")
+        if max(height, width) > 3840 or width * height > 3840 * 2160:
+            raise AnalysisError("video_limit_exceeded")
         if index == MAX_FRAMES:
             raise AnalysisError("video_limit_exceeded")
         pts = capture.get(cv2.CAP_PROP_POS_MSEC)
@@ -117,7 +135,7 @@ def video_frames(capture, fps, duration):
         yield elapsed, image
 
 
-def detect_frames(path, model, max_fps, clip_duration):
+def detect_frames(path, model, max_fps, clip_duration, deadline=None):
     capture = open_video(path)
     try:
         fps = capture.get(cv2.CAP_PROP_FPS)
@@ -143,13 +161,16 @@ def detect_frames(path, model, max_fps, clip_duration):
             num_poses=1,
         )
         with vision.PoseLandmarker.create_from_options(options) as detector:
-            for timestamp, image in video_frames(capture, fps, clip_duration or MAX_DURATION_MS):
+            for timestamp, image in video_frames(capture, fps, clip_duration or MAX_DURATION_MS, deadline):
+                if image.shape[:2] != (height, width):
+                    raise AnalysisError("invalid_video")
                 ratio = min(1, 960 / max(image.shape[:2]))
                 if ratio < 1:
                     image = cv2.resize(image, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
                 rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
                 detector_time = max(round(timestamp), detector_time + 1)
                 result = detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), detector_time)
+                check_deadline(deadline)
                 points, world, scores = {}, {}, {}
                 if result.pose_landmarks:
                     for index, name in COCO_LANDMARKS.items():
@@ -347,8 +368,8 @@ def biomechanics(angles, events):
     return result
 
 
-def analyze(path, model, max_fps, injuries, clip_duration):
-    frames, duration, source_fps, width, height = detect_frames(path, model, max_fps, clip_duration)
+def analyze(path, model, max_fps, injuries, clip_duration, deadline=None):
+    frames, duration, source_fps, width, height = detect_frames(path, model, max_fps, clip_duration, deadline)
     fps = min(120.0, len(frames) * 1000 / duration)
     detected = [frame.confidence for frame in frames if frame.points]
     if not detected:
@@ -394,6 +415,41 @@ def analyze(path, model, max_fps, injuries, clip_duration):
     return {"jarvisHud": hud}, source_fps, frames
 
 
+def supervise(args):
+    def interrupted(_signal, _frame):
+        raise AnalysisError("provider_aborted")
+
+    with ExitStack() as cleanup:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            cleanup.callback(signal.signal, sig, signal.signal(sig, interrupted))
+        command = [sys.executable, str(Path(__file__).resolve()), "--video", args.video,
+                   "--stated-injuries-count", str(args.stated_injuries_count), "--timeout-ms", str(args.timeout_ms)]
+        for flag in ("max_fps", "clip_duration_ms"):
+            value = getattr(args, flag)
+            if value is not None:
+                command.extend(("--" + flag.replace("_", "-"), str(value)))
+        staged_video = staged_images = None
+        if args.render_hud:
+            directory = Path(cleanup.enter_context(TemporaryDirectory(dir=args.render_hud.parent)))
+            staged_video = directory / args.render_hud.name
+            command.extend(("--render-hud", str(staged_video)))
+        if args.render_screenshots:
+            args.render_screenshots.mkdir(parents=True, exist_ok=True)
+            staged_images = Path(cleanup.enter_context(TemporaryDirectory(dir=args.render_screenshots)))
+            command.extend(("--render-screenshots", str(staged_images)))
+        result = subprocess.run(command, env={**os.environ, "COURTSIDE_CV_SUPERVISED": "1",
+                                                "PYTHONDONTWRITEBYTECODE": "1"},
+                                stdout=subprocess.PIPE, timeout=args.timeout_ms / 1000, check=True)
+        payload = json.loads(result.stdout)
+        if "jarvisHud" in payload:
+            if staged_video:
+                os.replace(staged_video, args.render_hud)
+            if staged_images:
+                for image in staged_images.glob("*.png"):
+                    os.replace(image, args.render_screenshots / image.name)
+        sys.stdout.buffer.write(result.stdout)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--video", required=True)
@@ -402,10 +458,11 @@ def main():
     parser.add_argument("--clip-duration-ms", type=int)
     parser.add_argument("--render-hud", type=Path)
     parser.add_argument("--render-screenshots", type=Path)
+    parser.add_argument("--timeout-ms", type=int, default=MAX_TIMEOUT_MS)
     args = parser.parse_args()
     if args.max_fps is not None and not MIN_ANALYSIS_FPS <= args.max_fps <= 120:
         parser.error("--max-fps must be between 5 and 120 for stroke analysis")
-    if not 0 <= args.stated_injuries_count <= 10 or (
+    if not 1 <= args.timeout_ms <= MAX_TIMEOUT_MS or not 0 <= args.stated_injuries_count <= 10 or (
         args.clip_duration_ms is not None and args.clip_duration_ms < 1
     ):
         parser.error("invalid analysis limits")
@@ -413,6 +470,10 @@ def main():
     if args.render_hud and args.render_hud.resolve() == path.resolve():
         parser.error("render output must not overwrite source clip")
     try:
+        if os.environ.get("COURTSIDE_CV_SUPERVISED") != "1":
+            supervise(args)
+            return
+        deadline = time.monotonic() + args.timeout_ms / 1000
         if "://" in args.video or args.video.lstrip().startswith("#EXTM3U"):
             raise AnalysisError("invalid_video")
         limit_resources()
@@ -439,13 +500,16 @@ def main():
         from mediapipe.tasks.python.core import mediapipe_c_bindings
         mediapipe_c_bindings.load_raw_library()
         restrict_files((path, model, "/dev/urandom"), output_dirs)
-        payload, source_fps, frames = analyze(path, model, args.max_fps, args.stated_injuries_count, args.clip_duration_ms)
+        payload, source_fps, frames = analyze(path, model, args.max_fps, args.stated_injuries_count,
+                                             args.clip_duration_ms, deadline)
         if args.render_hud or args.render_screenshots:
             render(path, source_fps, payload["jarvisHud"], frames, args.render_hud, args.render_screenshots,
-                   open_video, video_frames)
+                   open_video, lambda capture, fps, duration: video_frames(capture, fps, duration, deadline))
         print(json.dumps(payload, allow_nan=False, separators=(",", ":")))
     except AnalysisError as error:
         print(json.dumps({"error": str(error)}))
+    except subprocess.TimeoutExpired:
+        print(json.dumps({"error": "provider_timeout"}))
     except Exception as error:
         print(f"Pose analyzer failed ({type(error).__name__})", file=sys.stderr)
         print(json.dumps({"error": "analyzer_unavailable"}))

@@ -62,15 +62,21 @@ The decoder accepts local regular files, with 50 MiB, 60-second, 4K-area and 3,6
 it applies seccomp network restrictions, Landlock file restrictions and OS resource limits before decoding.
 It analyzes every decoded frame. Optional `--max-fps` / `maxFps` (5–120) rejects sources over the
 specified rate rather than resampling. Sources below 5 FPS return `insufficient_frame_rate`.
+Decoded dimensions are checked on every frame before resizing or pose inference. The CLI
+supervises its decoder with a 90-second wall-clock limit (`--timeout-ms` to shorten it), kills
+and reaps it on timeout, and removes private export staging directories before returning.
+Supervise the CLI process with your service manager in production; killing the supervisor itself
+with SIGKILL prevents it from running cleanup.
 
 - Inject `LocalCvClipProvider` into the existing worker. The server-owned
   `resolveVideoPath(uploadId)` must return only a local file materialized from the verified upload,
-  never a request-supplied path. Configure `allowedRoot` for the server-owned staging area and return
+  never a request-supplied path. Supply an absolute, server-owned `allowedRoot` and return
   `{ path, contentType }` to check the verified MIME type against the file signature. The provider
   copies the clip into its own private temporary directory and removes it after the child exits.
   Do not fall back to `MockClipProvider` for absent video.
 - `analyzeClipVideo` is a lower-level analyzer for a clip whose access and processing consent the
-  caller has already checked. It returns `no_video_uploaded` for an absent path; the worker adapter
+  caller has already checked. For present clips, it also requires an absolute `allowedRoot` and
+  verified `contentType`. It returns `no_video_uploaded` for an absent path; the worker adapter
   instead fails with `no_video_uploaded`. Missing pose or sufficient stroke evidence also fails closed.
 - `toOpenApiClipHud` projects the exact `cv_v1` fields: video metadata, indexed COCO pose frames,
   timestamped stroke phases and biomechanics, plus legacy `durationMs`, `frames` and `markers`.

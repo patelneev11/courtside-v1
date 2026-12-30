@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import {
   analyzeClipVideo, checkCapacity, clipHudSchema, InMemoryJobStore, InMemoryQueue,
@@ -23,7 +24,7 @@ function context(subject = config.subject) {
   });
   const queue = new InMemoryQueue({ maxReceiveCount: 2, visibilityTimeoutSeconds: 1 });
   const deps = {
-    store, queue, workerId: 'eval', provider: new LocalCvClipProvider({ resolveVideoPath }),
+    store, queue, workerId: 'eval', provider: new LocalCvClipProvider({ allowedRoot: tmpdir(), resolveVideoPath }),
     retryBackoffMs: 1000, onEvent: vi.fn(),
   };
   return { store, deps, queue, resolveVideoPath };

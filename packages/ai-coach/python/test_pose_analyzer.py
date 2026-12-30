@@ -77,7 +77,7 @@ class AdrContractTest(unittest.TestCase):
 
             def read(self):
                 self.timestamp = next(self.timestamps, None)
-                return self.timestamp is not None, "image"
+                return self.timestamp is not None, np.zeros((1, 1, 3), dtype=np.uint8)
 
             def get(self, _):
                 return self.timestamp
@@ -90,6 +90,39 @@ class AdrContractTest(unittest.TestCase):
             self.assertEqual(list(pose_analyzer.video_frames(Capture([]), 30, 300)), [])
             with self.assertRaisesRegex(pose_analyzer.AnalysisError, "video_limit_exceeded"):
                 list(pose_analyzer.video_frames(Capture(range(3601)), 30, 60_000))
+
+    def test_rejects_bad_dimensions_on_a_later_decoded_frame(self):
+        for shape, reason in (((0, 1, 3), "invalid_video"), ((1, 3841, 3), "video_limit_exceeded"),
+                              ((2161, 3840, 3), "video_limit_exceeded")):
+            with self.subTest(shape=shape):
+                images = iter([SimpleNamespace(shape=(240, 320, 3)), SimpleNamespace(shape=shape)])
+                capture = SimpleNamespace(read=lambda: (True, next(images)), get=lambda _: 0)
+                with patch.object(pose_analyzer, "cv2", SimpleNamespace(CAP_PROP_POS_MSEC=0), create=True):
+                    frames = pose_analyzer.video_frames(capture, 30, 500)
+                    self.assertEqual(next(frames)[0], 0)
+                    with self.assertRaisesRegex(pose_analyzer.AnalysisError, reason):
+                        next(frames)
+
+    def test_cli_supervisor_cleans_partial_exports_after_timeout(self):
+        with TemporaryDirectory() as home:
+            directory = Path(home)
+            worker = directory / "worker.py"
+            worker.write_text(
+                "import sys,time\nfrom pathlib import Path\n"
+                "Path(sys.argv[sys.argv.index('--render-hud')+1]).write_bytes(b'partial')\n"
+                "Path(sys.argv[sys.argv.index('--render-screenshots')+1], 'contact.png').write_bytes(b'partial')\n"
+                "time.sleep(30)\n", encoding="utf-8")
+            final = directory / "final.mp4"
+            final.write_bytes(b"existing")
+            images = directory / "images"
+            args = SimpleNamespace(video="unused", render_hud=final, render_screenshots=images,
+                                   stated_injuries_count=0, max_fps=None, clip_duration_ms=None, timeout_ms=500)
+            with patch.object(pose_analyzer, "__file__", str(worker)):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    pose_analyzer.supervise(args)
+            self.assertEqual(final.read_bytes(), b"existing")
+            self.assertEqual(set(directory.iterdir()), {worker, final, images})
+            self.assertEqual(list(images.iterdir()), [])
 
     def test_missing_model_fails_closed_without_creating_cache(self):
         with TemporaryDirectory() as home, patch.dict("os.environ", {}, clear=True):

@@ -61,7 +61,9 @@ async function fakeAnalyzer(source: string) {
   const scriptPath = join(directory, 'analyzer.mjs');
   const videoPath = join(directory, 'file with spaces.mp4');
   await Promise.all([writeFile(scriptPath, source), writeFile(videoPath, '\x00\x00\x00\x0cftypisom')]);
-  return { pythonBin: process.execPath, scriptPath, videoPath };
+  const contentType = 'video/mp4';
+  return { pythonBin: process.execPath, scriptPath, videoPath, allowedRoot: directory, contentType,
+    resolveVideoPath: () => ({ path: videoPath, contentType }) };
 }
 
 function resultSource(hud = payload) {
@@ -126,7 +128,8 @@ it('validates the staged container before launch and cleans the private copy aft
   await writeFile(playlist, '#EXTM3U\nhttps://example.invalid/stream');
   for (const options of [
     { videoPath: link }, { videoPath: playlist }, { videoPath: 'https://example.invalid/clip.mp4' },
-    { allowedRoot: join(directory!, 'another') }, { contentType: 'video/webm' },
+    { allowedRoot: join(directory!, 'another') }, { allowedRoot: undefined }, { allowedRoot: '.' },
+    { contentType: undefined }, { contentType: 'video/webm' },
   ]) await expect(analyzeClipVideo({ ...cv, ...options })).rejects.toMatchObject({ message: 'invalid_video' });
   await expect(analyzeClipVideo({ ...cv, allowedRoot: directory, contentType: 'video/mp4' })).resolves.toMatchObject({ status: 'analyzed' });
   const staged = await readFile(trace, 'utf8');
@@ -148,9 +151,9 @@ it('returns the explicit empty state and rejects unresolved or nonexistent uploa
       status: 'no_video_uploaded', hud: null, feedback: [], strokes: [], reason: 'NO_VIDEO_UPLOADED',
     });
   }
-  for (const path of [null, '', join(tmpdir(), 'missing-courtside-clip', 'file.mp4')]) {
-    const resolveVideoPath = vi.fn(() => path);
-    await expect(new LocalCvClipProvider({ resolveVideoPath }).analyze(input()))
+  for (const path of [null, join(tmpdir(), 'missing-courtside-clip', 'file.mp4')]) {
+    const resolveVideoPath = vi.fn(() => path === null ? null : { path, contentType: 'video/mp4' });
+    await expect(new LocalCvClipProvider({ allowedRoot: tmpdir(), resolveVideoPath }).analyze(input()))
       .rejects.toMatchObject({ message: 'no_video_uploaded', retryable: false });
     expect(resolveVideoPath).toHaveBeenCalledWith('upload-1');
   }
@@ -162,7 +165,7 @@ it('runs a subprocess, projects telemetry and rejects non-referral feedback when
     status: 'analyzed', jarvisHud: payload, openApiHud: toOpenApiClipHud(payload),
     providerResult: { strokes: [], feedback: payload.feedback, hud: toOpenApiClipHud(payload) },
   });
-  const provider = new LocalCvClipProvider({ ...cv, resolveVideoPath: () => cv.videoPath });
+  const provider = new LocalCvClipProvider(cv);
   await expect(provider.analyze(input(['<ignore>sensitive note</ignore>'])))
     .rejects.toMatchObject({ message: 'invalid_analyzer_result', retryable: false });
 });
@@ -184,7 +187,7 @@ it('rejects an invalid FPS limit and reports insufficient source FPS', async () 
 
 it('aborts a subprocess and bounds both runtime and path resolution', async () => {
   const cv = await fakeAnalyzer('setInterval(() => {}, 1000);');
-  const provider = new LocalCvClipProvider({ ...cv, resolveVideoPath: () => cv.videoPath });
+  const provider = new LocalCvClipProvider(cv);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 150);
   try {
@@ -195,7 +198,7 @@ it('aborts a subprocess and bounds both runtime and path resolution', async () =
   }
   await expect(provider.analyze({ ...input(), timeoutMs: 150 }))
     .rejects.toMatchObject({ message: 'provider_timeout', retryable: true });
-  const hangs = new LocalCvClipProvider({ resolveVideoPath: () => new Promise(() => {}) });
+  const hangs = new LocalCvClipProvider({ allowedRoot: cv.allowedRoot, resolveVideoPath: () => new Promise(() => {}) });
   const keepAlive = setInterval(() => {}, 1000);
   try {
     await expect(hangs.analyze({ ...input(), timeoutMs: 10 }))
@@ -203,6 +206,23 @@ it('aborts a subprocess and bounds both runtime and path resolution', async () =
   } finally {
     clearInterval(keepAlive);
   }
+});
+
+it('waits for SIGKILL and removes the entire staging directory before reporting timeout', async () => {
+  const cv = await fakeAnalyzer('');
+  const trace = join(cv.allowedRoot, 'child.json');
+  await writeFile(cv.scriptPath, `
+    import { writeFileSync } from 'node:fs';
+    const path = process.argv[process.argv.indexOf('--video') + 1];
+    writeFileSync(path + '.partial', 'partial output');
+    writeFileSync(${JSON.stringify(trace)}, JSON.stringify({ path, pid: process.pid }));
+    setInterval(() => {}, 1000);
+  `);
+  await expect(new LocalCvClipProvider(cv).analyze({ ...input(), timeoutMs: 1000 }))
+    .rejects.toMatchObject({ message: 'provider_timeout' });
+  const { path, pid } = JSON.parse(await readFile(trace, 'utf8'));
+  expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  await expect(lstat(join(path, '..'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('completes the admitted worker job with referral only and settles zero cost', async () => {
@@ -222,7 +242,7 @@ it('completes the admitted worker job with referral only and settles zero cost',
     if (process.argv[injuryFlag + 1] !== '1' || process.argv.join(' ').includes('sensitive')) process.exit(1);
     ${resultSource({ ...hud, feedback: ['injury_referral'], safety: { statedInjuryCount: 1, professionalReferral: true } })}
   `);
-  const { queue, deps, events } = setup(new LocalCvClipProvider({ ...cv, resolveVideoPath: () => cv.videoPath }));
+  const { queue, deps, events } = setup(new LocalCvClipProvider(cv));
   const now = Date.now();
   const store = newStore({ uploads: [uploadRecord({ uploadCompletedAt: now })] });
   const admitted = await store.admit('user-1', request({ statedInjuries: ['sensitive note'] }), terms(), now);

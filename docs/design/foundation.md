@@ -157,7 +157,7 @@ Do not apply the 12-character minimum here; the API accepts 1–128 and decides.
 | Empty | Blank fields (email prefilled after sign-up); errors only after submit: "Enter your email.", "Enter your password." |
 | Loading | Label "Signing in"; fields disabled. |
 | Error | `INVALID_CREDENTIALS`: `Alert error` above the form, "Email or password is incorrect." Never say which. Keep the email, clear the password, focus the password. `RATE_LIMITED` and other errors (including `CSRF_INVALID`, after fetching a new token): copy as in Sign up. Offline or connection failure: follow the [shared offline rules](README.md#states), keep the email, re-enable the form and wait for an explicit retry; do not queue credentials or show success. |
-| Success | Route by the flow above, or back to the screen that required sign-in. |
+| Success | Route by the flow above, or resume an allowlisted relative in-app `next` after [validation](marketing.md#routing). Reject external and protocol-relative URLs; if a requested destination is invalid or unavailable, use `/home`. |
 | Locked by tier | N/A |
 
 ## 6. Forgot and reset password

@@ -23,7 +23,7 @@ Make each question a full-width button inside a heading, with a decorative `+` w
 
 ## Routing
 
-- On Web and native, parse and normalize `next` before matching it to an allowlisted relative product path. Reject absolute and protocol-relative URLs, backslashes and ambiguous encoded separators. Missing or invalid values fall back to `/home`. Authentication, role and entitlement checks still apply at the destination.
+- On Web and native, decode and normalize `next` before accepting only relative in-app paths with exactly one leading slash and an allowed prefix at a path-segment boundary: `/home`, `/book`, `/play`, `/challenge`, `/public-courts`, `/ai-coach`, `/analytics`, `/profile` or `/coach`. Reject absolute or protocol-relative URLs, scheme prefixes, malformed encoding, ambiguous encoded separators, backslashes and control characters. Missing, invalid or platform-unavailable destinations fall back to `/home`; authentication, role and entitlement checks still apply.
 - Use `courtside://` for native entry and verified HTTPS links for shareable CTAs. Associate `/sign-in`, `/sign-up` and `/app/*` using iOS Universal Links (`/.well-known/apple-app-site-association`) and Android App Links (`/.well-known/assetlinks.json`). An installed, associated app maps supported paths to screens and requires sign-in before protected screens; otherwise keep the same HTTPS URL in the browser and resolve supported destinations through Web auth. Unknown destinations return not found. Do not force a custom-scheme redirect from the browser or put session tokens or other credentials in links.
 
 ## Accessibility and states

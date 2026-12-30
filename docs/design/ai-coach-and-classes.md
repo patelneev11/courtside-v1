@@ -10,7 +10,7 @@ Open AI Coach from player navigation, and Schedule and classes or Earnings from 
 
 Before upload or admission, show the approved, versioned notice for video and health processing for clip analysis. Only a screened adult player can grant consent. `PUT /api/v1/ai-coach/consent` uses `GrantAiCoachConsentInput`: `policyVersion` and affirmative `video: true` and `health: true`. Use labelled, unchecked controls. Do not infer a grant from signup, a previous upload or a local flag.
 
-"Withdraw consent" calls `DELETE /api/v1/ai-coach/consent` for the owner, even after eligibility or entitlement changes. Explain that withdrawal stops new use and fences upload grants, dispatch, retries, playback and publication, including in-flight results. A new grant does not restore old work. Withdrawal does not delete media; link to the separate clip deletion action.
+"Withdraw consent" calls `DELETE /api/v1/ai-coach/consent` for the owner, even after eligibility or entitlement changes. Withdrawal immediately revokes playback and analysis access, fences upload grants and in-flight work, and queues a durable hard purge of covered source and playback media, derived HUD and pose data, and worker and provider copies. A new grant cannot restore revoked work; keep separate clip deletion available.
 
 | State | Behavior |
 | --- | --- |

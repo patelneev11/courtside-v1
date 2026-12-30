@@ -2,6 +2,7 @@
 
 import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api, type SinglesMatch } from "@/lib/api";
 import { useAccount } from "./AppShell";
@@ -13,9 +14,11 @@ import { matchAction, matchDateTime, matchEvent, matchStatus, opponentName, Play
 import { ReportHandoff, type SafetyHandoff } from "./PlaySafety";
 import { competitionRefused, errorCode, PlayNotice, PlayTabs, useKeepFocus } from "./PlayShared";
 
-export function Play({ initialLeagueId, initialTab = "leagues" }: { initialLeagueId?: string; initialTab?: "leagues" | "challenges" }) {
+export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const account = useAccount();
-  const [tab, setTab] = useState<string>(initialTab);
+  const requestedTab = useSearchParams().get("tab");
+  const tab = requestedTab === "challenges" || requestedTab === "gauntlet" || requestedTab === "leaderboards" ?
+    requestedTab : "leagues";
   const [matchId, setMatchId] = useState<string>();
   const opener = useRef<HTMLElement | null>(null);
   const refreshOnReturn = useRef(false);
@@ -39,6 +42,13 @@ export function Play({ initialLeagueId, initialTab = "leagues" }: { initialLeagu
       opener.current = null;
     }
   }, [matchId, tab]);
+
+  function setTab(nextTab: string) {
+    if (nextTab === tab) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", nextTab);
+    window.history.replaceState(null, "", url);
+  }
 
   function openMatch(id: string) {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

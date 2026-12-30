@@ -75,6 +75,7 @@
   {"name": "Mann Tennis Courts", "address": "3035 E. 130th St., Chicago, 60633", "slug": "mann-tennis-courts", "latitude": 41.6570444, "longitude": -87.5514443},
   {"name": "Marquette Tennis Court", "address": "6743 S. Kedzie Ave., Chicago, 60629", "slug": "marquette-tennis-court", "latitude": 41.7708853, "longitude": -87.7029024},
   {"name": "Mather Tennis Court", "address": "5941 N. Richmond St., Chicago, 60659", "slug": "mather-tennis-court", "latitude": 41.989195121785, "longitude": -87.699563289061},
+  {"name": "McFetridge Tennis Court - Indoor", "address": "3843 N. California Ave., Chicago, 60618", "slug": "mcfetridge-tennis-court-indoor", "latitude": 41.9517076, "longitude": -87.6970874},
   {"name": "McGuane Tennis Court", "address": "2901 S. Poplar Ave., Chicago, 60608", "slug": "mcguane-tennis-court", "latitude": 41.841328038284, "longitude": -87.647016048431},
   {"name": "McKinley Tennis Courts", "address": "2210 W. Pershing Rd., Chicago, 60609", "slug": "mckinley-tennis-courts", "latitude": 41.826347535236, "longitude": -87.676992416382},
   {"name": "Metcalfe Tennis Courts", "address": "4134 S. State St., Chicago, 60609", "slug": "metcalfe-tennis-courts", "latitude": 41.818450808708, "longitude": -87.626851368695},

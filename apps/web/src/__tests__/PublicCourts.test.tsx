@@ -7,9 +7,13 @@ import snapshot from "@/lib/chicago-public-courts.json";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("includes only unique tennis facility coordinates in the official snapshot", () => {
-  expect(snapshot).toHaveLength(127);
+  expect(snapshot).toHaveLength(128);
   expect(new Set(snapshot.map(({ latitude, longitude }) => `${latitude},${longitude}`)).size).toBe(snapshot.length);
   expect(snapshot.every(({ name }) => /tennis/i.test(name))).toBe(true);
+  expect(snapshot).toContainEqual({
+    name: "McFetridge Tennis Court - Indoor", address: "3843 N. California Ave., Chicago, 60618",
+    slug: "mcfetridge-tennis-court-indoor", latitude: 41.9517076, longitude: -87.6970874,
+  });
 });
 
 it("finds real Chicago park courts and does not present live activity as available", async () => {

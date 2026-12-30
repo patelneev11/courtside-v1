@@ -26,7 +26,7 @@ function mockFetch(...responses: Array<Response | Promise<Response> | Error>) {
 }
 
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement;
-const button = () => screen.getByRole("button") as HTMLButtonElement;
+const button = () => screen.getByRole("button", { name: /^(Ace it|Create account|Signing in…|Creating account…|Try again)$/ }) as HTMLButtonElement;
 // The form-level region is first; field errors come after it.
 const errorRegion = () => screen.getAllByRole("alert")[0];
 const alert = () => waitFor(() => {
@@ -55,8 +55,89 @@ async function submit(mode: "sign-up" | "sign-in", values?: Parameters<typeof fi
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   router.replace.mockClear();
+});
+
+it("sits while the hidden password control is focused and resumes on Show or blur", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.click(input(/^password/i));
+  expect(scene.getAttribute("data-pose")).toBe("sit");
+  expect(screen.getAllByLabelText(/password/i)).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "Show typed characters" }));
+  expect(input(/^password/i).type).toBe("text");
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.click(screen.getByRole("button", { name: "Hide typed characters" }));
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  await user.click(input(/^email/i));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.click(input(/^password/i));
+  await user.click(screen.getByRole("button", { name: "Show typed characters" }));
+  await user.click(input(/^email/i));
+  await user.click(input(/^password/i));
+  expect(input(/^password/i).type).toBe("password");
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(input(/^password/i).type).toBe("text");
+  await user.tab({ shift: true });
+  expect(input(/^password/i).type).toBe("password");
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  const google = screen.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" });
+  expect(google.disabled).toBe(true);
+  expect(button().compareDocumentPosition(google) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("seats the player when typing after Show without hiding the password", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  await user.click(input(/^password/i));
+  await user.click(screen.getByRole("button", { name: "Show typed characters" }));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.type(input(/^password/i), "x");
+  expect(input(/^password/i).type).toBe("text");
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  await user.click(input(/^email/i));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+});
+
+it("does not offer unwired Google sign-in in production", () => {
+  vi.stubEnv("NODE_ENV", "production");
+  render(<AuthForm mode="sign-in" />);
+  expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+  expect(screen.queryByText("Google sign-in is coming soon.")).toBeNull();
+  expect(button().disabled).toBe(false);
+});
+
+it("lets the visitor pause and resume the rally", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  await user.click(screen.getByRole("button", { name: "Pause rally animation" }));
+  expect(scene.getAttribute("data-state")).toBe("paused");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Hit a ball" }).disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Play rally animation" }));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+});
+
+it("uses immediate static poses when reduced motion is requested", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: query.includes("prefers-reduced-motion"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  })));
+  const animate = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", animate);
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  expect(scene.getAttribute("data-pose")).toBe("ready");
+  fireEvent.focus(input(/^password/i));
+  expect(scene.getAttribute("data-pose")).toBe("sit");
+  expect(scene.querySelector('[data-part="head"]')?.getAttribute("transform")).toBe("translate(112.0 258.0)");
+  expect(animate).not.toHaveBeenCalled();
 });
 
 describe.each([
@@ -305,7 +386,7 @@ describe("signed-in screen", () => {
     expect(fetch.mock.calls[0][0]).toBe("/api/v1/me");
     expect(screen.getByRole("heading", { name: "Welcome, Sam" })).toBeTruthy();
     expect(screen.getAllByRole("link").filter((link) => link.closest("nav")).map((link) => link.getAttribute("href")))
-      .toEqual(["/book", "/play", "/feed", "/ai-coach", "/profile", "/coach"]);
+      .toEqual(["/home", "/book", "/play?tab=challenges", "/ai-coach", "/feed", "/profile", "/coach"]);
   });
 
   it("restores heading focus after the loading heading disappears on sign-in navigation", async () => {

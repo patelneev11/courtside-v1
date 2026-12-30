@@ -56,13 +56,13 @@ it("focuses a keyboard-opened map popup and returns focus when it closes", async
   const pin = await screen.findByRole("button", { name: "Abbott Tennis Court" });
   pin.focus();
   await user.keyboard("{Enter}");
-  const link = screen.getByRole("link", { name: "Abbott Tennis Court", exact: true });
+  const link = screen.getByRole("link", { name: /^Abbott Tennis Court$/ });
   expect(document.activeElement).toBe(link);
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("link", { name: "Abbott Tennis Court", exact: true })).toBeNull();
+  expect(screen.queryByRole("link", { name: /^Abbott Tennis Court$/ })).toBeNull();
   expect(document.activeElement).toBe(pin);
   await user.keyboard(" ");
-  expect(document.activeElement).toBe(screen.getByRole("link", { name: "Abbott Tennis Court", exact: true }));
+  expect(document.activeElement).toBe(screen.getByRole("link", { name: /^Abbott Tennis Court$/ }));
   await user.click(screen.getByRole("button", { name: "Close popup" }));
   expect(document.activeElement).toBe(pin);
 });

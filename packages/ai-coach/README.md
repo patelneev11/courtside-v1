@@ -1,6 +1,6 @@
 # @courtside/ai-coach
 
-Scaffold of the clip analysis job path in [ADR 0006](../../docs/adr/0006-ai-coach-jobs.md). Sandbox only: there is no live provider, SDK or key handling.
+Clip analysis job path from [ADR 0006](../../docs/adr/0006-ai-coach-jobs.md). Sandbox only: no live cloud provider or API keys.
 
 ```bash
 npm install
@@ -41,4 +41,53 @@ The in-memory reservation ledger reconciles model and video cost once per call, 
 
 ## Not built yet
 
-SQS and Postgres adapters (with dead-letter redrive configuration), real storage signing and clip measurement, age and consent collection, the LangChain/Anthropic and pose-estimation providers, framework routes, text/chat jobs, and SMS/MMS (deferred to v2).
+This package does not supply production storage signing, a product upload-to-file resolver, a cloud model adapter, text/chat jobs, or SMS/MMS.
+
+## Local pose analysis and Jarvis HUD
+
+Run as a non-root user on x86-64 or arm64 Linux with Landlock ABI 3 or later and
+`libseccomp.so.2`. Install Python 3.10+ and the analyzer dependencies:
+
+```sh
+python3 -m pip install -r packages/ai-coach/python/requirements.txt
+COURTSIDE_POSE_MODEL_PATH=/path/to/pose_landmarker_lite.task \
+  python3 packages/ai-coach/python/pose_analyzer.py --video /path/to/clip.mp4 \
+  --render-hud /path/to/overlay.mp4 --render-screenshots /path/to/keyframes
+```
+
+The decoder does not fetch models. Pre-provision MediaPipe Pose Landmarker Lite at
+`~/.cache/courtside-ai-coach/pose_landmarker_lite.task` (checked against the pinned digest), or pass
+a trusted local model with `COURTSIDE_POSE_MODEL_PATH` or the provider's `modelPath`.
+The decoder accepts local regular files, with 50 MiB, 60-second, 4K-area and 3,600-frame limits;
+it applies seccomp network restrictions, Landlock file restrictions and OS resource limits before decoding.
+It analyzes every decoded frame. Optional `--max-fps` / `maxFps` (5–120) rejects sources over the
+specified rate rather than resampling. Sources below 5 FPS return `insufficient_frame_rate`.
+Decoded dimensions are checked on every frame before resizing or pose inference. The CLI
+supervises its decoder with a 90-second wall-clock limit (`--timeout-ms` to shorten it), kills
+and reaps it on timeout, and removes private export staging directories before returning.
+Supervise the CLI process with your service manager in production; killing the supervisor itself
+with SIGKILL prevents it from running cleanup.
+
+- Inject `LocalCvClipProvider` into the existing worker. The server-owned
+  `resolveVideoPath(uploadId)` must return only a local file materialized from the verified upload,
+  never a request-supplied path. Supply an absolute, server-owned `allowedRoot` and return
+  `{ path, contentType }` to check the verified MIME type against the file signature. The provider
+  copies the clip into its own private temporary directory and removes it after the child exits.
+  Do not fall back to `MockClipProvider` for absent video.
+- `analyzeClipVideo` is a lower-level analyzer for a clip whose access and processing consent the
+  caller has already checked. For present clips, it also requires an absolute `allowedRoot` and
+  verified `contentType`. It returns `no_video_uploaded` for an absent path; the worker adapter
+  instead fails with `no_video_uploaded`. Missing pose or sufficient stroke evidence also fails closed.
+- `toOpenApiClipHud` projects the exact `cv_v1` fields: video metadata, indexed COCO pose frames,
+  timestamped stroke phases and biomechanics, plus legacy `durationMs`, `frames` and `markers`.
+  The local provider saves this projection as `result.hud` in the package worker and exposes it
+  through `createClipApi().feedback()`. The separate HTTP service still needs storage and serving
+  integration. Local results omit legacy strokes because those require numerical physical metrics.
+- Angles are estimated from MediaPipe's world landmarks. CV hip/shoulder rotation is relative
+  to the detected stance reference; knee flexion is zero at full extension. The renderer traces
+  the observed wrist, not a synthetic racket. Contact is a wrist motion peak, not verified ball
+  impact; stroke labels are heuristic. Physical measurements and kinetic-chain timing remain
+  unavailable without sufficient tracking/calibration evidence. Occlusion, camera angle, cuts,
+  multiple players, and slow-motion can all reduce reliability. Confidence measures retained landmark
+  visibility/presence, not stroke accuracy. Exports are re-encoded from pixels without copying
+  source metadata or audio; files are published by atomic rename. Video uses the source nominal FPS.

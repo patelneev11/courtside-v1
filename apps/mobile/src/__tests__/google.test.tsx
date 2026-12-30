@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
+import { Linking, Platform } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startGoogleSignIn } from "../auth/google-oauth";
 import { sha256Base64Url } from "../auth/sha256";
@@ -46,6 +47,33 @@ it("sends web sign-in back to the root page", () => {
   vi.stubGlobal("window", { location: { origin: "https://app.example", assign }, sessionStorage: { setItem: vi.fn() } });
   expect(startGoogleSignIn(vi.fn(), vi.fn())).toBe(true);
   expect(new URL(assign.mock.calls[0]![0]).searchParams.get("redirect_uri")).toBe("https://app.example/");
+});
+
+it("uses the reversed client ID redirect on Android", async () => {
+  vi.stubEnv("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID", "123-abc.apps.googleusercontent.com");
+  const redirect = "com.googleusercontent.apps.123-abc:/oauthredirect";
+  const platform = Platform.OS;
+  Platform.OS = "android";
+  const open = vi.spyOn(Linking, "openURL").mockResolvedValue(undefined);
+  let reply: (event: { url: string }) => void = () => {};
+  const listen = vi.spyOn(Linking, "addEventListener").mockImplementation((_, listener) => {
+    reply = listener as typeof reply;
+    return { remove: vi.fn() } as unknown as ReturnType<typeof Linking.addEventListener>;
+  });
+  try {
+    fetchMock.mockResolvedValueOnce(Response.json({ id_token: "idt" }));
+    const credential = vi.fn();
+    expect(startGoogleSignIn(credential, vi.fn())).toBe(true);
+    const request = new URL(open.mock.calls[0]![0]).searchParams;
+    expect(request.get("redirect_uri")).toBe(redirect);
+    reply({ url: `${redirect}?code=c&state=${request.get("state")}` });
+    await waitFor(() => expect(credential).toHaveBeenCalledWith({ idToken: "idt", nonce: request.get("nonce") }));
+    expect(new URLSearchParams(fetchMock.mock.calls[0]![1].body).get("redirect_uri")).toBe(redirect);
+  } finally {
+    Platform.OS = platform;
+    open.mockRestore();
+    listen.mockRestore();
+  }
 });
 
 it("says Google sign-in is unavailable without a client ID", () => {

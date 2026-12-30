@@ -51,7 +51,7 @@ export function startGoogleSignIn(onCredential: (credential: GoogleCredential) =
     window.location.assign(`${authorize}?${query}`);
     return true;
   }
-  const redirect = `com.googleusercontent.apps.${id.replace(/\.apps\.googleusercontent\.com$/, "")}:/oauth2redirect`;
+  const redirect = `com.googleusercontent.apps.${id.replace(/\.apps\.googleusercontent\.com$/, "")}:/oauthredirect`;
   stopWaiting?.();
   const listener = Linking.addEventListener("url", ({ url }) => {
     if (!url.startsWith(redirect)) return;

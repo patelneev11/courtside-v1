@@ -64,7 +64,7 @@ function directoryRoutes(board: () => Response = () => page()) {
   });
 }
 
-function liveRoutes() {
+function liveRoutes(at: Partial<typeof park> = {}) {
   routes((url) => {
     if (url.pathname.endsWith("/cities")) return page([
       { citySlug: "chicago", city: "Chicago", cityStatus: "active" },
@@ -74,7 +74,7 @@ function liveRoutes() {
     if (url.pathname.endsWith("/runs")) return page([session("open", 3), session("full", 4, "full")]);
     if (url.pathname.endsWith("/matchmaking"))
       return page([{ playerId: "p", displayName: "Rally Partner", playstyle: "all_court", courtsideRating: 1512, selfReportedUtr: 5.5 }]);
-    return page([park]);
+    return page([{ ...park, ...at }]);
   });
 }
 
@@ -198,8 +198,11 @@ it("shows only real empty states on Home for a new player", async () => {
   expect(go).toHaveBeenCalledWith("Book");
 });
 
-it("saves a session at the park's local time", async () => {
-  liveRoutes();
+it.each([
+  ["America/Chicago", "2099-06-01T15:00:00.000Z", "2099-06-01T16:00:00.000Z"],
+  ["America/Los_Angeles", "2099-06-01T17:00:00.000Z", "2099-06-01T18:00:00.000Z"],
+])("saves a session at the park's local time in %s", async (timezone, startsAt, endsAt) => {
+  liveRoutes({ timezone });
   view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: /^Test Park, 4 courts/ }));
   fireEvent.click(screen.getByRole("button", { name: "Start a session" }));
@@ -208,7 +211,7 @@ it("saves a session at the park's local time", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Create 1-hour session" }));
   expect(await screen.findByText("Session created.")).toBeTruthy();
   const create = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith("/runs") && init?.method === "POST")!;
-  expect(JSON.parse(String(create[1]!.body))).toMatchObject({ startsAt: "2099-06-01T15:00:00.000Z", endsAt: "2099-06-01T16:00:00.000Z" });
+  expect(JSON.parse(String(create[1]!.body))).toMatchObject({ startsAt, endsAt });
 });
 
 it("updates the map and keeps the park's report after a check-in", async () => {

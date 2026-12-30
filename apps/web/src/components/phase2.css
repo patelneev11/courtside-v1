@@ -43,8 +43,9 @@
 .cs-court-directory li > div { display: grid; gap: var(--cs-space-xs); }
 .cs-court-map-frame { overflow: hidden; border-radius: var(--cs-radius-card); border: 1px solid var(--cs-glass-border, var(--cs-color-border)); }
 .cs-court-map.leaflet-container { z-index: 0; height: clamp(19rem, 55svh, 34rem); background: var(--cs-color-background); }
-.cs-court-map .leaflet-control-attribution { background: var(--cs-color-surface); color: var(--cs-color-text); }
-.cs-court-map .leaflet-control-attribution a { color: var(--cs-color-text); }
+.cs-court-map.leaflet-container :is(.leaflet-control-attribution, .leaflet-control-zoom a, .leaflet-popup-content-wrapper, .leaflet-popup-tip) { background: var(--cs-color-surface); color: var(--cs-color-text); }
+.cs-court-map.leaflet-container :is(.leaflet-control-attribution a, .leaflet-popup-content a, a.leaflet-popup-close-button) { color: var(--cs-color-text); }
+.cs-court-map.leaflet-container .leaflet-control-zoom a { width: var(--cs-touch-target); height: var(--cs-touch-target); line-height: var(--cs-touch-target); }
 .cs-court-pin { border: 3px solid var(--cs-color-surface); border-radius: 50%; background: var(--cs-color-accent); box-shadow: 0 0 0 1px var(--cs-color-text); }
 .cs-court-pin:focus-visible { outline: 2px solid var(--cs-color-primary); outline-offset: 2px; }
 .cs-feed-text { white-space: pre-wrap; }

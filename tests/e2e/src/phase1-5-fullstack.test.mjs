@@ -410,8 +410,11 @@ test("Phase 5: standalone consent/grant behavior and offline Postgres upload-to-
       for await (const chunk of request) chunks.push(chunk);
       assert.deepEqual(Buffer.concat(chunks), clip);
       const updated = await service.query(
-        "UPDATE app.clips SET status='ready',duration_ms=2000 WHERE id=$1 AND user_id=$2 AND storage_key=$3 AND status='uploading' AND expires_at>now()",
-        [grant.id, player.id, url.searchParams.get("grant")],
+        `UPDATE app.clips c SET status='ready', duration_ms=2000
+          FROM app.consent_records v CROSS JOIN app.clip_upload_metadata($1) m
+          WHERE c.id=$1 AND m.storage_key=$2 AND c.user_id=$3 AND v.id=c.consent_id
+            AND c.status='uploading' AND c.expires_at>now()`,
+        [grant.id, url.searchParams.get("grant"), player.id],
       );
       response.writeHead(updated.rowCount === 1 ? 204 : 409).end();
     } catch {

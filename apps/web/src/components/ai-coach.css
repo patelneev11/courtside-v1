@@ -3,7 +3,8 @@
 .cs-clip-stage video { display: block; width: 100%; border-radius: var(--cs-radius-control); background: var(--cs-color-background); }
 .cs-clip-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .cs-clip-overlay circle { fill: var(--cs-color-primary); stroke: var(--cs-color-text); stroke-width: .2; }
-.cs-clip-silhouette { fill: var(--cs-color-accent); opacity: .65; }
+.cs-clip-overlay polyline { fill: none; stroke: var(--cs-color-primary); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.cs-clip-stage .cs-clip-live { position: absolute; inset: var(--cs-space-xs) var(--cs-space-xs) auto auto; display: flex; flex-wrap: wrap; gap: var(--cs-space-xs) var(--cs-space-md); max-width: calc(100% - 2 * var(--cs-space-xs)); padding: var(--cs-space-xs) var(--cs-space-sm); background: var(--cs-color-surface); border-radius: var(--cs-radius-control); font-size: .75rem; pointer-events: none; }
 .cs-clip-scrubber { min-height: var(--cs-touch-target); accent-color: var(--cs-color-primary); }
 .cs-clip-callouts { padding: var(--cs-space-md); background: var(--cs-color-surface); border: 1px solid var(--cs-color-border); border-radius: var(--cs-radius-control); }
 .cs-clip-callouts h4 { margin: 0 0 var(--cs-space-sm); }

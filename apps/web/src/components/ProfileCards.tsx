@@ -152,7 +152,7 @@ export function PlayerCard() {
     </div>
   </>} summary={(profile) => <dl className="cs-grid cs-player-card-details">
     <Definition term="Display name">{label(profile.displayName)}</Definition>
-    <Definition term="UTR (self-reported)"><span className="cs-metric cs-metric-pop">{label(profile.selfReportedUtr)}</span></Definition>
+    <Definition term="UTR (self-reported)"><span className="cs-metric" data-metric-pop="">{label(profile.selfReportedUtr)}</span></Definition>
     <Definition term="NTRP (self-reported)"><span className="cs-metric">{label(profile.selfReportedNtrp)}</span></Definition>
     <Definition term="Courtside rating"><CourtsideRating profile={profile} /></Definition>
     <Definition term="Dominant hand">{label(profile.dominantHand)}</Definition>
@@ -167,7 +167,7 @@ function CourtsideRating({ profile }: { profile: PlayerProfile }) {
   const [open, setOpen] = useState(false);
   const history = useResource(() => collect((cursor) => api.ratingHistory({ cursor })), open ? profile.userId : null);
   return <div className="cs-stack">
-    <div className="cs-row"><Text variant="metric"><span className="cs-metric-pop">{Math.round(profile.courtsideRating)}</span></Text>
+    <div className="cs-row"><span className="cs-metric-pop"><Text variant="metric">{Math.round(profile.courtsideRating)}</Text></span>
       <Badge>{label(profile.ratingConfidence)}</Badge></div>
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="cs-play-disclosure">{open ? "Hide rating history" : "View rating history"}</summary>

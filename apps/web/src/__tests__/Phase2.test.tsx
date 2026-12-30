@@ -858,6 +858,8 @@ it("omits unshipped controls on Profile and styles the rating metrics", async ()
   render(<AppShell><Profile /></AppShell>);
   expect((await screen.findByText("3.4")).className).toBe("cs-metric");
   expect(screen.getByText("1500").style.fontFamily).toContain("JetBrains Mono");
+  expect(screen.getByText("3.4").hasAttribute("data-metric-pop")).toBe(true);
+  expect(screen.getByText("1500").parentElement?.classList.contains("cs-metric-pop")).toBe(true);
   await screen.findByText("No active player trial.");
   expect(screen.getByRole("region", { name: "Membership and billing" }).id).toBe("membership");
   expect(screen.getByText("Billing source: Apple App Store")).toBeTruthy();

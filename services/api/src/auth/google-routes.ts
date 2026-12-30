@@ -172,7 +172,7 @@ export function googleRoutes({
     throw new Error("GOOGLE_OAUTH_CREDENTIAL_KEY must be a base64url-encoded 32-byte random key.");
   }
   const credentialSecret = configuredCredentialKey ?? authSecret;
-  if (oauth && !sandbox && (Buffer.byteLength(credentialSecret) < 32 || new Set(credentialSecret).size < 16)) {
+  if (oauth && !sandbox && (Buffer.byteLength(credentialSecret) < 32 || new Set(credentialSecret).size < 10)) {
     throw new Error("Google OAuth requires a randomly generated GOOGLE_OAUTH_CREDENTIAL_KEY or AUTH_SECRET.");
   }
   const credentialKey = createHash("sha256").update("courtside-google-oauth\0").update(credentialSecret).digest();

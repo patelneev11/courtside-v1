@@ -133,6 +133,10 @@ describe("Google OAuth", () => {
       googleOAuth: { config: { web: webConfig, mobile: mobileConfig }, exchangeCode: vi.fn(), verifyIdToken: vi.fn() } };
     expect(() => createApiServer(options)).toThrow("randomly generated");
     expect(() => createApiServer({ ...options, authSecret: "a".repeat(64) })).toThrow("randomly generated");
+    const hexSecret = ["489cb562", "01e0a724", "d7e83160", "9b3ad6c8", "2a9755bb", "12424c7e", "e9c36b88", "d5e03a71"].join("");
+    expect(hexSecret).toMatch(/^[0-9a-e]{64}$/);
+    expect(new Set(hexSecret).size).toBe(15);
+    expect(() => createApiServer({ ...options, authSecret: hexSecret })).not.toThrow();
     expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "not-a-key" })).toThrow("32-byte random key");
     expect(() => createApiServer({ ...options, googleOAuthCredentialKey: randomBytes(32).toString("base64url") })).not.toThrow();
   });

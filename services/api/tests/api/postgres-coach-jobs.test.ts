@@ -235,6 +235,8 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     );
     if (durationMs === 500) {
       expect(await coach.feedback(owner, jobId)).toMatchObject({ hud });
+      expect((await service.query("SELECT playstyle FROM app.clip_analyses WHERE job_id = $1", [jobId])).rows)
+        .toEqual([{ playstyle: "all_court" }]);
       expect(rows).toEqual([{ timestamp_ms: 0, landmarks: [{ joint: "right_wrist", x: 0.25, y: 0.5 }] }]);
     } else {
       expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "invalid_result" });
@@ -254,7 +256,7 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     await queue.send(JSON.stringify({ jobId }));
     await processDelivery({
       workerId: "worker", store: jobs as CoachWorkerStore as JobStore, queue, retryBackoffMs: 10, onEvent: () => {},
-      provider: { mode: "mock", analyze: analyze(owner) },
+      provider: jobs.providerForWorker({ mode: "mock", analyze: analyze(owner) }),
     }, (await queue.receive())!);
     return { owner, jobId, queue };
   }
@@ -265,6 +267,33 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 3 }]);
     expect(await coach.feedback(owner, jobId)).toMatchObject({ summary: FEEDBACK_TEMPLATES.early_turn });
     expect(queue.size).toBe(0);
+  });
+
+  it.each([
+    ["worker-supplied style", "counterpuncher", "counterpuncher"],
+    ["invalid style", "invalid_style", "serve_and_volley"],
+    ["omitted style", undefined, "serve_and_volley"],
+  ])("persists validated playstyle through the reference worker: %s", async (_case, playstyle, expected) => {
+    const { jobId } = await work(() => async (input) => {
+      const response = await mock.analyze(input);
+      const stroke = success.strokes[0];
+      return { ...response, result: JSON.stringify({
+        feedback: ["early_turn"], playstyle,
+        strokes: [{ ...stroke, type: "serve" }, { ...stroke, type: "volley" }],
+      }) };
+    });
+    expect(await job(jobId)).toMatchObject({ status: "succeeded" });
+    expect((await service.query("SELECT playstyle FROM app.clip_analyses WHERE job_id = $1", [jobId])).rows)
+      .toEqual([{ playstyle: expected }]);
+  });
+
+  it("does not persist a supplied playstyle when the worker rejects the remaining result", async () => {
+    const { jobId } = await work(() => async (input) => ({
+      ...await mock.analyze(input),
+      result: JSON.stringify({ feedback: ["early_turn"], strokes: success.strokes, playstyle: "all_court", unexpected: true }),
+    }));
+    expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "invalid_result" });
+    expect((await service.query("SELECT playstyle FROM app.clip_analyses WHERE job_id = $1", [jobId])).rows).toEqual([]);
   });
 
   it("charges a call to the day and month it started, not when it settled or was swept", async () => {

@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -20,10 +20,10 @@ export function createLocalCvProvider(clipVideo: ClipVideoStorage): ClipProvider
       if (!media.stream) throw new ProviderError("no_video_uploaded", false);
       let dir: string | undefined;
       try {
-        dir = await mkdtemp(join(tmpdir(), "courtside-api-cv-"));
+        dir = await mkdtemp(join(await realpath(tmpdir()), "courtside-api-cv-"));
         const path = join(dir, "clip");
         await pipeline(media.stream, createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal: input.signal });
-        return await new LocalCvClipProvider({ resolveVideoPath: () => ({
+        return await new LocalCvClipProvider({ allowedRoot: dir, resolveVideoPath: () => ({
           path, contentType: media.headers["Content-Type"],
         }) }).analyze(input);
       } finally {

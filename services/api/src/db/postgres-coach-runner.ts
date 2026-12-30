@@ -67,7 +67,7 @@ export class PostgresCoachRunner {
       workerId: options.workerId ?? "api-postgres-sandbox",
       store: this.jobStore as CoachWorkerStore as JobStore,
       queue: this.queue,
-      provider,
+      provider: this.jobStore.providerForWorker(provider),
       retryBackoffMs: options.retryBackoffMs ?? 1_000,
       onEvent: options.onEvent ?? (() => {}),
     };

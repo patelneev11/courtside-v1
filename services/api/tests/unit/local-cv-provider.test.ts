@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { createLocalCvProvider } from "../../src/integrations/local-cv-provider.
 import { videoFixture } from "../video-fixture.js";
 
 const { execFile } = vi.hoisted(() => ({
-  execFile: vi.fn<(bin: string, args: string[], options: unknown, done: (error: Error | null, output: string) => void) => void>(),
+  execFile: vi.fn<(bin: string, args: string[], options: unknown, done: (error: Error | null, output: string) => void) => EventEmitter>(),
 }));
 vi.mock("node:child_process", () => ({ execFile }));
 
@@ -44,10 +45,12 @@ it("never starts pose analysis for a clip whose video is missing or deleted", as
 it("passes the adapter's stored bytes to the analyzer and does not mask analyzer errors", async () => {
   let analyzed: Buffer | undefined;
   execFile.mockImplementation((_bin, args, _options, done) => {
+    const child = new EventEmitter();
     void readFile(args[args.indexOf("--video") + 1]!).then((bytes) => {
       analyzed = bytes;
       done(null, '{"error":"no_pose_detected"}');
-    }, (error: Error) => done(error, ""));
+    }, (error: Error) => done(error, "")).finally(() => child.emit("close"));
+    return child;
   });
   await storage.writeUpload(input.clip.uploadId, videoFixture, { contentType: "video/mp4" });
   await expect(createLocalCvProvider(storage).analyze(input))

@@ -129,7 +129,7 @@ export function PublicCourts() {
       </div>
       {unavailable && <p role="alert">Map unavailable. Use the court directory below.</p>}
       {view === "map" && <>
-        <Text variant="caption"><strong>OpenStreetMap tiles:</strong> When you open this map, your device requests tiles from OpenStreetMap. The provider receives your IP address and the area shown on the map to deliver those tiles. See the <a className="cs-link" href="https://osmfoundation.org/wiki/Privacy_Policy">OpenStreetMap Foundation Privacy Policy</a>.</Text>
+        <Text variant="caption"><strong>OpenStreetMap tiles:</strong> When you open this map, your device requests tiles from OpenStreetMap. The provider receives your IP address and the area shown on the map to deliver those tiles. See the <a href="https://osmfoundation.org/wiki/Privacy_Policy">OpenStreetMap Foundation Privacy Policy</a>.</Text>
         <PublicCourtsMap locations={matching} onUnavailable={mapFailed} renderDetail={(court) => <>
           <h2 tabIndex={-1}>{court.name}</h2>
           {court.address && <Text>{court.address}</Text>}

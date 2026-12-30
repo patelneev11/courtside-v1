@@ -53,7 +53,10 @@ export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, 
       const { name, latitude, longitude } = court;
       const content = document.createElement("div");
       content.className = "cs-court-popup";
-      const marker = leaflet.marker([latitude, longitude], { icon, title: name }).bindPopup(content).addTo(pins);
+      const marker = leaflet.marker([latitude, longitude], { icon, title: name }).bindPopup(content, {
+        maxWidth: Math.max(50, Math.min(260, view.getSize().x - 60)),
+        autoPanPaddingTopLeft: [10, 64],
+      }).addTo(pins);
       const pin = marker.getElement();
       pin?.setAttribute("aria-label", name);
       pin?.setAttribute("aria-expanded", "false");

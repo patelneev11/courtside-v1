@@ -95,7 +95,7 @@ export function mutations(store: PhaseReceipts, rateLimit: (actor: string) => nu
 }
 export type Mutate = ReturnType<typeof mutations>;
 
-type SortKey = [number, string];
+type SortKey = [...number[], string];
 export function paginator(secret: string) {
   const key = createHash("sha256").update("courtside-phase-pagination\0").update(secret).digest();
   return <T>(
@@ -103,7 +103,13 @@ export function paginator(secret: string) {
     binding: unknown[], page: { cursor?: string; limit: number },
   ) => {
     const aad = Buffer.from(JSON.stringify(binding));
-    const compare = (a: SortKey, b: SortKey) => direction * (a[0] - b[0]) || a[1].localeCompare(b[1]);
+    const compare = (a: SortKey, b: SortKey) => {
+      for (let i = 0; i < a.length - 1; i++) {
+        const gap = Number(a[i]) - Number(b[i]);
+        if (gap) return direction * gap;
+      }
+      return String(a.at(-1)).localeCompare(String(b.at(-1)));
+    };
     let after: SortKey | undefined;
     if (page.cursor) {
       try {

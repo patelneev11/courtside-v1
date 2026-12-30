@@ -331,4 +331,54 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
       items: [{ playerId: remaining.id, displayName: "Candidate" }], nextCursor: null,
     });
   });
+
+  it("ranks matching playstyle first, then shared rating proximity, then player ID across pages", async () => {
+    const [, app, service] = instance.pools;
+    const requester = await player();
+    const directory = await json(await request("/public-courts?city=chicago"), 200);
+    const rankedCourt = (directory.items as PublicCourt[])[2];
+    const target = `/public-courts/${rankedCourt.id}`;
+    const interested = { ...defaults, optedIn: true, interestedCourtIds: [rankedCourt.id], sharePlaystyle: true };
+    const profile = (actorId: string, utr: number, elo: number) => service.query(
+      "INSERT INTO app.player_profiles (user_id, display_name, self_reported_utr, courtside_rating) VALUES ($1, 'Player', $2, $3)",
+      [actorId, utr, elo]);
+    await profile(requester.id, 8, 1500);
+    const candidates = await Promise.all([
+      ["counterpuncher", "courtside_elo", 10, 1540],
+      ["counterpuncher", "self_reported_utr", 8.01, 1900],
+      ["counterpuncher", "self_reported_utr", 8.01, 1800],
+      ["counterpuncher", "none", 8, 1500],
+      ["all_court", "both", 8, 1500],
+      [null, "both", 8, 1500],
+    ].map(async ([playstyle, shareRating, utr, elo]) => {
+      const candidate = await player();
+      await profile(candidate.id, Number(utr), Number(elo));
+      await json(await request(preferences, candidate, "PUT", { ...interested, shareRating }), 200);
+      cleanups.push(() => phaseAsUser(app, candidate.id, (client) =>
+        client.query("DELETE FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id])));
+      await phaseAsUser(app, candidate.id, (client) => client.query(
+        "UPDATE app.public_court_matchmaking_opt_ins SET playstyle = $2 WHERE player_id = $1", [candidate.id, playstyle]));
+      return candidate;
+    }));
+    const startsAt = new Date(Date.now() + 3_600_000).toISOString();
+    const endsAt = new Date(Date.now() + 7_200_000).toISOString();
+    const run = await json(await request(`${target}/runs`, requester, "POST", {
+      startsAt, endsAt, format: "singles", maxPlayers: 2, matchmakingCriteria: { playstyle: "counterpuncher" },
+    }), 201);
+    cleanups.push(() => phaseAsUser(app, requester.id, (client) =>
+      client.query("DELETE FROM app.public_court_sessions WHERE id = $1", [run.id])));
+    const endpoint = `${target}/matchmaking?runId=${run.id}`;
+    const first = await json(await request(`${endpoint}&limit=2`, requester), 200);
+    expect(first.items.map(({ playerId }: { playerId: string }) => playerId)).toEqual([candidates[1].id, candidates[2].id].sort());
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const earlier = candidates.find(({ id }) => id === first.items[0].playerId)!;
+    await json(await request(preferences, earlier, "PUT", { ...interested, optedIn: false }), 200);
+    const rest = await json(await request(`${endpoint}&cursor=${first.nextCursor}`, requester), 200);
+    expect(rest.items.map(({ playerId }: { playerId: string }) => playerId))
+      .toEqual([candidates[0].id, candidates[3].id, candidates[4].id, candidates[5].id]);
+    expect(rest.items[1]).not.toHaveProperty("courtsideRating");
+    expect(rest.items[1]).not.toHaveProperty("selfReportedUtr");
+    expect(rest.items[3]).not.toHaveProperty("playstyle");
+    expect(rest.nextCursor).toBeNull();
+  });
 });

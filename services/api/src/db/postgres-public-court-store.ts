@@ -251,25 +251,49 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   }
 }
 
+const UTR_RANGE_CENTS = 1550;
+const ELO_RANGE_CENTS = 400_000;
+
+function ratingGap(requester: number | null, candidate: number | null, rangeCents: number) {
+  if (requester === null || candidate === null || !Number.isFinite(requester) || !Number.isFinite(candidate)) return Number.MAX_VALUE;
+  return Math.abs(Math.round(requester * 100) - Math.round(candidate * 100)) / rangeCents;
+}
+
 export function postgresPublicCourtCompetition(appPool: Pool, secret: string): PublicCourtCompetition {
   const paginate = paginator(secret);
   return {
     findPartners: ({ actorId, courtId, runId, ...page }) => phaseAsUser(appPool, actorId, async (client) => {
       const { matchmakingCriteria: criteria } = runId
         ? runFromRow(requiredRun(await runById(client, courtId, runId))) : {};
+      const { rows: [requester] } = await client.query<{
+        playstyle: CandidateRow["playstyle"]; utr: number | null; elo: number | null;
+      }>(
+        `SELECT o.playstyle, pp.self_reported_utr::float8 AS utr, pp.courtside_rating::float8 AS elo
+         FROM (SELECT app.current_user_id() AS id) actor
+         LEFT JOIN app.player_profiles pp ON pp.user_id = actor.id
+         LEFT JOIN app.public_court_matchmaking_opt_ins o ON o.player_id = actor.id`,
+      );
+      const requestedPlaystyle = criteria?.playstyle ?? requester.playstyle;
       const { rows } = await client.query<CandidateRow>(
         `SELECT player_id AS "playerId", display_name AS "displayName", playstyle,
           courtside_rating AS "courtsideRating", self_reported_utr AS "selfReportedUtr"
          FROM app.public_court_matchmaking WHERE park_id = $1
            AND char_length(display_name) BETWEEN 1 AND 120
-           AND ($2::text IS NULL OR playstyle = $2)
-           AND ($3::float8 IS NULL OR courtside_rating BETWEEN $3 AND $4)
-           AND ($5::numeric IS NULL OR self_reported_utr BETWEEN $5 AND $6)`,
-        [courtId, criteria?.playstyle, criteria?.eloRange?.min, criteria?.eloRange?.max,
+           AND ($2::float8 IS NULL OR courtside_rating BETWEEN $2 AND $3)
+           AND ($4::numeric IS NULL OR self_reported_utr BETWEEN $4 AND $5)`,
+        [courtId, criteria?.eloRange?.min, criteria?.eloRange?.max,
           criteria?.utrRange?.min, criteria?.utrRange?.max],
       );
-      const result = paginate(rows, ({ playerId }) => [0, playerId], 1, ["park-partners-by-id", actorId, courtId, runId], page);
-      return { items: result.items.map(({ courtsideRating, selfReportedUtr, ...candidate }) => ({
+      const ranked = rows.map((candidate) => ({
+        candidate,
+        playstyleTier: requestedPlaystyle === null || candidate.playstyle === requestedPlaystyle ? 0 : candidate.playstyle === null ? 2 : 1,
+        // Compare like-for-like first, then express each gap as a fraction of its own rating scale.
+        distance: Math.min(ratingGap(requester.utr, candidate.selfReportedUtr === null ? null : Number(candidate.selfReportedUtr), UTR_RANGE_CENTS),
+          ratingGap(requester.elo, candidate.courtsideRating, ELO_RANGE_CENTS)),
+      }));
+      const result = paginate(ranked, ({ playstyleTier, distance, candidate }) => [playstyleTier, distance, candidate.playerId],
+        1, ["park-partners-by-fit", actorId, courtId, runId, criteria, requestedPlaystyle, requester.utr, requester.elo], page);
+      return { items: result.items.map(({ candidate: { courtsideRating, selfReportedUtr, ...candidate } }) => ({
         ...candidate, ...(courtsideRating !== null && { courtsideRating }),
         ...(selfReportedUtr !== null && { selfReportedUtr: Number(selfReportedUtr) }),
       })), nextCursor: result.nextCursor };

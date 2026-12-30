@@ -57,7 +57,7 @@ async function open(scheme, width, routes = {}) {
     await route.fulfill({ status: value.body ? value.status : 200, json: value.body ?? value });
   });
   await page.goto("/play");
-  await page.getByRole("heading", { name: "Play", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Challenge", exact: true }).waitFor();
   return { page, context, requests };
 }
 

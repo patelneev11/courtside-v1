@@ -104,7 +104,7 @@ async function signIn(page, person) {
   ]);
   assert.equal(response.status(), 200, "browser cookie login");
   await page.waitForURL("**/home");
-  await page.getByText("You’re signed in.").waitFor();
+  await page.getByRole("link", { name: "My bookings", exact: true }).waitFor();
 }
 
 async function visit(t, path, heading) {
@@ -165,7 +165,7 @@ test("Phase 1: browser signup, onboarding, cookie login/logout; auth refusals", 
   ]);
   assert.equal(created.status(), 201);
   await page.waitForURL("**/home");
-  await page.getByText("You’re signed in.").waitFor();
+  await page.getByRole("link", { name: "My bookings", exact: true }).waitFor();
   const signedUp = await page.request.get("/api/v1/me");
   assert.equal(signedUp.status(), 200);
   const account = await signedUp.json();
@@ -255,7 +255,7 @@ test("Phase 3: league enrollment, scheduling, dual scoring, Elo, standings and G
   await pool.query("INSERT INTO app.seasons (id,league_id,name,starts_on,ends_on,status,fee_cents) VALUES ($1,$2,'E2E Season',current_date,current_date+42,'enrolling',0)", [season, league]);
   await pool.query("INSERT INTO app.divisions (id,season_id,name,format,level_min,level_max,capacity) VALUES ($1,$2,'E2E Singles','singles',2.5,5.5,8)", [division, season]);
   await pool.query("INSERT INTO app.matches (id,source,division_id,player_a_id,player_b_id) VALUES ($1,'league',$2,$3,$4)", [match, division, player.id, rival.id]);
-  const page = await visit(t, "/play", "Play");
+  const page = await visit(t, "/play", "Challenge");
   await page.getByRole("tab", { name: "Leagues", exact: true }).click();
   await page.getByRole("button", { name: "View " + leagueName, exact: true }).waitFor();
   const route = "/leagues/" + league;

@@ -29,6 +29,7 @@ import type { BookStore } from "./db/book-store.js";
 import { EmailAlreadyExists, publicAccount, type AuthStore } from "./db/types.js";
 import { cookieToken, requireRole, requireSession, sessionCookieToken } from "./middleware/auth.js";
 import { mutations, paginator } from "./phase-http.js";
+import { publicCourtRoutes, type PublicCourtOptions } from "./public-court-routes.js";
 import { ApiError, logIn, signUp, signupIsMinor } from "./schemas/auth.js";
 import { stripVideoMetadata, videoDurationMs } from "./video-duration.js";
 import { bookingInput, entityId, idempotencyKey, joinClassInput } from "./schemas/book.js";
@@ -51,6 +52,7 @@ type ApiOptions = {
   postgresCoachRunner?: PostgresCoachRunner;
   coachConnect?: CoachConnectService;
   clipVideo?: ClipVideoStorage;
+  publicCourts?: PublicCourtOptions;
   booking?: {
     store: BookStore; stripe: StripeAdapter; webhookSecret?: string; webhookAccount?: string;
     joinRateLimit?: AuthRateLimitOptions; paymentsEnabled?: boolean;
@@ -93,7 +95,7 @@ async function readJson(request: IncomingMessage) {
 export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
   activity = new MemoryActivityStore(), challenges, phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
-  clipVideo,
+  clipVideo, publicCourts,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
 }: ApiOptions) {
   if ((postgresCoach || !(activity instanceof MemoryActivityStore) || (challenges && !(challenges instanceof MemoryChallengeStore))) && !phaseReceipts) {
@@ -130,6 +132,7 @@ export function createApiServer({
     }
     : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, playback.issue, { ...coach, store: memoryCoachStore }, clipVideo);
   const connectRoutes = coachConnectRoutes(coachConnect, mutate, booking?.store);
+  const parksRoutes = publicCourts && publicCourtRoutes(publicCourts, authSecret, clientIp);
   const page = paginator(authSecret);
   const loadAccount = (id: string) => store.getAccount(id);
   if (activity instanceof MemoryActivityStore) {
@@ -209,6 +212,19 @@ export function createApiServer({
       const url = new URL(request.url ?? "/", origin);
       if (url.origin !== origin) throw new ApiError("NOT_FOUND");
       path = url.pathname;
+
+      if (parksRoutes) {
+        const result = await parksRoutes(method, { request, response, url, readJson: () => readJson(request) }, async () => {
+          const { user, session } = await requireSession(request, adapter);
+          if (method !== "GET") {
+            if (request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+            else rejectForeignOrigin(request);
+          }
+          return getAccount(user.id);
+        });
+        if (result?.status === 204) return void response.writeHead(204).end();
+        if (result) return json(response, result.status, result.body);
+      }
 
       if (clipVideo && method === "PUT") {
         const uploadMatch = /^\/api\/v1\/ai-coach\/clips\/uploads\/([^/]+)$/.exec(path);
@@ -571,7 +587,8 @@ export function createApiServer({
       const failure = error instanceof ApiError ? error : error instanceof EmailAlreadyExists
         ? new ApiError("EMAIL_IN_USE") : new ApiError("INTERNAL_ERROR");
       if (failure.status === 500) {
-        const message = error instanceof Error ? error.message : "Unknown error";
+        const message = path?.startsWith("/api/v1/public-courts") ? "Public Courts request failed"
+          : error instanceof Error ? error.message : "Unknown error";
         console.error("Unexpected API error", { method, path, requestId, message });
       }
       json(response, failure.status, { error: { code: failure.code, message: failure.message, details: {}, requestId } });

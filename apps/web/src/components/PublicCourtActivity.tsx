@@ -159,8 +159,9 @@ function Runs({ court, selectedRunId, selectRun }: {
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    const form = new FormData(event.currentTarget);
+    if (busy || runs.loading || runs.error) return;
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     const starts = new Date(String(form.get("start"))).getTime(), ends = new Date(String(form.get("end"))).getTime();
     const maxPlayers = format === "singles" ? 2 : format === "doubles" ? 4 : Number(form.get("capacity"));
     setStatus("");
@@ -185,6 +186,7 @@ function Runs({ court, selectedRunId, selectRun }: {
     void changeRun(async () => {
       const result = await activity.createRun(court.id, input, createKey.current ??= crypto.randomUUID());
       createKey.current = undefined;
+      formElement.reset();
       if (input.matchmakingCriteria) selectRun(result);
       return result;
     }, "create", "Run created.");
@@ -226,9 +228,9 @@ function Runs({ court, selectedRunId, selectRun }: {
           onPress={() => void join(run.id)}>
           {run.status === "full" ? "Join waitlist" : "Join run"}</Button>}</div>
     </li>)}</ul>}
-    {!runs.error && !runs.loading && <form aria-label="Create run" className="cs-stack cs-court-form" onSubmit={create}
+    <form aria-label="Create run" className="cs-stack cs-court-form" onSubmit={create}
       onChange={() => { createKey.current = undefined; }}>
-      <fieldset disabled={!!busy}><legend>Create a run</legend>
+      <fieldset disabled={!!busy || runs.loading || !!runs.error}><legend>Create a run</legend>
         <div className="cs-court-fields">
           <label>Format<select value={format} onChange={(event) => setFormat(event.target.value as typeof format)}>
             {options(courtFormats.filter((value) => value !== "group" || !!cap))}
@@ -248,7 +250,7 @@ function Runs({ court, selectedRunId, selectRun }: {
         </details>
         <div><Button type="submit" loading={busy === "create"}>Create run</Button></div>
       </fieldset>
-    </form>}
+    </form>
     <Feedback loading={busy ? "Updating runs…" : undefined} error={error} status={status} />
   </Panel>;
 }

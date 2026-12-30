@@ -20,7 +20,7 @@ const futureRun = {
   endsAt: "2099-01-02T13:00:00.000Z", status: "full", joinedCount: 2, waitlistCount: 0, myStatus: "not_joined",
 };
 const fail = (code: string, status = 403) => Response.json({ error: { code } }, { status });
-type Route = (path: string, request: RequestInit) => Response | undefined;
+type Route = (path: string, request: RequestInit) => Response | Promise<Response> | undefined;
 
 async function openLiveCourt(route: Route = () => undefined, ageFlag: { isMinor?: unknown } = { isMinor: false }) {
   vi.spyOn(appShell, "useAccount").mockReturnValue({
@@ -194,9 +194,10 @@ it("creates a run and displays the server's waitlist and leave results", async (
 });
 
 it("shows a server-side waitlist promotion the next time runs are refreshed", async () => {
-  let run = futureRun;
+  let run = futureRun, response: Promise<Response> | undefined;
+  let failRefresh!: (response: Response) => void;
   const { user } = await openLiveCourt((path) => {
-    if (path.endsWith("/runs")) return Response.json({ items: [run], nextCursor: null });
+    if (path.endsWith("/runs")) return response ?? Response.json({ items: [run], nextCursor: null });
     if (path.endsWith("/join")) {
       run = { ...futureRun, myStatus: "waitlisted", waitlistCount: 1 };
       return Response.json(run);
@@ -204,9 +205,29 @@ it("shows a server-side waitlist promotion the next time runs are refreshed", as
   });
   await user.click(await screen.findByRole("button", { name: "Join waitlist" }));
   await screen.findByText(/1 on waitlist · Waitlisted/);
-  run = { ...run, myStatus: "joined", waitlistCount: 0 };
+  const form = screen.getByRole("form", { name: "Create run" });
+  const start = within(form).getByLabelText("Starts at (local time)");
+  const end = within(form).getByLabelText("Ends at (local time)");
+  await user.click(within(form).getByText("Matchmaking criteria (optional)"));
+  const playstyle = within(form).getByLabelText("Preferred playstyle");
+  fireEvent.change(start, { target: { value: "2099-02-01T12:00" } });
+  fireEvent.change(end, { target: { value: "2099-02-01T13:00" } });
+  await user.selectOptions(playstyle, "all_court");
+  response = new Promise((resolve) => { failRefresh = resolve; });
   await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+  expect(screen.getByText("Loading runs…")).toBeTruthy();
+  expect(screen.getByRole("form", { name: "Create run" })).toBe(form);
+  failRefresh(fail("UNKNOWN", 500));
+  const retry = await screen.findByRole("button", { name: "Retry runs" });
+  expect(screen.getByRole("form", { name: "Create run" })).toBe(form);
+  run = { ...run, myStatus: "joined", waitlistCount: 0 };
+  response = undefined;
+  await user.click(retry);
   await screen.findByText(/0 on waitlist · Joined/);
+  expect(screen.getByRole("form", { name: "Create run" })).toBe(form);
+  expect(start).toHaveProperty("value", "2099-02-01T12:00");
+  expect(end).toHaveProperty("value", "2099-02-01T13:00");
+  expect(playstyle).toHaveProperty("value", "all_court");
 });
 
 it("uses a fresh join key after leaving a run whose first join response was lost", async () => {

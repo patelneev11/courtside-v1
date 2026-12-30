@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
-  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, clipUploadRequestSchema, type AdmissionTerms, type ClipUploadRequest,
+  MAX_UPLOAD_GRANT_TTL_MS, SANDBOX_UPLOAD_ORIGIN, type AdmissionTerms, type ClipUploadRequest,
 } from "@courtside/ai-coach";
 import { ApiError } from "../schemas/auth.js";
 import { entityId } from "../schemas/book.js";
 import { admitClipJob, expireClipJobs } from "./postgres-coach-jobs.js";
-import { phaseAsUser } from "./postgres-phase-transaction.js";
+import { phaseAsUser, phaseTransaction } from "./postgres-phase-transaction.js";
 import { serviceConnection } from "./service-transaction.js";
 
 type Job = {
@@ -14,11 +14,11 @@ type Job = {
   finished_at: Date | null; failure_code: string | null;
 };
 type Clip = {
-  id: string; status: string; size_bytes: string; duration_ms: number | null;
+  id: string; status: string; size_bytes: string | null; duration_ms: number | null;
   expires_at: Date | null; revoked_at: Date | null; policy_version: string | null;
 };
 
-const pendingGrant = `c.id = $1 AND c.storage_key = $2 AND c.status = 'uploading'
+const pendingGrant = `c.id = $1 AND m.storage_key = $2 AND c.status = 'uploading'
   AND c.expires_at > clock_timestamp()
   AND v.id = c.consent_id AND v.revoked_at IS NULL AND v.policy_version = $3
   AND EXISTS (SELECT 1 FROM app.consent_records h WHERE h.user_id = c.user_id
@@ -80,12 +80,15 @@ export class PostgresCoachStore {
         WHERE user_id = $1 AND purpose IN ('video_analysis', 'ai_coach_health_data') AND revoked_at IS NULL
           AND policy_version LIKE 'ai-coach-clip:%'`,
       [owner]);
+      await db.query(`SELECT app.delete_ai_coach_job(id)
+        FROM app.ai_coach_jobs WHERE user_id = $1 AND kind = 'clip_analysis'`, [owner]);
+      await db.query("SELECT app.delete_clip(id) FROM app.clips WHERE user_id = $1", [owner]);
     });
     await this.service.query(`UPDATE app.ai_coach_jobs j
       SET status = 'failed', failure_code = 'CONSENT_REVOKED', finished_at = clock_timestamp()
       FROM app.clips c JOIN app.consent_records r ON r.id = c.consent_id
       WHERE j.user_id = $1 AND j.clip_id = c.id AND r.policy_version LIKE 'ai-coach-clip:%' AND r.revoked_at IS NOT NULL
-        AND j.deleted_at IS NULL AND j.status IN ('queued', 'running')`, [owner]);
+        AND j.status IN ('queued', 'running')`, [owner]);
   }
 
   async upload(owner: string, consent: string, input: ClipUploadRequest) {
@@ -114,32 +117,49 @@ export class PostgresCoachStore {
     const params = this.grantParams(grantUrl);
     if (!params) return false;
     const { rowCount } = await this.service.query(
-      `SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id WHERE ${pendingGrant}`, params,
+      `SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+        CROSS JOIN app.clip_upload_metadata($1) m WHERE ${pendingGrant}`, params,
     );
     return Boolean(rowCount);
   }
 
-  /** Marks a pending sandbox upload ready with supplied fixture metadata. */
-  async completeUpload(
-    grantUrl: string, measured: { sizeBytes: number; durationMs: number; contentType?: string },
+  async completeVideoUpload(
+    grantUrl: string, measured: { sizeBytes: number; durationMs: number; contentType: string },
+    persist: () => Promise<void>, remove: () => Promise<unknown>,
   ) {
     const params = this.grantParams(grantUrl);
-    const contentType = clipUploadRequestSchema.shape.contentType.safeParse(measured.contentType);
-    if (!params || !Number.isSafeInteger(measured.sizeBytes) || measured.sizeBytes <= 0 ||
-      !Number.isSafeInteger(measured.durationMs) || measured.durationMs <= 0 || !contentType.success) return false;
-    const { rowCount } = await this.service.query(
-      `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5, expires_at = NULL
-        FROM app.consent_records v
-        WHERE ${pendingGrant} AND c.content_type = $6`,
-      [...params, measured.durationMs, measured.sizeBytes, contentType.data],
-    ).catch(() => ({ rowCount: 0 }));
-    return (rowCount ?? 0) > 0;
+    if (!params) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+    await phaseTransaction(this.servicePool, async (db) => {
+      const { rows: [pending] } = await db.query<{ size_bytes: string; content_type: string }>(
+        `SELECT m.size_bytes, m.content_type FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+          CROSS JOIN app.clip_upload_metadata($1) m
+          WHERE ${pendingGrant} FOR UPDATE OF c`, params,
+      );
+      if (!pending) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+      if (Number(pending.size_bytes) !== measured.sizeBytes || pending.content_type !== measured.contentType) {
+        throw new ApiError("VALIDATION_ERROR");
+      }
+      await persist();
+      try {
+        const { rowCount } = await db.query(
+          `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5,
+            expires_at = NULL, upload_completed_at = clock_timestamp()
+            FROM app.consent_records v CROSS JOIN app.clip_upload_metadata($1) m
+            WHERE ${pendingGrant}`, [...params, measured.durationMs, measured.sizeBytes],
+        );
+        if (!rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
+      } catch (error) {
+        await remove();
+        throw error;
+      }
+    });
   }
 
   async ownedClip(owner: string, clip: string, consent: string) {
     const { rows: [row] } = await this.service.query<Clip>(
-      `SELECT c.id, c.status, c.size_bytes, c.duration_ms, c.expires_at, r.revoked_at, r.policy_version
+      `SELECT c.id, c.status, m.size_bytes, m.duration_ms, c.expires_at, r.revoked_at, r.policy_version
         FROM app.clips c LEFT JOIN app.consent_records r ON r.id = c.consent_id
+        LEFT JOIN LATERAL app.clip_upload_metadata(c.id) m ON true
         WHERE c.id = $1 AND c.user_id = $2 AND c.status <> 'deleted' AND c.consent_id = $3`, [clip, owner, consent],
     );
     if (!row) {

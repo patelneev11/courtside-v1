@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import config from "../../next.config";
 
 it("serves the public landing at the root with a direct product sign-in link", async () => {
@@ -19,6 +19,23 @@ it("includes the reference’s labeled Public Courts matchmaking demo", () => {
   expect(feature?.textContent).toContain("not live court or player data");
   expect(feature?.querySelector("#court-match-status")?.textContent).toBe("Showing 6 sample sessions.");
   expect(feature?.querySelector("#court-match-form")).not.toBeNull();
+});
+
+it.each([200, 401, 503])("uses the verified session to select the landing CTA (HTTP %s)", async (status) => {
+  const landing = new DOMParser().parseFromString(readFileSync("public/marketing.html", "utf8"), "text/html");
+  const cta = landing.querySelector<HTMLAnchorElement>(".nav-cta")!;
+  const session = Array.from(landing.scripts).find((script) => script.textContent?.includes("/auth/session"))!;
+  const fetchSession = vi.fn().mockResolvedValue(new Response(null, { status }));
+  document.body.append(cta);
+  try {
+    new Function("fetch", session.textContent!)(fetchSession);
+    await Promise.resolve();
+    expect(fetchSession).toHaveBeenCalledWith("/api/v1/auth/session", { cache: "no-store" });
+    expect(cta.getAttribute("href")).toBe(status === 200 ? "/home" : "/sign-in");
+    expect(cta.textContent?.trim()).toBe(status === 200 ? "Open App" : "Get on court");
+  } finally {
+    cta.remove();
+  }
 });
 
 it("updates the sample cards immediately and restores them on reset", async () => {

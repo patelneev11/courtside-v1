@@ -419,12 +419,14 @@ describe("mobile authentication", () => {
     expect(storeAccessToken).toHaveBeenCalledWith(login.accessToken);
 
     fetchMock.mockResolvedValueOnce(Response.json({ status: "ok" }));
-    fireEvent.click(button("Sign out"));
+    await act(async () => { fireEvent.click(button("Sign out")); });
     expect((await screen.findByRole("alert")).textContent).toBe("Something went wrong. Try again.");
     expect(screen.getByText(account.email)).toBeTruthy();
     expect(clearAccessToken).not.toHaveBeenCalled();
+    const callsBeforeRetry = fetchMock.mock.calls.length;
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     fireEvent.click(button("Sign out"));
+    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRetry + 1);
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/logout$/), expect.objectContaining({
       headers: { Accept: "application/json", Authorization: "Bearer test-session" },
     }));

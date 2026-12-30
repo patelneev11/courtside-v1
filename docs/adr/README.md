@@ -14,5 +14,6 @@
 | [0010](0010-leaderboards-and-challenges.md) | Courtside-owned challenge scoring and privacy-filtered leaderboards | Proposed — founder and security gates |
 | [0011](0011-marketing-to-product-routing.md) | Public marketing landing page and safe web and mobile product entry | Proposed — founder and security gates |
 | [0012](0012-chicago-public-courts.md) | US public parks directory, real check-ins and open play, starting in Chicago | Proposed — founder and security gates |
+| [0013](0013-google-signin-oauth.md) | Google sign-in with separate Courtside registration | Proposed |
 
 See [Architecture](../architecture.md) for repository boundaries and build order.

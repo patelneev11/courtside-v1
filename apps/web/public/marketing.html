@@ -1230,7 +1230,7 @@ svg { display:block; max-width:100% }
   ].map(([title,glyph,rows]) => [title,glyph,rows.map(listing).join("")]));
 
 
-  const plan = (cls, name, badge, price, per, fee, items, cta, primary) => `<article class="plan ${cls} lift"><div class="plan-top"><p class="label">${name}</p><span class="label">${badge}</span></div><p class="price num">${price}<small> ${per}</small></p><p class="fee muted">${fee}</p><ul>${items.map(([text, soon]) => `<li><span class="plus">+</span><span>${text}${soon ? '<span class="soon">Soon</span>' : ''}</span></li>`).join("")}</ul><a class="button ${primary ? "primary" : "outline"} kinetic" href="#top">${cta}</a></article>`;
+  const plan = (cls, name, badge, price, per, fee, items, cta, primary) => `<article class="plan ${cls} lift"><div class="plan-top"><p class="label">${name}</p><span class="label">${badge}</span></div><p class="price num">${price}<small> ${per}</small></p><p class="fee muted">${fee}</p><ul>${items.map(([text, soon]) => `<li><span class="plus">+</span><span>${text}${soon ? '<span class="soon">Soon</span>' : ''}</span></li>`).join("")}</ul><a class="button ${primary ? "primary" : "outline"} kinetic" href="/sign-in">${cta}</a></article>`;
   const plans = annual => `<div class="plans">${[
     plan("free","Qualis","Free","$0","/ forever","8% booking fee per booking, plus Stripe fees.",[["Book courts, lessons and classes"],["Search and compare gear"],["Chat with coaches you book"],["Session logging"],["Monthly AI swing analyses"]],"Start free",false),
     plan("","Masters","Most popular",annual ? "$79.99" : "$9.99",annual ? "/ year" : "/ month","Booking fee drops to about 1–2%, plus Stripe fees.",[["Custom drills and workout logs"],["AI playstyle analysis"],["Smart gear recommendations"],["Heart rate syncing"],["SMS coaching and court alerts",true]],"Choose Masters",true),
@@ -1366,6 +1366,7 @@ if (location.protocol !== "file:") {
     const cta = document.querySelector(".nav-cta");
     cta.href = "/home";
     cta.querySelector("span").textContent = "Open App";
+    document.querySelectorAll("#pricing-demo .plan a").forEach(link => { link.href = "/home"; });
   }).catch(() => {});
 }
 </script>

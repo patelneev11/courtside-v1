@@ -71,6 +71,7 @@ END WHERE metric IN ('court_time_minutes', 'club_hours', 'sessions_count', 'veri
 ALTER TABLE app.challenges
   DROP COLUMN description,
   DROP COLUMN badge_label,
+  DROP CONSTRAINT challenges_club_hours_requires_club_check,
   DROP CONSTRAINT challenges_metric_check,
   ADD CONSTRAINT challenges_metric_check CHECK (metric IN ('court_hours', 'sessions', 'skill_score'));
 

@@ -49,6 +49,9 @@ INSERT INTO app.leaderboard_settings (player_id, is_visible)
   WHERE id::text LIKE '46000000-%' AND email <> '0006-viewer@example.test';
 INSERT INTO app.blocks (blocker_id, blocked_id) VALUES
   ('46000000-0000-4000-8000-000000000006', '46000000-0000-4000-8000-000000000001');
+INSERT INTO app.clubs (id, name, address, city, state, zip, timezone) VALUES
+  ('46100000-0000-4000-8000-000000000003', 'Challenge fixture', '1 Fixture Way', 'Chicago', 'IL', '60601',
+    'America/Chicago');
 INSERT INTO app.session_logs (player_id, session_type, starts_at, ends_at)
   SELECT id, 'practice', now() - interval '2 hours', now() - interval '1 hour'
   FROM app.users WHERE id::text LIKE '46000000-%' AND email <> '0006-viewer@example.test';
@@ -72,9 +75,13 @@ INSERT INTO app.challenge_participants (challenge_id, player_id, progress)
   FROM app.challenges c CROSS JOIN app.leaderboard_point_ledger l
   WHERE c.id::text LIKE '46100000-%' AND l.occurred_at = now() - interval '1 hour';
 
-INSERT INTO app.challenges (title, metric, target, cadence, starts_at, ends_at)
-  SELECT 'ADR 0010', metric, 1, 'weekly', now(), now() + interval '7 days'
+INSERT INTO app.challenges (title, metric, target, cadence, starts_at, ends_at, club_id)
+  SELECT 'ADR 0010', metric, 1, 'weekly', now(), now() + interval '7 days',
+    CASE WHEN metric = 'club_hours' THEN '46100000-0000-4000-8000-000000000003'::uuid END
   FROM unnest(ARRAY['sessions_count', 'streak_days', 'club_hours']) AS metrics(metric);
+SELECT pg_temp.expect_error('INSERT INTO app.challenges (title, metric, target, cadence, starts_at, ends_at, club_id)
+  VALUES (''Clubless'', ''club_hours'', 1, ''weekly'', now(), now() + interval ''7 days'', NULL)', '23514');
+\echo 'PASS: club_hours requires a club'
 SELECT pg_temp.expect_rows('SELECT DISTINCT metric FROM app.challenges
   WHERE (id::text LIKE ''46100000-%'' OR title = ''ADR 0010'')
     AND metric IN (''court_time_minutes'', ''sessions_count'', ''verified_wins'', ''streak_days'', ''club_hours'')', 5);
@@ -117,6 +124,16 @@ SELECT pg_temp.expect_rows('SELECT FROM app.leaderboard_point_ledger', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.challenge_leaderboard', 0);
 
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+
+SELECT pg_temp.expect_rows('SELECT FROM app.challenge_participants
+  WHERE challenge_id = ''46100000-0000-4000-8000-000000000001''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.challenge_participants
+  WHERE challenge_id = ''46100000-0000-4000-8000-000000000002''', 0);
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
+SELECT pg_temp.expect_rows('SELECT FROM app.challenge_participants
+  WHERE challenge_id = ''46100000-0000-4000-8000-000000000002'' AND player_id = app.current_user_id()', 1);
+SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
+\echo 'PASS: unpublished challenge progress is visible only to the participant'
 
 DO $$
 DECLARE
@@ -166,6 +183,28 @@ END;
 $$;
 
 \echo 'PASS: forced RLS, opt-in/screening/block privacy, own progress, leaderboard windows and append-only grants'
+
+SAVEPOINT match_awards;
+SET LOCAL ROLE NONE;
+INSERT INTO app.matches (id, source, player_a_id, player_b_id, status, winner_id, confirmed_at) VALUES
+  ('46100000-0000-4000-8000-000000000004', 'casual', '46000000-0000-4000-8000-000000000002',
+    '46000000-0000-4000-8000-000000000001', 'confirmed', '46000000-0000-4000-8000-000000000002', clock_timestamp()),
+  ('46100000-0000-4000-8000-000000000005', 'casual', '46000000-0000-4000-8000-000000000002',
+    '46000000-0000-4000-8000-000000000001', 'confirmed', '46000000-0000-4000-8000-000000000002',
+    clock_timestamp() + interval '1 day');
+SELECT pg_temp.expect_rows('SELECT FROM app.matches WHERE id = ''46100000-0000-4000-8000-000000000004''
+  AND confirmed_at > transaction_timestamp()', 1);
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points)
+VALUES ('46000000-0000-4000-8000-000000000002', 'match_win', '46100000-0000-4000-8000-000000000004', 10);
+SELECT pg_temp.expect_error('INSERT INTO app.leaderboard_point_ledger (player_id, source_type, source_id, points)
+  VALUES (''46000000-0000-4000-8000-000000000002'', ''match_win'', ''46100000-0000-4000-8000-000000000005'', 10)',
+  '23514');
+SET LOCAL ROLE NONE;
+SELECT pg_temp.expect_rows('SELECT FROM app.leaderboard_point_ledger l JOIN app.matches m ON m.id = l.source_id
+  WHERE m.id = ''46100000-0000-4000-8000-000000000004'' AND l.occurred_at = m.confirmed_at', 1);
+ROLLBACK TO SAVEPOINT match_awards;
+\echo 'PASS: leaderboard awards accept same-transaction confirmations and reject future events'
 
 SET LOCAL ROLE courtside_service;
 INSERT INTO app.consent_records (user_id, purpose, policy_version)

@@ -5,6 +5,7 @@ ALTER TABLE app.challenges
   ADD CONSTRAINT challenges_metric_check
     CHECK (metric IN ('court_hours', 'sessions', 'skill_score', 'court_time_minutes', 'sessions_count',
       'verified_wins', 'streak_days', 'club_hours')),
+  ADD CONSTRAINT challenges_club_hours_requires_club_check CHECK (metric <> 'club_hours' OR club_id IS NOT NULL),
   ADD COLUMN description text,
   ADD COLUMN badge_label text;
 
@@ -74,7 +75,7 @@ BEGIN
         AND (NEW.source_type <> 'gauntlet_win' OR source = 'gauntlet');
     ELSE NULL;
   END CASE;
-  IF event_at IS NULL OR event_at > now() THEN
+  IF event_at IS NULL OR event_at > clock_timestamp() THEN
     RAISE EXCEPTION 'Leaderboard award requires a completed source event for this player'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -94,6 +95,9 @@ CREATE POLICY challenge_participants_read_leaderboard ON app.challenge_participa
   FOR SELECT TO courtside_app USING (
     app.current_user_id() IS NOT NULL AND app_private.is_adult(player_id)
     AND app_private.is_on_leaderboards(player_id) AND NOT app_private.is_blocked(player_id)
+    AND EXISTS (
+      SELECT FROM app.challenges c WHERE c.id = challenge_participants.challenge_id AND c.is_published
+    )
   );
 
 CREATE FUNCTION app_private.leaderboard_aggregate(window_start timestamptz) RETURNS TABLE (

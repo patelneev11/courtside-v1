@@ -122,7 +122,8 @@ echo 'Checking verified Chicago public parks seed idempotency'
 run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
 public_directory_snapshot() {
   run_sql -At -c "SELECT to_jsonb(c) FROM app.public_court_cities c ORDER BY slug;
-    SELECT to_jsonb(p) FROM app.public_parks p ORDER BY slug;"
+    SELECT to_jsonb(p) FROM app.public_parks p ORDER BY slug;
+    SELECT to_jsonb(c) FROM app.public_park_courts c ORDER BY park_id, court_number;"
 }
 public_directory=$(public_directory_snapshot)
 run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
@@ -130,11 +131,27 @@ if ! diff <(echo "$public_directory") <(public_directory_snapshot); then
   echo 'FAIL: Chicago public parks seed changed the directory on reload' >&2
   exit 1
 fi
+check_chicago_directory() {
+  if [[ $(run_sql -At -c "
+    SELECT count(*) FROM app.public_parks WHERE city_slug = 'chicago';
+    SELECT count(*) FROM app.public_park_courts c JOIN app.public_parks p ON p.id = c.park_id
+      WHERE p.city_slug = 'chicago' AND c.surface = p.surface AND c.venue_type = p.venue_type;
+    SELECT count(*) FROM app.public_court_checkins;
+    SELECT count(*) FROM app.public_court_sessions;
+    SELECT count(*) FROM app.public_court_participants;
+    SELECT count(*) FROM app.leaderboard_point_ledger;") != $'8\n56\n0\n0\n0\n0' ]]; then
+    echo 'FAIL: Chicago seed is missing parks or courts or created player activity' >&2
+    exit 1
+  fi
+  echo 'PASS: Chicago seed populated 8 parks and 56 courts with zero player activity'
+}
+check_chicago_directory
 echo 'Testing 0006 leaderboards, AI video and public courts row-level security'
 run_sql < "$db_dir/tests/rls_0006.sql"
 run_sql -c "
-  INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at, is_published)
-  SELECT '0006 downgrade ' || m, m, 'weekly', target, now(), now() + interval '1 week', true
+  INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at, is_published, club_id)
+  SELECT '0006 downgrade ' || m, m, 'weekly', target, now(), now() + interval '1 week', true,
+    CASE WHEN m = 'club_hours' THEN '20000000-0000-4000-8000-000000000001'::uuid END
   FROM (VALUES ('court_time_minutes', 90), ('club_hours', 1), ('sessions_count', 1),
     ('verified_wins', 1), ('streak_days', 1)) f(m, target);
   INSERT INTO app.challenges (title, metric, cadence, target, starts_at, ends_at)
@@ -235,6 +252,7 @@ if ! diff <(echo "$after_0006") <(echo "$(leaderboard_video_schema_snapshot)"); 
 fi
 echo 'PASS: 0006 reapply restores leaderboard, AI video and public courts schemas'
 run_sql < "$db_dir/seeds/0005_chicago_public_parks_seed.sql"
+check_chicago_directory
 demo_counts() {
   run_sql -At -c "
     SELECT relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM app.%I', relname),

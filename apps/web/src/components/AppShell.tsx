@@ -44,7 +44,7 @@ export function AppNav({ account }: { account: Account }) {
     <nav aria-label="Main navigation" className="cs-nav">
       <ul>
         {primary.map(([name, href]) => {
-          if (compact && href === "/play") return link("Play", href, "/play?tab=leagues");
+          if (href === "/play") return compact ? link("Play", href, "/play?tab=leagues") : link(name, href, "/play?tab=challenges");
           if (compact && href === "/public-courts") return link("Courts", href);
           return link(name, href);
         })}
@@ -59,7 +59,7 @@ export function AppNav({ account }: { account: Account }) {
             const menu = event.currentTarget.parentElement as HTMLDetailsElement;
             menu.open = false;
           }}>
-            {more.map(([name, href]) => link(name, href, href, href !== "/play"))}
+            {more.map(([name, href]) => link(name, href, href === "/play" ? "/play?tab=challenges" : href, href !== "/play"))}
           </ul>
         </details></li>}
       </ul>

@@ -8,7 +8,7 @@ const apiUrl = process.env.API_URL || "http://localhost:3001";
 // Same-origin /api/v1 keeps the auth cookies first-party.
 const config: NextConfig = {
   async headers() {
-    const html = readFileSync("public/marketing.html", "utf8");
+    const html = readFileSync("public/marketing.html", "utf8").replace(/\r\n?/g, "\n");
     const scriptHashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
       .map(([, script]) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`);
     const marketing = { key: "Content-Security-Policy", value: contentSecurityPolicy(scriptHashes) };

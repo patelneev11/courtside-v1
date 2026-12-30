@@ -27,6 +27,8 @@ const playerColumns = `user_id AS "userId", display_name AS "displayName",
   courtside_rating::double precision AS "courtsideRating", rating_confidence AS "ratingConfidence",
   subscription_tier AS "subscriptionTier", ${timestamps}`;
 const sessionColumns = 'user_id AS "userId", expires';
+const googleSessionPrefix = "courtside:google:session:";
+const googleSessionIdentifier = (subject: string) => googleSessionPrefix + hashSessionToken(subject);
 type StoredSession = Pick<AdapterSession, "userId" | "expires">;
 type ProfileRow<T> = Omit<T, "createdAt" | "updatedAt"> & { createdAt: Date; updatedAt: Date };
 
@@ -35,6 +37,7 @@ function serializeProfile<T extends { createdAt: Date; updatedAt: Date }>(row: T
 }
 
 export class PostgresAuthStore implements AuthStore {
+  private nextGoogleCleanup = 0;
   constructor(private readonly authPool: Pool, private readonly appPool: Pool, private readonly servicePool: Pool) {
     if (!servicePool) throw new Error("A PostgreSQL service pool (SERVICE_DATABASE_URL) is required.");
   }
@@ -66,10 +69,14 @@ export class PostgresAuthStore implements AuthStore {
         if (input.google && !await this.recordGoogleUse(
           client, "courtside:google:used-registration", input.google.pendingHash, input.google.expiresAt,
         )) throw new ApiError("PENDING_TOKEN_INVALID");
-        const terms = input.terms && (await client.query(
+        const termsColumns = input.terms ? (await client.query(
           `SELECT 1 FROM pg_attribute WHERE attrelid = 'app.users'::regclass
            AND attname IN ('terms_version', 'accepted_terms_at') AND NOT attisdropped`,
-        )).rowCount === 2 ? input.terms : undefined;
+        )).rowCount : 0;
+        if (termsColumns === 1 || (input.terms?.requirePersistence && termsColumns !== 2)) {
+          throw new ApiError("SERVICE_UNAVAILABLE");
+        }
+        const terms = termsColumns === 2 ? input.terms : undefined;
         const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
           `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at, email_verified, image
              ${terms ? ", terms_version, accepted_terms_at" : ""})
@@ -162,12 +169,17 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
-  async attachGoogleSubject(userId: string, subject: string) {
+  async attachGoogleSubject(userId: string, subject: string, authorizingToken: string) {
     return this.transaction(async (client) => {
       const inserted = await client.query(
         `INSERT INTO app.accounts (user_id, type, provider, provider_account_id) VALUES ($1, 'oauth', 'google', $2)
          ON CONFLICT (provider, provider_account_id) DO NOTHING`, [userId, subject],
       );
+      const { rows: [session] } = await client.query<{ expires: Date }>(
+        "SELECT expires FROM app.sessions WHERE session_token = $1 AND user_id = $2 FOR SHARE",
+        [hashSessionToken(authorizingToken), userId],
+      );
+      if (!session || session.expires.getTime() <= Date.now()) throw new ApiError("UNAUTHENTICATED");
       if (inserted.rowCount) return true;
       const existing = await client.query(
         "SELECT 1 FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1 AND user_id = $2",
@@ -209,10 +221,27 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   private async recordGoogleUse(client: PoolClient, identifier: string, hash: string, expires: Date) {
-    await client.query("DELETE FROM app.verification_tokens WHERE identifier = $1 AND expires <= now()", [identifier]);
+    const now = Date.now();
+    if (now >= this.nextGoogleCleanup) {
+      this.nextGoogleCleanup = now + 60_000;
+      await client.query(
+        `WITH expired AS (
+           SELECT identifier, token FROM app.verification_tokens
+           WHERE identifier LIKE 'courtside:google:%' AND expires <= now()
+             AND (identifier NOT LIKE $1 OR NOT EXISTS (
+               SELECT 1 FROM app.sessions WHERE session_token = app.verification_tokens.token
+             ))
+           LIMIT 256 FOR UPDATE SKIP LOCKED
+         )
+         DELETE FROM app.verification_tokens AS v USING expired
+         WHERE v.identifier = expired.identifier AND v.token = expired.token`, [`${googleSessionPrefix}%`],
+      );
+    }
     const inserted = await client.query(
       `INSERT INTO app.verification_tokens (identifier, token, expires)
-       SELECT $1, $2, $3::timestamptz WHERE $3::timestamptz > now() ON CONFLICT (identifier, token) DO NOTHING`,
+       SELECT $1, $2, $3::timestamptz WHERE $3::timestamptz > now()
+       ON CONFLICT (identifier, token) DO UPDATE SET expires = EXCLUDED.expires
+       WHERE app.verification_tokens.expires <= now()`,
       [identifier, hash, expires],
     );
     return Boolean(inserted.rowCount);
@@ -223,7 +252,15 @@ export class PostgresAuthStore implements AuthStore {
       const { rows: [removed] } = await client.query<{ user_id: string }>(
         "DELETE FROM app.accounts WHERE provider = $1 AND provider_account_id = $2 RETURNING user_id", [provider, accountId],
       );
-      if (provider === "google" && removed) await client.query("DELETE FROM app.sessions WHERE user_id = $1", [removed.user_id]);
+      if (provider === "google" && removed) {
+        await client.query(
+          `WITH revoked AS (
+             DELETE FROM app.verification_tokens WHERE identifier = $1 RETURNING token
+           )
+           DELETE FROM app.sessions AS s USING revoked
+           WHERE s.session_token = revoked.token AND s.user_id = $2`, [googleSessionIdentifier(accountId), removed.user_id],
+        );
+      }
     });
   }
 
@@ -416,7 +453,7 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
-  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string) {
+  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string, replacedToken?: string) {
     return this.transaction(async (client) => {
       if (googleSubject !== undefined) {
         const link = await client.query(
@@ -425,9 +462,15 @@ export class PostgresAuthStore implements AuthStore {
         );
         if (!link.rowCount) throw new ApiError("UNAUTHENTICATED");
       }
+      if (replacedToken !== undefined) await this.removeSession(client, replacedToken);
+      const hash = hashSessionToken(sessionToken);
       const { rows: [row] } = await client.query<StoredSession>(
         `INSERT INTO app.sessions (session_token, user_id, expires) VALUES ($1, $2, $3) RETURNING ${sessionColumns}`,
-        [hashSessionToken(sessionToken), userId, expires],
+        [hash, userId, expires],
+      );
+      if (googleSubject !== undefined) await client.query(
+        "INSERT INTO app.verification_tokens (identifier, token, expires) VALUES ($1, $2, $3)",
+        [googleSessionIdentifier(googleSubject), hash, expires],
       );
       return { ...row, sessionToken };
     });
@@ -457,9 +500,15 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async deleteSession(token: string) {
-    await this.transaction(async (client) => {
-      await client.query("DELETE FROM app.sessions WHERE session_token = $1", [hashSessionToken(token)]);
-    });
+    await this.transaction((client) => this.removeSession(client, token));
+  }
+
+  private async removeSession(client: PoolClient, token: string) {
+    const hash = hashSessionToken(token);
+    await client.query(
+      "DELETE FROM app.verification_tokens WHERE identifier LIKE $1 AND token = $2", [`${googleSessionPrefix}%`, hash],
+    );
+    await client.query("DELETE FROM app.sessions WHERE session_token = $1", [hash]);
   }
 
   async createVerificationToken(token: VerificationToken) {

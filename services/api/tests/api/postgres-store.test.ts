@@ -58,7 +58,17 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       await expect(store.register({ ...input, google: { ...google, pendingHash: revokedHash } }))
         .rejects.toMatchObject({ code: "PENDING_TOKEN_INVALID" });
       expect(await store.getUserByEmail(googleEmail)).toBeNull();
-      const registrations = await Promise.allSettled([store.register(input), store.register(input)]);
+      const { rows: [schema] } = await auth.query(
+        `SELECT count(*)::int AS columns FROM pg_attribute WHERE attrelid = 'app.users'::regclass
+         AND attname IN ('terms_version', 'accepted_terms_at') AND NOT attisdropped`,
+      );
+      const strict = { ...input, terms: { ...input.terms, requirePersistence: true } };
+      if (!schema.columns) {
+        await expect(store.register(strict)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+        expect(await store.getUserByEmail(googleEmail)).toBeNull();
+      }
+      const accepted = schema.columns ? strict : input;
+      const registrations = await Promise.allSettled([store.register(accepted), store.register(accepted)]);
       expect(registrations).toEqual(expect.arrayContaining([
         { status: "fulfilled", value: expect.objectContaining({ email: googleEmail }) },
         { status: "rejected", reason: expect.objectContaining({ code: "PENDING_TOKEN_INVALID" }) },
@@ -90,25 +100,41 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     const subject = `link-${suffix}`;
     const input = { name: null, role: "player", isMinor: false, passwordHash: null } as const;
     const addresses = [`first-${googleOtherEmail}`, `second-${googleOtherEmail}`];
+    const expires = new Date(Date.now() + 60_000);
+    const token = () => randomBytes(32).toString("base64url");
     try {
       const accounts = await Promise.all(addresses.map((email) => store.register({ ...input, email })));
-      const attached = await Promise.all(accounts.map(({ id }) => store.attachGoogleSubject(id, subject)));
+      const sessions = await Promise.all(accounts.map(({ id }) => store.createSession({ userId: id, expires, sessionToken: token() })));
+      const attached = await Promise.all(accounts.map(({ id }, i) => store.attachGoogleSubject(id, subject, sessions[i].sessionToken)));
       expect(attached.filter(Boolean)).toHaveLength(1);
-      const [winner, other] = attached[0] ? accounts : [...accounts].reverse();
-      expect(await store.attachGoogleSubject(winner.id, subject)).toBe(true);
-      expect(await store.attachGoogleSubject(other.id, subject)).toBe(false);
-      expect(await store.getUserByAccount("google", subject)).toMatchObject({ id: winner.id });
-      const expires = new Date(Date.now() + 60_000);
-      const token = () => randomBytes(32).toString("base64url");
-      const googleSession = await store.createSession({ userId: winner.id, expires, sessionToken: token() }, subject);
-      const oldSession = await store.createSession({ userId: winner.id, expires, sessionToken: token() });
-      const unrelated = await store.createSession({ userId: other.id, expires, sessionToken: token() });
-      await store.unlinkAccount("google", subject);
-      expect(await store.getSessionAndUser(googleSession.sessionToken)).toBeNull();
-      expect(await store.getSessionAndUser(oldSession.sessionToken)).toBeNull();
-      expect(await store.getSessionAndUser(unrelated.sessionToken)).not.toBeNull();
-      await expect(store.createSession({ ...googleSession, sessionToken: token() }, subject))
-        .rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      const [winner, other] = attached[0] ? sessions : [...sessions].reverse();
+      expect(await store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).toBe(true);
+      expect(await store.attachGoogleSubject(other.userId, subject, other.sessionToken)).toBe(false);
+      expect(await store.getUserByAccount("google", subject)).toMatchObject({ id: winner.userId });
+      const independentSubject = `other-${subject}`;
+      expect(await store.attachGoogleSubject(winner.userId, independentSubject, winner.sessionToken)).toBe(true);
+      const independent = await store.createSession({ ...winner, sessionToken: token() }, independentSubject);
+      for (const unlinkFirst of [false, true]) {
+        expect(await store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).toBe(true);
+        const prior = await store.createSession({ ...winner, sessionToken: token() }, subject);
+        const racing = { ...winner, sessionToken: token() };
+        const signIn = () => store.createSession(racing, subject);
+        const unlink = () => store.unlinkAccount("google", subject);
+        const settled = await Promise.allSettled(unlinkFirst ? [unlink(), signIn()] : [signIn(), unlink()]);
+        expect(settled[unlinkFirst ? 0 : 1].status).toBe("fulfilled");
+        const issued = settled[unlinkFirst ? 1 : 0];
+        if (issued.status === "rejected") expect(issued.reason).toMatchObject({ code: "UNAUTHENTICATED" });
+        expect(await store.getSessionAndUser(prior.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(racing.sessionToken)).toBeNull();
+        expect(await store.getSessionAndUser(winner.sessionToken)).not.toBeNull();
+        expect(await store.getSessionAndUser(other.sessionToken)).not.toBeNull();
+        expect(await store.getSessionAndUser(independent.sessionToken)).not.toBeNull();
+        await expect(store.createSession({ ...winner, sessionToken: token() }, subject)).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      }
+      await store.unlinkAccount("google", independentSubject);
+      await store.deleteSession(winner.sessionToken);
+      await expect(store.attachGoogleSubject(winner.userId, subject, winner.sessionToken)).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+      expect(await store.getUserByAccount("google", subject)).toBeNull();
     } finally {
       await auth.query("DELETE FROM app.users WHERE email = ANY($1)", [addresses]);
     }

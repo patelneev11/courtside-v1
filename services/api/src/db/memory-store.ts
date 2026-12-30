@@ -18,6 +18,7 @@ export class MemoryAuthStore implements AuthStore {
   private verificationTokens = new Map<string, VerificationToken>();
   private googleStates = new Map<string, number>();
   private googleRegistrations = new Map<string, number>();
+  private nextGoogleCleanup = 0;
   private roles = new Map<string, Role[]>();
   private playerProfiles = new Map<string, PlayerProfile>();
   private coachProfiles = new Map<string, CoachProfile>();
@@ -100,7 +101,11 @@ export class MemoryAuthStore implements AuthStore {
     this.accounts.set(JSON.stringify([account.provider, account.providerAccountId]), account);
   }
 
-  async attachGoogleSubject(userId: string, subject: string) {
+  async attachGoogleSubject(userId: string, subject: string, authorizingToken: string) {
+    const session = this.sessions.get(hashSessionToken(authorizingToken));
+    if (!session || session.userId !== userId || session.expires.getTime() <= Date.now()) {
+      throw new ApiError("UNAUTHENTICATED");
+    }
     const key = JSON.stringify(["google", subject]);
     const existing = this.accounts.get(key);
     if (existing) return existing.userId === userId;
@@ -128,11 +133,19 @@ export class MemoryAuthStore implements AuthStore {
 
   private recordGoogleMobileUse(identifier: string, token: string, expires: Date) {
     const now = Date.now();
-    for (const [key, row] of this.verificationTokens) {
-      if (row.identifier === identifier && row.expires.getTime() <= now) this.verificationTokens.delete(key);
+    if (now >= this.nextGoogleCleanup) {
+      this.nextGoogleCleanup = now + 60_000;
+      let remaining = 256;
+      for (const [key, row] of this.verificationTokens) {
+        if (row.identifier.startsWith("courtside:google:mobile") && row.expires.getTime() <= now) {
+          this.verificationTokens.delete(key);
+          if (--remaining === 0) break;
+        }
+      }
     }
     const key = JSON.stringify([identifier, token]);
-    if (expires.getTime() <= now || this.verificationTokens.has(key)) return false;
+    const existing = this.verificationTokens.get(key);
+    if (expires.getTime() <= now || (existing && existing.expires.getTime() > now)) return false;
     this.verificationTokens.set(key, { identifier, token, expires });
     return true;
   }
@@ -263,12 +276,13 @@ export class MemoryAuthStore implements AuthStore {
       this.entitlementRecords.get(id));
   }
 
-  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string) {
+  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string, replacedToken?: string) {
     const hash = hashSessionToken(sessionToken);
     if (googleSubject !== undefined) {
       if (this.accounts.get(JSON.stringify(["google", googleSubject]))?.userId !== userId) throw new ApiError("UNAUTHENTICATED");
       this.googleSessionSubjects.set(hash, googleSubject);
     }
+    if (replacedToken !== undefined) this.removeSession(replacedToken);
     this.sessions.set(hash, { userId, expires });
     return { sessionToken, userId, expires };
   }
@@ -289,6 +303,10 @@ export class MemoryAuthStore implements AuthStore {
   }
 
   async deleteSession(token: string) {
+    this.removeSession(token);
+  }
+
+  private removeSession(token: string) {
     const hash = hashSessionToken(token);
     this.sessions.delete(hash);
     this.googleSessionSubjects.delete(hash);

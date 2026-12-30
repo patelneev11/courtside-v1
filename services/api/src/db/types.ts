@@ -25,7 +25,7 @@ export type Registration = {
   emailVerified?: Date | null;
   image?: string | null;
   google?: { subject: string; pendingHash: string; expiresAt: Date };
-  terms?: { version: string; acceptedAt: Date };
+  terms?: { version: string; acceptedAt: Date; requirePersistence?: boolean };
   role: SignupRole;
   isMinor: boolean;
   ageScreenedAt?: Date | null;
@@ -50,7 +50,7 @@ export interface AuthStore {
   getUserByEmail(email: string): Promise<UserRecord | null>;
   getUserByAccount(provider: string, accountId: string): Promise<AdapterUser | null>;
   linkAccount(account: AdapterAccount): Promise<void>;
-  attachGoogleSubject(userId: string, subject: string): Promise<boolean>;
+  attachGoogleSubject(userId: string, subject: string, authorizingToken: string): Promise<boolean>;
   consumeGoogleState(stateHash: string, expires: Date): Promise<boolean>;
   createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date): Promise<void>;
   checkGoogleMobileNonce(binding: string, nonceHash: string, codeHash?: string): Promise<boolean>;
@@ -67,7 +67,7 @@ export interface AuthStore {
   getCoach(userId: string, coachUserId: string): Promise<PublicCoachProfile | null>;
   listCoachAvailability(userId: string, coachUserId: string, query: OpeningSearch): Promise<CoachOpenings | null>;
   getEntitlements(account: AccountRecord): Promise<Entitlements>;
-  createSession(session: AdapterSession, googleSubject?: string): Promise<AdapterSession>;
+  createSession(session: AdapterSession, googleSubject?: string, replacedToken?: string): Promise<AdapterSession>;
   getSessionAndUser(sessionToken: string): Promise<UserSession | null>;
   updateSession(session: SessionUpdate): Promise<AdapterSession | null>;
   deleteSession(sessionToken: string): Promise<void>;

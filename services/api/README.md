@@ -59,8 +59,12 @@ When Web proxies the API, start OAuth and set `GOOGLE_OAUTH_REDIRECT_URI`
 on the same Web origin so the browser sends the host-only transaction cookie
 (`__Host-courtside-google-oauth`). The transaction cookie is authenticated and
 encrypted; it expires within 10 minutes and the state is single-use. The
-callback redirects on that origin,
-which must match `AUTH_URL`'s origin or an entry in `CORS_ORIGINS`.
+2,048-character limit also has a sealed-cookie byte cap; large multibyte paths
+that exceed it receive `400 VALIDATION_ERROR`. Outside sandbox mode, generate
+a random `AUTH_SECRET` with at least 32 bytes, or set a dedicated
+`GOOGLE_OAUTH_CREDENTIAL_KEY` (32 random bytes encoded as unpadded base64url).
+The callback redirects on that origin, which must match `AUTH_URL`'s origin or
+an entry in `CORS_ORIGINS`.
 After valid state, a denied Google consent request redirects to
 `/sign-in?error=OAUTH_CANCELLED`.
 
@@ -84,16 +88,18 @@ Only a previously linked Google subject can sign in to an existing account.
 A matching email address alone never links, even if verified. The browser redirects to
 `/sign-in?error=ACCOUNT_LINK_REQUIRED` and mobile receives `409 ACCOUNT_LINK_REQUIRED`.
 Sign in to the existing Courtside account first. With a browser session, call
-`GET /api/v1/auth/google/start?intent=link`; the callback requires a cookie
-session for the original account and defaults to `/settings/account?linked=google`.
+`POST /api/v1/auth/google/link/start` with an allowlisted Origin and the
+session's `X-CSRF-Token` from `GET /api/v1/auth/session`. Navigate to the
+returned `authorizationUrl`; the callback requires a cookie session for the
+original account and defaults to `/settings/account?linked=google`.
 For native linking, start a fresh transaction with `intent: "link"`, then
 submit the same exchange payload to `POST /api/v1/auth/google/link` with an
 active session for that account. Cookie requests to either native link step
 need an allowlisted Origin and the session's CSRF token. Linking does not start
 a new session and never moves a subject owned by another account
-(`GOOGLE_ALREADY_LINKED`). Unlinking revokes Google-issued sessions; PostgreSQL
-revokes all sessions for the affected account because its session table does
-not track provenance.
+(`GOOGLE_ALREADY_LINKED`). Unlinking revokes sessions issued through that
+Google link and leaves password sessions and other Google links' sessions
+intact. Cookie sign-in replaces only the session in the incoming request.
 
 New users must submit their role, date of birth, `termsVersion`, and `acceptedTerms: true` to
 `POST /api/v1/auth/google/complete` before an account or session is created.
@@ -101,7 +107,9 @@ Set `GOOGLE_OAUTH_TERMS_VERSION` to the currently published Terms/Privacy
 version. Completion rejects missing or mismatched versions with
 `400 VALIDATION_ERROR`. Acceptance is recorded in memory and in PostgreSQL
 when the companion migration's `terms_version` and `accepted_terms_at` columns
-are present; older schemas continue to validate the active version.
+are present; older schemas continue to validate the active version. Set
+`GOOGLE_OAUTH_REQUIRE_TERMS_PERSISTENCE=true` to refuse PostgreSQL registration
+until both columns are available. A partially applied schema always fails closed.
 The browser redirects to `/auth/google/complete` with
 `__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
 `X-CSRF-Token` from `GET /api/v1/auth/csrf` and its matching cookie. Mobile

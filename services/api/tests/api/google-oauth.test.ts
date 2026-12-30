@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiServer } from "../../src/app.js";
-import type { GoogleCodeExchange } from "../../src/auth/google-provider.js";
+import type { GoogleCodeExchange, GoogleOAuth } from "../../src/auth/google-provider.js";
 import { loginCsrfCookieName, sessionCookieName, sessionCsrfToken } from "../../src/auth/session.js";
 import { MemoryAuthStore } from "../../src/db/memory-store.js";
 import { ApiError } from "../../src/schemas/auth.js";
@@ -42,12 +42,12 @@ async function fixture(configured = true, options: {
   });
   const verifyIdToken = vi.fn<(token: string) => Promise<Record<string, unknown>>>(async () => claims());
   const exchangeCode = vi.fn<(input: GoogleCodeExchange) => Promise<string>>(async () => "exchanged-id-token");
+  const oauthConfig: GoogleOAuth["config"] = { mobile: mobileConfig, web: { ...webConfig,
+    redirectUri: options.redirectUri ?? `${options.origin ?? origin}/api/v1/auth/google/callback` } };
   server = createApiServer({
     store, origin: options.origin ?? origin, authSecret, allowedOrigins: options.allowedOrigins,
     googleTermsVersion: options.termsVersion ?? complete.termsVersion,
-    googleOAuth: configured ? { config: { mobile: mobileConfig, web: { ...webConfig,
-      redirectUri: options.redirectUri ?? `${options.origin ?? origin}/api/v1/auth/google/callback` } },
-      exchangeCode, verifyIdToken } : null,
+    googleOAuth: configured ? { config: oauthConfig, exchangeCode, verifyIdToken } : null,
     rateLimit: options.perIp === undefined ? undefined : { perIp: options.perIp, perEmail: 5, windowMs: 60_000 },
   });
   server.listen(0, "127.0.0.1");
@@ -92,9 +92,9 @@ async function fixture(configured = true, options: {
     await store.createSession({ sessionToken, userId: account.id, expires: new Date(Date.now() + 600_000) });
     const browser = { cookie: `${sessionCookieName}=${sessionToken}`, origin,
       "x-csrf-token": sessionCsrfToken(sessionToken) };
-    return { account, browser, bearer: { authorization: `Bearer ${sessionToken}` } };
+    return { account, browser, sessionToken, bearer: { authorization: `Bearer ${sessionToken}` } };
   }
-  return { store, verifyIdToken, exchangeCode, get, post, me, csrf, visibility, mobileTransaction, mobile, existingAccount };
+  return { store, verifyIdToken, exchangeCode, oauthConfig, get, post, me, csrf, visibility, mobileTransaction, mobile, existingAccount };
 }
 
 afterEach(async () => {
@@ -110,23 +110,33 @@ function cookie(response: Response, name: string) {
   return response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`));
 }
 
-async function web(fixtures: Awaited<ReturnType<typeof fixture>>, returnTo = "/match?from=home", sessionCookie?: string) {
+async function web(fixtures: Awaited<ReturnType<typeof fixture>>, returnTo = "/match?from=home", browser?: Record<string, string>) {
   const params = new URLSearchParams();
   if (returnTo) params.set("returnTo", returnTo);
-  if (sessionCookie) params.set("intent", "link");
-  const start = await fixtures.get(`start?${params}`, sessionCookie ? { cookie: sessionCookie } : undefined);
-  expect(start.status).toBe(302);
-  const authorization = new URL(start.headers.get("location")!);
+  const start = browser
+    ? await fixtures.post("link/start", returnTo ? { returnTo } : undefined, browser)
+    : await fixtures.get(`start?${params}`);
+  expect(start.status).toBe(browser ? 200 : 302);
+  const authorization = new URL(browser ? (await start.json()).authorizationUrl : start.headers.get("location")!);
   const state = authorization.searchParams.get("state");
   const nonce = authorization.searchParams.get("nonce");
   const header = cookie(start, "__Host-courtside-google-oauth")!;
-  const headers = { cookie: [header.split(";")[0], sessionCookie].filter(Boolean).join("; ") };
+  const headers = { cookie: [header.split(";")[0], browser?.cookie].filter(Boolean).join("; ") };
   const claims = await fixtures.verifyIdToken("");
   fixtures.verifyIdToken.mockClear().mockResolvedValue({ ...claims, nonce });
   return { authorization, callback: `callback?code=provider-code&state=${state}`, headers, header, returnTo };
 }
 
 describe("Google OAuth", () => {
+  it("rejects short or trivial production credential keys and accepts a dedicated random key", () => {
+    const options = { store: new MemoryAuthStore(), origin, authSecret: "short",
+      googleOAuth: { config: { web: webConfig, mobile: mobileConfig }, exchangeCode: vi.fn(), verifyIdToken: vi.fn() } };
+    expect(() => createApiServer(options)).toThrow("randomly generated");
+    expect(() => createApiServer({ ...options, authSecret: "a".repeat(64) })).toThrow("randomly generated");
+    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "not-a-key" })).toThrow("32-byte random key");
+    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: randomBytes(32).toString("base64url") })).not.toThrow();
+  });
+
   it("fails closed when OAuth is unconfigured and does not complete without a pending token", async () => {
     const { get, post } = await fixture(false);
     await failure(await get("start"), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
@@ -136,6 +146,7 @@ describe("Google OAuth", () => {
     await failure(await post("mobile", {}), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
     await failure(await post("mobile/start", {}), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
     await failure(await post("link", {}), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
+    await failure(await post("link/start", {}), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
     await failure(await post("complete", { ...complete, transport: "bearer", pendingToken: "invalid" }), 400, "PENDING_TOKEN_INVALID");
   });
 
@@ -206,7 +217,7 @@ describe("Google OAuth", () => {
     await failure(await f.get(callback, headers), 400, "GOOGLE_TOKEN_INVALID");
   });
 
-  it.each(["", "&error=server_error"])("fails valid-state callbacks without a provider code (%s)", async (error) => {
+  it.each(["", "&error=server_error", `&error=${"x".repeat(129)}`])("fails invalid provider callbacks (%s)", async (error) => {
     const f = await fixture();
     const { authorization, headers } = await web(f);
     const callback = `callback?state=${authorization.searchParams.get("state")}${error}`;
@@ -313,11 +324,13 @@ describe("Google OAuth", () => {
     const { callback, headers } = await web(f);
     const claims = await f.verifyIdToken("");
     f.verifyIdToken.mockResolvedValue({ ...claims, email_verified: false });
-    await failure(await f.get(callback, headers), 400, "GOOGLE_EMAIL_UNVERIFIED");
+    const unverified = await f.get(callback, headers);
+    expect(unverified.status).toBe(302);
+    expect(unverified.headers.get("location")).toBe(`${origin}/sign-in?error=ACCOUNT_LINK_REQUIRED`);
+    expect(cookie(unverified, sessionCookieName)).toBeUndefined();
     const input = { ...mobileInput, ...await f.mobileTransaction("id_token") };
     const mobileClaims = await f.verifyIdToken("");
     f.verifyIdToken.mockResolvedValueOnce({ ...mobileClaims, email_verified: false });
-    await failure(await f.post("mobile", input), 400, "GOOGLE_EMAIL_UNVERIFIED");
     await failure(await f.post("mobile", input), 409, "ACCOUNT_LINK_REQUIRED");
     await failure(await f.post("mobile", input), 400, "GOOGLE_TOKEN_INVALID");
     f.verifyIdToken.mockResolvedValue({ ...claims, email_verified: true });
@@ -328,6 +341,21 @@ describe("Google OAuth", () => {
     expect(cookie(response, sessionCookieName)).toBeUndefined();
     expect(await f.store.getUserByAccount("google", sub)).toBeNull();
     expect((await f.store.getUserByEmail(email))?.emailVerified).toBeNull();
+  });
+
+  it("rejects an unverified Google email before issuing sessions or pending registrations", async () => {
+    const f = await fixture();
+    const input = { ...mobileInput, ...await f.mobileTransaction("id_token") };
+    f.verifyIdToken.mockResolvedValueOnce({ ...await f.verifyIdToken(""), email_verified: false });
+    await failure(await f.post("mobile", input), 400, "GOOGLE_EMAIL_UNVERIFIED");
+    expect(await f.store.getUserByEmail(email)).toBeNull();
+    const existing = await f.existingAccount(email);
+    await f.store.linkAccount({ provider: "google", providerAccountId: sub, userId: existing.account.id, type: "oauth" });
+    const flow = await web(f);
+    f.verifyIdToken.mockResolvedValueOnce({ ...await f.verifyIdToken(""), aud: webConfig.clientId, email_verified: false });
+    const refused = await f.get(flow.callback, flow.headers);
+    expect(cookie(refused, sessionCookieName)).toBeUndefined();
+    await failure(refused, 400, "GOOGLE_EMAIL_UNVERIFIED");
   });
 
   it("does not link a matching verified account by normalized email on the web", async () => {
@@ -349,17 +377,24 @@ describe("Google OAuth", () => {
     const f = await fixture();
     const first = await f.existingAccount("first@example.test");
     const other = await f.existingAccount("other@example.test");
-    await failure(await f.get("start?intent=link"), 401, "UNAUTHENTICATED");
-    await failure(await f.get("start?intent=link", first.bearer), 401, "UNAUTHENTICATED");
+    await failure(await f.get("start?intent=link", first.browser), 400, "VALIDATION_ERROR");
     await failure(await f.get("start?intent=unknown"), 400, "VALIDATION_ERROR");
-    const switched = await web(f, "", first.browser.cookie);
+    await failure(await f.post("link/start", {}), 401, "UNAUTHENTICATED");
+    await failure(await f.post("link/start", {}, first.bearer), 401, "UNAUTHENTICATED");
+    await failure(await f.post("link/start", {}, { ...first.browser, origin: "https://foreign.test" }), 403, "CSRF_INVALID");
+    await failure(await f.post("link/start", {}, { ...first.browser, "x-csrf-token": other.browser["x-csrf-token"] }), 403, "CSRF_INVALID");
+    await failure(await f.post("link/start", { returnTo: "//foreign.test" }, first.browser), 400, "VALIDATION_ERROR");
+    await failure(await f.post("link/start", { intent: "link" }, first.browser), 400, "VALIDATION_ERROR");
+    const switched = await web(f, "", first.browser);
     const denied = await f.get(switched.callback, { cookie: `${switched.header.split(";")[0]}; ${other.browser.cookie}` });
     expect(cookie(denied, "__Host-courtside-google-oauth")).toContain("Max-Age=0");
     await failure(denied, 401, "UNAUTHENTICATED");
     expect(f.exchangeCode).not.toHaveBeenCalled();
     expect(await f.store.getUserByAccount("google", sub)).toBeNull();
 
-    const flow = await web(f, "", first.browser.cookie);
+    const flow = await web(f, "", first.browser);
+    expect(flow.authorization.origin).toBe("https://accounts.google.com");
+    expect(flow.authorization.searchParams.get("code_challenge_method")).toBe("S256");
     const linked = await f.get(flow.callback, flow.headers);
     expect(linked.status).toBe(302);
     expect(linked.headers.get("location")).toBe(`${origin}/settings/account?linked=google`);
@@ -367,7 +402,12 @@ describe("Google OAuth", () => {
     expect(await f.store.getUserByAccount("google", sub)).toMatchObject({ id: first.account.id });
     expect((await f.me(first.browser)).status).toBe(200);
 
-    const conflict = await web(f, "", other.browser.cookie);
+    const repeat = await web(f, "/settings/security?linked=google", first.browser);
+    const noOp = await f.get(repeat.callback, repeat.headers);
+    expect(noOp.headers.get("location")).toBe(`${origin}/settings/security?linked=google`);
+    expect(noOp.headers.getSetCookie()).toHaveLength(1);
+
+    const conflict = await web(f, "", other.browser);
     const rejected = await f.get(conflict.callback, conflict.headers);
     expect(rejected.headers.get("location")).toBe(`${origin}/settings/account?error=GOOGLE_ALREADY_LINKED`);
     expect(rejected.headers.getSetCookie()).toHaveLength(1);
@@ -418,6 +458,35 @@ describe("Google OAuth", () => {
     const input = { ...mobileInput, ...await f.mobileTransaction("id_token", "ios", browser) };
     await failure(await f.post("link", input, { ...browser, origin: "https://foreign.test" }), 403, "CSRF_INVALID");
     expect((await f.post("link", input, browser)).status).toBe(204);
+  });
+
+  it("cannot attach a Google subject if the authorizing session is revoked during verification", async () => {
+    const f = await fixture();
+    const { bearer, sessionToken } = await f.existingAccount("link@example.test");
+    const input = { ...mobileInput, ...await f.mobileTransaction("id_token", "ios", bearer) };
+    const claims = await f.verifyIdToken("");
+    f.verifyIdToken.mockImplementationOnce(async () => {
+      await f.store.deleteSession(sessionToken);
+      return claims;
+    });
+    await failure(await f.post("link", input, bearer), 401, "UNAUTHENTICATED");
+    expect(await f.store.getUserByAccount("google", sub)).toBeNull();
+  });
+
+  it("revokes only the replaced cookie session on Google reauthentication", async () => {
+    const f = await fixture();
+    const prior = await f.existingAccount(email);
+    const otherToken = randomBytes(32).toString("base64url");
+    const independent = { cookie: `${sessionCookieName}=${otherToken}` };
+    await f.store.createSession({ userId: prior.account.id, sessionToken: otherToken, expires: new Date(Date.now() + 600_000) });
+    await f.store.linkAccount({ provider: "google", providerAccountId: sub, userId: prior.account.id, type: "oauth" });
+    const flow = await web(f);
+    const response = await f.get(flow.callback, { cookie: `${flow.headers.cookie}; ${prior.browser.cookie}` });
+    expect(response.status).toBe(302);
+    const current = { cookie: cookie(response, sessionCookieName)!.split(";")[0] };
+    expect((await f.me(current)).status).toBe(200);
+    await failure(await f.me(prior.browser), 401, "UNAUTHENTICATED");
+    expect((await f.me(independent)).status).toBe(200);
   });
 
   it.each([{ iss: "https://example.test" }, { aud: "other-client" }, { exp: 0 }, { sub: "" }, { nonce: "wrong" },
@@ -539,6 +608,40 @@ describe("Google OAuth", () => {
     await failure(await f.post("mobile", mobileInput), 429, "RATE_LIMITED");
     await failure(await f.post("complete", {}), 400, "VALIDATION_ERROR");
     await failure(await f.post("complete", {}), 429, "RATE_LIMITED");
+  });
+
+  it("consumes valid state on a 429, and bounds an unauthenticated callback's work", async () => {
+    const f = await fixture(true, { perIp: 1 });
+    const { callback, headers } = await web(f);
+    const consume = vi.spyOn(f.store, "consumeGoogleState");
+    await failure(await f.get(`callback?state=${"a".repeat(257)}`, headers), 400, "OAUTH_STATE_INVALID");
+    expect(consume).not.toHaveBeenCalled();
+    const limited = await f.get(callback, headers);
+    expect(cookie(limited, "__Host-courtside-google-oauth")).toContain("Max-Age=0");
+    await failure(limited, 429, "RATE_LIMITED");
+    expect(consume).toHaveBeenCalledTimes(1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    try {
+      await failure(await f.get(callback, headers), 400, "OAUTH_STATE_INVALID");
+    } finally {
+      clock.mockRestore();
+    }
+    expect(f.exchangeCode).not.toHaveBeenCalled();
+  });
+
+  it("consumes valid state on an unconfigured callback and rate-limits unavailable routes", async () => {
+    const f = await fixture(true, { perIp: 2 });
+    const { callback, headers } = await web(f);
+    const config = f.oauthConfig.web;
+    f.oauthConfig.web = undefined;
+    const unavailable = await f.get(callback, headers);
+    expect(cookie(unavailable, "__Host-courtside-google-oauth")).toContain("Max-Age=0");
+    await failure(unavailable, 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
+    await failure(await f.get("start"), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
+    await failure(await f.get("start"), 429, "RATE_LIMITED");
+    f.oauthConfig.web = config;
+    await failure(await f.get(callback, headers), 400, "OAUTH_STATE_INVALID");
+    expect(f.exchangeCode).not.toHaveBeenCalled();
   });
 
   it.each([["player", 22, false], ["player", 16, true], ["coach", 22, false]] as const)(

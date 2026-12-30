@@ -1,12 +1,24 @@
 import "leaflet/dist/leaflet.css";
-import { useEffect, useRef, useState } from "react";
-import type { Map as LeafletMap, TileLayer } from "leaflet";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { Map as LeafletMap, Popup, TileLayer } from "leaflet";
 
-type Location = { name: string; latitude: number; longitude: number; sourceUrl: string };
+type Location = { name: string; latitude: number; longitude: number };
 
-export function PublicCourtsMap({ locations, onUnavailable }: { locations: readonly Location[]; onUnavailable: () => void }) {
+export function PublicCourtsMap<T extends Location>({ locations, onUnavailable, renderDetail }: {
+  locations: readonly T[];
+  onUnavailable: () => void;
+  renderDetail: (court: T) => ReactNode;
+}) {
   const container = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<{ view: LeafletMap; leaflet: typeof import("leaflet") }>();
+  const [detail, setDetail] = useState<{ court: T; content: HTMLDivElement; popup: Popup }>();
+  useLayoutEffect(() => {
+    if (detail && locations.includes(detail.court)) {
+      detail.popup.update();
+      detail.content.querySelector("h2")?.focus({ preventScroll: true });
+    }
+  }, [detail, locations]);
   useEffect(() => {
     let active = true;
     let view: LeafletMap | undefined;
@@ -35,20 +47,20 @@ export function PublicCourtsMap({ locations, onUnavailable }: { locations: reado
     if (!map) return;
     const { view, leaflet } = map;
     const pins = leaflet.featureGroup().addTo(view);
+    let removing = false;
     const icon = leaflet.divIcon({ className: "cs-court-pin", iconSize: [44, 44] });
-    for (const { name, latitude, longitude, sourceUrl } of locations) {
-      const link = document.createElement("a");
-      link.href = sourceUrl;
-      link.textContent = name;
-      const marker = leaflet.marker([latitude, longitude], { icon, title: name }).bindPopup(link).addTo(pins);
+    for (const court of locations) {
+      const { name, latitude, longitude } = court;
+      const content = document.createElement("div");
+      content.className = "cs-court-popup";
+      const marker = leaflet.marker([latitude, longitude], { icon, title: name }).bindPopup(content).addTo(pins);
       const pin = marker.getElement();
-      let keyboardOpened = false;
       pin?.setAttribute("aria-label", name);
+      pin?.setAttribute("aria-expanded", "false");
       pin?.addEventListener("keydown", (event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         event.stopPropagation();
-        keyboardOpened = true;
         marker.openPopup();
       });
       const closeOnEscape = (event: KeyboardEvent) => {
@@ -59,19 +71,26 @@ export function PublicCourtsMap({ locations, onUnavailable }: { locations: reado
       };
       marker.on("popupopen", ({ popup }) => {
         popup.getElement()?.addEventListener("keydown", closeOnEscape);
-        if (keyboardOpened) link.focus({ preventScroll: true });
+        pin?.setAttribute("aria-expanded", "true");
+        setDetail({ court, content, popup });
       });
       marker.on("popupclose", ({ popup }) => {
-        popup.getElement()?.removeEventListener("keydown", closeOnEscape);
-        if (keyboardOpened && pin?.isConnected) pin.focus({ preventScroll: true });
-        keyboardOpened = false;
+        const element = popup.getElement();
+        element?.removeEventListener("keydown", closeOnEscape);
+        pin?.setAttribute("aria-expanded", "false");
+        if (!removing && pin?.isConnected) pin.focus({ preventScroll: true });
+        setDetail((current) => current?.popup === popup ? undefined : current);
       });
     }
     if (locations.length) view.fitBounds(pins.getBounds(), { padding: [24, 24], maxZoom: 15, animate: false });
-    return () => { pins.remove(); };
+    return () => {
+      removing = true;
+      pins.remove();
+    };
   }, [locations, map]);
 
   return <div className="cs-court-map-frame">
     <div ref={container} className="cs-court-map" role="region" aria-label="Map of Chicago public tennis courts" />
+    {detail && locations.includes(detail.court) && createPortal(renderDetail(detail.court), detail.content)}
   </div>;
 }

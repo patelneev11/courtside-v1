@@ -43,6 +43,7 @@
 .cs-court-directory li > div { display: grid; gap: var(--cs-space-xs); }
 .cs-court-directory button.cs-action { background: var(--cs-color-surface); cursor: pointer; }
 .cs-court-map-frame { overflow: hidden; border-radius: var(--cs-radius-card); border: 1px solid var(--cs-glass-border, var(--cs-color-border)); }
+.cs-court-popup { max-height: 12rem; overflow: auto; }
 .cs-court-map.leaflet-container { z-index: 0; height: clamp(19rem, 55svh, 34rem); background: var(--cs-color-background); }
 .cs-court-map.leaflet-container :is(.leaflet-control-attribution, .leaflet-control-zoom a, .leaflet-popup-content-wrapper, .leaflet-popup-tip) { background: var(--cs-color-surface); color: var(--cs-color-text); }
 .cs-court-map.leaflet-container :is(.leaflet-control-attribution a, .leaflet-popup-content a, a.leaflet-popup-close-button) { color: var(--cs-color-text); }

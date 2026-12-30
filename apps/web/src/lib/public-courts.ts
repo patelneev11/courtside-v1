@@ -4,6 +4,7 @@ import { request } from "./auth";
 export type PublicCourt = {
   id: string;
   parkName: string;
+  address?: string | null;
   neighborhood: string | null;
   lat: number;
   lng: number;
@@ -26,6 +27,18 @@ function readCourt(court: PublicCourt): PublicCourt {
 }
 
 const options = { cache: "no-store", credentials: "omit" } as const;
+
+export type PublicCourtCity = {
+  citySlug: string;
+  city: string;
+  cityStatus: "active" | "coming_soon" | "planned";
+};
+
+export async function listPublicCourtCities(cursor?: string): Promise<Page<PublicCourtCity>> {
+  const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+  const page: Page<PublicCourtCity> = await (await request(`/public-courts/cities${query}`, options)).json();
+  return page;
+}
 
 export async function listPublicCourts(cursor?: string): Promise<Page<PublicCourt>> {
   const query = new URLSearchParams({ city: "chicago" });

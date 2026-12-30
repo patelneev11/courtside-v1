@@ -251,12 +251,12 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   }
 }
 
-const UTR_RANGE_CENTS = 1550;
-const ELO_RANGE_CENTS = 400_000;
+const UTR_RANGE = 15.5;
+const ELO_RANGE = 4000;
 
-function ratingGap(requester: number | null, candidate: number | null, rangeCents: number) {
+function ratingGap(requester: number | null, candidate: number | null, range: number) {
   if (requester === null || candidate === null || !Number.isFinite(requester) || !Number.isFinite(candidate)) return Number.MAX_VALUE;
-  return Math.abs(Math.round(requester * 100) - Math.round(candidate * 100)) / rangeCents;
+  return Math.abs(requester - candidate) / range;
 }
 
 export function postgresPublicCourtCompetition(appPool: Pool, secret: string): PublicCourtCompetition {
@@ -288,11 +288,11 @@ export function postgresPublicCourtCompetition(appPool: Pool, secret: string): P
         candidate,
         playstyleTier: requestedPlaystyle === null || candidate.playstyle === requestedPlaystyle ? 0 : candidate.playstyle === null ? 2 : 1,
         // Compare like-for-like first, then express each gap as a fraction of its own rating scale.
-        distance: Math.min(ratingGap(requester.utr, candidate.selfReportedUtr === null ? null : Number(candidate.selfReportedUtr), UTR_RANGE_CENTS),
-          ratingGap(requester.elo, candidate.courtsideRating, ELO_RANGE_CENTS)),
+        distance: Math.min(ratingGap(requester.utr, candidate.selfReportedUtr === null ? null : Number(candidate.selfReportedUtr), UTR_RANGE),
+          ratingGap(requester.elo, candidate.courtsideRating, ELO_RANGE)),
       }));
       const result = paginate(ranked, ({ playstyleTier, distance, candidate }) => [playstyleTier, distance, candidate.playerId],
-        1, ["park-partners-by-fit", actorId, courtId, runId, criteria, requestedPlaystyle, requester.utr, requester.elo], page);
+        1, ["park-partners-by-fit-v2", actorId, courtId, runId, criteria, requestedPlaystyle, requester.utr, requester.elo], page);
       return { items: result.items.map(({ candidate: { courtsideRating, selfReportedUtr, ...candidate } }) => ({
         ...candidate, ...(courtsideRating !== null && { courtsideRating }),
         ...(selfReportedUtr !== null && { selfReportedUtr: Number(selfReportedUtr) }),

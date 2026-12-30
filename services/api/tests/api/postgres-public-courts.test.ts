@@ -387,4 +387,26 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(rest.items[3]).not.toHaveProperty("playstyle");
     expect(rest.nextCursor).toBeNull();
   });
+
+  it("preserves fractional Elo differences before using player ID to break ties", async () => {
+    const [, app, service] = instance.pools;
+    const viewer = await player();
+    const [farther, closer] = (await Promise.all([player(), player()]))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const interested = { ...defaults, optedIn: true, interestedCourtIds: [court.id], shareRating: "courtside_elo" };
+    for (const [actor, elo] of [[viewer, 1500], [farther, 1500.004], [closer, 1500.001]] as const) {
+      await service.query("INSERT INTO app.player_profiles (user_id, display_name, courtside_rating) VALUES ($1, 'Player', $2)",
+        [actor.id, elo]);
+    }
+    for (const candidate of [farther, closer]) {
+      await json(await request(preferences, candidate, "PUT", interested), 200);
+      cleanups.push(() => phaseAsUser(app, candidate.id, (client) =>
+        client.query("DELETE FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id])));
+    }
+    const first = await json(await request(`${path}/matchmaking?limit=1`, viewer), 200);
+    expect(first.items).toMatchObject([{ playerId: closer.id }]);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await json(await request(`${path}/matchmaking?limit=1&cursor=${first.nextCursor}`, viewer), 200);
+    expect(second.items).toMatchObject([{ playerId: farther.id }]);
+  });
 });

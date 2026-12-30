@@ -131,6 +131,15 @@ afterEach(() => {
 });
 
 describe("AI Coach consent and upload", () => {
+  it("shows the Jarvis empty state only until a video is uploaded", async () => {
+    view();
+    await screen.findByRole("heading", { name: "Analyze your swing" });
+    await startUpload();
+    FakeUpload.sent[0].finish();
+    await screen.findByText("Analysis ready");
+    expect(screen.queryByRole("heading", { name: "Analyze your swing" })).toBeNull();
+  });
+
   it("waits for the approved notice and uses its displayed version on the first grant", async () => {
     let resolveNotice!: (response: Response) => void;
     routes[`GET ${noticeUrl}`] = [() => new Promise((resolve) => { resolveNotice = resolve; })];

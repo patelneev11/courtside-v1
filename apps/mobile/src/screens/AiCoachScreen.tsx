@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Platform, View, type View as ViewType } from "react-native";
-import { Alert, Badge, Button, Card, Text } from "@courtside/ui/native";
-import { spacing } from "@courtside/ui/tokens";
+import { Alert, Badge, Button, Card, Text, ThemeProvider } from "@courtside/ui/native";
+import { spacing, radii } from "@courtside/ui/tokens";
+import { hudColors } from "../design/brand";
 import {
   createClipJob, createClipUpload, deleteClip, deleteClipJob, getClipJob, grantAiCoachConsent, revokeAiCoachConsent,
   type ClipJob, type ClipUpload,
@@ -487,6 +488,15 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
               </View>
             </Card>
           )}
+          {!record.uploadId && !jobId && <View style={{ backgroundColor: hudColors.bg, borderRadius: radii.card, borderWidth: 1,
+            borderColor: hudColors.line, padding: spacing.xl }}>
+            <ThemeProvider mode="dark">
+              <View style={{ gap: spacing.sm }}>
+                <Text variant="heading">Analyze your swing</Text>
+                <Text>Upload a clip to see your motion and feedback.</Text>
+              </View>
+            </ThemeProvider>
+          </View>}
           <Card>
             <View style={{ gap: spacing.sm }}>
               {locked ? <>

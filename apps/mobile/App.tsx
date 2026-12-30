@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Platform, useColorScheme, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Platform, useColorScheme, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold } from "@expo-google-fonts/inter";
+import { useFonts, Inter_400Regular, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold } from "@expo-google-fonts/inter";
 import { StatusBar } from "expo-status-bar";
 import { Button, ScreenContainer, ThemeProvider } from "@courtside/ui/native";
-import { getTheme, spacing, typeScale, type ThemeMode } from "@courtside/ui/tokens";
+import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { getPlayerProfile, type PlayerProfile } from "./src/api/profiles";
@@ -22,7 +22,12 @@ import { loadProfile, type OwnerProfile } from "./src/screens/profile-data";
 import { SignInScreen } from "./src/screens/SignInScreen";
 import { SignupAgeNotice, SignUpScreen } from "./src/screens/SignUpScreen";
 import { SetupScreen } from "./src/screens/SetupScreen";
-import { WelcomeScreen } from "./src/screens/WelcomeScreen";
+import { BrandMark } from "./src/design/BrandMark";
+import { parseAppLink } from "./src/links";
+import { ChallengeScreen } from "./src/screens/ChallengeScreen";
+import { CourtsScreen } from "./src/screens/CourtsScreen";
+import { HomeScreen } from "./src/screens/HomeScreen";
+import { MarketingScreen } from "./src/screens/marketing/MarketingScreen";
 
 export default function App() {
   const systemMode = useColorScheme();
@@ -50,6 +55,22 @@ export default function App() {
   const [skippedSetup, setSkippedSetup] = useState(false);
   const [justSetUp, setJustSetUp] = useState(false);
   const [expiredFeed, setExpiredFeed] = useState<{ accountId: string; route: FeedRoute; skippedSetup: boolean }>();
+  const [link, setLink] = useState<{ tab: string; id: number }>();
+  const ageBlocked = useRef(false);
+  ageBlocked.current = signupAgeBlocked;
+  useEffect(() => {
+    function open(url: string | null) {
+      const target = url ? parseAppLink(url) : undefined;
+      if (!target) return;
+      setLink((last) => ({ tab: target.tab, id: (last?.id ?? 0) + 1 }));
+      // A signed-in session ignores this; signed-out visitors land on the matching form.
+      const next = target.screen !== "sign-up" ? "sign-in" : ageBlocked.current ? "sign-up" : "choose-role";
+      setScreen((current) => current === "setup" ? current : next);
+    }
+    void Linking.getInitialURL?.()?.then(open);
+    const subscription = Linking.addEventListener?.("url", ({ url }) => open(url));
+    return () => subscription?.remove();
+  }, []);
   const expiredTokenCleanup = useRef<Promise<void> | undefined>(undefined);
   const [safetyRevision, setSafetyRevision] = useState({ feed: 0, play: 0, profile: 0 });
   const refreshSafety = (source: keyof typeof safetyRevision) => {
@@ -59,6 +80,7 @@ export default function App() {
     Inter: Inter_400Regular,
     Inter_600SemiBold,
     Inter_700Bold,
+    Inter_800ExtraBold,
     "JetBrains Mono": jetBrainsMono,
   });
   const mode = override ?? (systemMode === "dark" ? "dark" : "light");
@@ -159,7 +181,7 @@ export default function App() {
 
   const header = (
     <View style={styles.header}>
-      <Text style={{ ...typeScale.subheading, fontFamily: "Inter", color: getTheme(mode).text }}>Courtside</Text>
+      <BrandMark mode={mode} />
       <Button variant="secondary" onPress={() => setOverride(nextMode)}>
         {nextMode === "dark" ? "Night Session" : "Day Session"}
       </Button>
@@ -172,8 +194,24 @@ export default function App() {
         <SafeAreaView style={{ flex: 1, backgroundColor: getTheme(mode).background }}>
           <StatusBar style={mode === "dark" ? "light" : "dark"} />
           {session && (ownerProfile || skippedSetup || !setupRole) ? (
-            <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Feed" : "Book"}
+            <AppShell header={header} justSetUp={justSetUp} initialTab={expiredFeed ? "Challenges" : link?.tab ?? "Home"} request={link}
               extra={[
+                ...(session.session.account.roles.includes("player") ? [{
+                  name: "Home",
+                  render: (active: boolean, go: (tab: string) => void) => active ? <HomeScreen key={session.accessToken}
+                    token={session.accessToken} userId={session.session.account.id} isMinor={session.session.account.isMinor}
+                    safetyRevision={safetyRevision.feed + safetyRevision.play} go={go} /> : null,
+                }, {
+                  name: "Play",
+                  render: (active: boolean) => <PlayScreen token={session.accessToken}
+                    account={session.session.account} active={active} safetyRevision={safetyRevision.feed + safetyRevision.play + safetyRevision.profile}
+                    externalSafetyRevision={safetyRevision.feed + safetyRevision.profile}
+                    onBlocked={() => refreshSafety("play")} onRatingChanged={refreshRating} />,
+                }, {
+                  name: "Courts",
+                  render: (_active: boolean, go: (tab: string) => void) => <CourtsScreen token={session.accessToken} eligible={!session.session.account.isMinor}
+                    ownName={ownerProfile?.displayName ?? undefined} onBookClub={() => go("Book")} />,
+                }] : []),
                 ...(session.session.account.roles.includes("player") ? [{
                   name: "AI Coach",
                   render: (active: boolean, go: (tab: string) => void) => <AiCoachScreen token={session.accessToken}
@@ -192,20 +230,56 @@ export default function App() {
               ]}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
                 isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
-              play={session.session.account.roles.includes("player") ? (active) => <PlayScreen token={session.accessToken}
-                account={session.session.account} active={active} safetyRevision={safetyRevision.feed + safetyRevision.play + safetyRevision.profile}
-                externalSafetyRevision={safetyRevision.feed + safetyRevision.profile}
-                onBlocked={() => refreshSafety("play")} onRatingChanged={refreshRating} /> : undefined}
-              feed={session.session.account.roles.includes("player") ? (
+              challenge={session.session.account.roles.includes("player") ? (shown) => <ChallengeScreen key={session.accessToken}
+                token={session.accessToken} userId={session.session.account.id} isMinor={session.session.account.isMinor} active={shown}
+                safetyRevision={safetyRevision.feed + safetyRevision.play + safetyRevision.profile}
+                initialSegment={expiredFeed ? "Activity" : undefined}
+                activity={
                 <FeedScreen key={session.accessToken} token={session.accessToken}
                   isMinor={session.session.account.isMinor} initialRoute={expiredFeed?.route}
                   safetyRevision={safetyRevision.play + safetyRevision.profile} onSafetyChanged={() => refreshSafety("feed")}
-                  onSessionExpired={(route) => expireFeed(session.accessToken, route)} />
-              ) : undefined}
+                  onSessionExpired={(route) => expireFeed(session.accessToken, route)} />} /> : undefined}
               profile={(active) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
                 profile={ownerProfile} onSaved={saveProfile} onSignedOut={leaveAccount} active={active}
                 safetyRevision={safetyRevision.feed + safetyRevision.play} onUnblocked={() => refreshSafety("profile")} onRatingRead={syncRating} />}
             />
+          ) : !setupAccount && screen === "welcome" ? (
+            <MarketingScreen
+              mode={mode}
+              onToggleMode={() => setOverride(nextMode)}
+              focusOnWeb={hasLeftWelcome}
+              loading={checkingSession}
+              sessionCheckFailed={sessionCheckFailed}
+              onRetry={() => {
+                setSessionCheckFailed(false);
+                setCheckingSession(true);
+                setSessionCheck((attempt) => attempt + 1);
+              }}
+              onSignUp={() => setScreen(signupAgeBlocked ? "sign-up" : "choose-role")}
+              onSignIn={() => setScreen("sign-in")}
+            />
+          ) : !setupAccount && screen === "sign-in" ? (
+            <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
+              <View {...(Platform.OS === "web" ? { role: "main" } : {})}>
+                <SignInScreen
+                initialEmail={registration?.account.email ?? ""}
+                accountCreated={!!registration}
+                sessionExpired={!!expiredFeed}
+                onAuthenticated={async (login) => {
+                  await expiredTokenCleanup.current;
+                  await storeAccessToken(login.accessToken);
+                  setRegistration(undefined);
+                  if (expiredFeed?.accountId === login.session.account.id) {
+                    setSkippedSetup(expiredFeed.skippedSetup);
+                  } else {
+                    setExpiredFeed(undefined);
+                  }
+                  updateSession(login);
+                }}
+                onSwitch={() => { setRegistration(undefined); setExpiredFeed(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
+              />
+              </View>
+            </ScrollView>
           ) : <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
             <ScreenContainer>
               <View style={styles.content} {...(Platform.OS === "web" ? { role: "main" } : {})}>
@@ -239,38 +313,7 @@ export default function App() {
                     onAgeBlocked={() => setSignupAgeBlocked(true)}
                     onSwitch={() => setScreen("sign-in")}
                   />
-                ) : screen === "sign-in" ? (
-                  <SignInScreen
-                    initialEmail={registration?.account.email ?? ""}
-                    accountCreated={!!registration}
-                    sessionExpired={!!expiredFeed}
-                    onAuthenticated={async (login) => {
-                      await expiredTokenCleanup.current;
-                      await storeAccessToken(login.accessToken);
-                      setRegistration(undefined);
-                      if (expiredFeed?.accountId === login.session.account.id) {
-                        setSkippedSetup(expiredFeed.skippedSetup);
-                      } else {
-                        setExpiredFeed(undefined);
-                      }
-                      updateSession(login);
-                    }}
-                    onSwitch={() => { setRegistration(undefined); setExpiredFeed(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
-                  />
-                ) : (
-                  <WelcomeScreen
-                    focusOnWeb={hasLeftWelcome}
-                    loading={checkingSession}
-                    sessionCheckFailed={sessionCheckFailed}
-                    onRetry={() => {
-                      setSessionCheckFailed(false);
-                      setCheckingSession(true);
-                      setSessionCheck((attempt) => attempt + 1);
-                    }}
-                    onSignUp={() => setScreen(signupAgeBlocked ? "sign-up" : "choose-role")}
-                    onSignIn={() => setScreen("sign-in")}
-                  />
-                )}
+                ) : null}
               </View>
             </ScreenContainer>
           </ScrollView>}

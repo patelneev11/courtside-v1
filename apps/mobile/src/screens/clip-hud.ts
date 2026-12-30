@@ -1,6 +1,6 @@
 import type { ClipHud, ClipHudFrame, StrokePhase } from "../api/ai-coach";
 
-export const phaseNames: Record<StrokePhase, string> = { unit_turn: "Unit turn", contact: "Contact", follow_through: "Follow-through" };
+export const phaseNames: Record<StrokePhase, string> = { unit_turn: "Unit turn", trophy: "Trophy", contact: "Contact", follow_through: "Follow-through" };
 const maxRacketSpeedMps = 100;
 
 const within = (value: unknown, min: number, max: number): value is number =>
@@ -23,7 +23,7 @@ export function validHud(hud: ClipHud): ClipHud {
   }
   const markers = (hud?.markers ?? []).slice(0, 256)
     .filter((marker) => within(marker.offsetMs, 0, durationMs - 1) && marker.phase in phaseNames);
-  return { durationMs, frames, markers };
+  return { durationMs, frames, markers, biomechanics: hud?.biomechanics };
 }
 
 export function nearestFrame(frames: ClipHudFrame[], offsetMs: number) {

@@ -12,8 +12,16 @@ export type ClipHudFrame = {
   angles: { joint: string; degrees: number }[];
   racketHeadSpeedMps: number | null;
 };
-export type StrokePhase = "unit_turn" | "contact" | "follow_through";
-export type ClipHud = { durationMs: number; frames: ClipHudFrame[]; markers: { offsetMs: number; phase: StrokePhase }[] };
+export type StrokePhase = "unit_turn" | "trophy" | "contact" | "follow_through";
+type Measurement = { measurementStatus: "measured" | "unavailable"; value: number | null };
+export type Biomechanics = Partial<Record<"hipRotationDeg" | "shoulderRotationDeg" | "kneeBendDeg" | "elbowExtensionDeg" |
+  "contactPointHeightM" | "tossOffsetM" | "racketHeadSpeedMps", Measurement>>;
+export type ClipHud = {
+  durationMs: number; frames: ClipHudFrame[]; markers: { offsetMs: number; phase: StrokePhase }[];
+  poseFrames?: { timestampMs: number; landmarks: { name: string; x: number; y: number }[] }[];
+  strokePhases?: { phase: StrokePhase; timestampMs: number }[];
+  biomechanics?: Biomechanics;
+};
 export type ClipFeedback = {
   jobId: string; summary: string; recommendations: string[];
   playbackUrl: string; playbackExpiresAt: string; hud: ClipHud;
@@ -50,5 +58,22 @@ export async function deleteClipJob(token: string, jobId: string, idempotencyKey
 }
 
 export async function getClipFeedback(token: string, jobId: string) {
-  return (await apiRequest<ClipFeedback>(`${job(jobId)}/feedback`, { token })).data;
+  const feedback = (await apiRequest<ClipFeedback>(`${job(jobId)}/feedback`, { token })).data;
+  return { ...feedback, hud: poseHud(feedback.hud) };
+}
+
+/** CV jobs (ADR 0009) report pose frames and stroke phases; older results only have `frames` and `markers`. */
+function poseHud(hud: ClipHud): ClipHud {
+  if (!hud?.poseFrames?.length) return hud;
+  const legacy = new Map(hud.frames?.map((frame) => [frame.offsetMs, frame]));
+  return {
+    ...hud,
+    frames: hud.poseFrames.map(({ timestampMs, landmarks }) => ({
+      offsetMs: timestampMs,
+      points: landmarks.map(({ name, x, y }) => ({ landmark: name, x, y })),
+      angles: legacy.get(timestampMs)?.angles ?? [],
+      racketHeadSpeedMps: legacy.get(timestampMs)?.racketHeadSpeedMps ?? null,
+    })),
+    markers: hud.strokePhases?.map(({ phase, timestampMs }) => ({ phase, offsetMs: timestampMs })) ?? hud.markers,
+  };
 }

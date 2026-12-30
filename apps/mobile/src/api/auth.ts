@@ -39,13 +39,16 @@ export async function signUp(input: SignUpInput): Promise<Account> {
   return account;
 }
 
-export async function signIn(input: SignInInput): Promise<BearerLogin> {
-  const response = await apiRequest("/auth/login", { method: "POST", body: { ...input, transport: "bearer" } });
+export function bearerLogin(response: { status: number; data: unknown }): BearerLogin {
   const result = response.data as BearerLogin | null;
   if (result?.transport !== "bearer" || typeof result.accessToken !== "string" || !result.accessToken || !isSession(result.session)) {
     throw new ApiError(response.status, "INVALID_SESSION", "Invalid bearer session response.");
   }
   return result;
+}
+
+export async function signIn(input: SignInInput): Promise<BearerLogin> {
+  return bearerLogin(await apiRequest("/auth/login", { method: "POST", body: { ...input, transport: "bearer" } }));
 }
 
 export async function getSession(token: string): Promise<Session> {

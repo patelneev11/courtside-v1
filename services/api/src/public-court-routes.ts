@@ -5,7 +5,7 @@ import { created, mutations, noContent, ok, paginator, parse, query, type Contex
 import { checkInBudget, joinBudget } from "./public-court-limits.js";
 import { ApiError } from "./schemas/auth.js";
 import { entityId } from "./schemas/book.js";
-import { checkInInput, courtQuery, matchmakingQuery, publicCourtPageQuery, runInput } from "./schemas/public-courts.js";
+import { checkInInput, courtQuery, matchmakingPreferences, matchmakingQuery, publicCourtPageQuery, runInput } from "./schemas/public-courts.js";
 
 const pathPattern = /^\/api\/v1\/public-courts(?:\/([^/]+)(?:\/(check-ins|matchmaking|runs)(?:\/([^/]+)\/join)?)?)?$/;
 const CHECK_IN_RADIUS_KM = 2;
@@ -21,6 +21,11 @@ function distanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: numb
 export type PublicCourtOptions = { store: PublicCourtStore; receipts: PhaseReceipts; competition: PublicCourtCompetition };
 type Authenticate = () => Promise<Context["actor"]>;
 
+function requireAdultPlayer(actor: Context["actor"]) {
+  requireRole(actor.roles, "player");
+  if (actor.isMinor || actor.ageScreenedAt === null) throw new ApiError("AGE_INELIGIBLE");
+}
+
 export function publicCourtRoutes({ store, receipts, competition }: PublicCourtOptions, secret: string) {
   const paginate = paginator(secret);
   const limitCheckIn = checkInBudget();
@@ -34,6 +39,12 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
   }
 
   return async (method: string | undefined, ctx: Omit<Context, "actor">, authenticate: Authenticate) => {
+    if (ctx.url.pathname === "/api/v1/public-courts/me/matchmaking-preferences" && (method === "GET" || method === "PUT")) {
+      const actor = await authenticate();
+      requireAdultPlayer(actor);
+      return ok(method === "GET" ? await store.getMatchmakingPreferences(actor.id)
+        : await store.setMatchmakingPreferences(actor.id, parse(matchmakingPreferences, await ctx.readJson())));
+    }
     const match = pathPattern.exec(ctx.url.pathname);
     if (!match) return;
     const [, rawCourtId, resource, rawRunId] = match;
@@ -61,17 +72,21 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
 
     const actor = await authenticate();
     const writeContext = { ...ctx, actor };
-    const courtId = parse(entityId, rawCourtId);
+    const courtId = parse(entityId, rawCourtId).toLowerCase();
     if (leaving) {
       await store.leaveRun(courtId, parse(entityId, rawRunId), actor.id);
       return noContent;
     }
-    requireRole(actor.roles, "player");
-    if (actor.isMinor || actor.ageScreenedAt === null) throw new ApiError("AGE_INELIGIBLE");
+    requireAdultPlayer(actor);
 
     if (joining) {
       const runId = parse(entityId, rawRunId);
-      return mutate(writeContext, null, async () => ok(await store.joinRun(courtId, runId, actor.id)), { limited: true });
+      return mutate(writeContext, null, async () => ok(await store.joinRun(courtId, runId, actor.id)), {
+        limited: true,
+        authorize: async (replay) => {
+          if (replay && !(await store.getRun(courtId, runId, actor.id))) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
+        },
+      });
     }
 
     const court = await facility(courtId, now);

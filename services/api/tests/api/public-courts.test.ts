@@ -70,6 +70,10 @@ const store = {
     waiting = waiting.filter((id) => id !== actorId);
     if (joined.delete(actorId) && waiting.length) joined.add(waiting.shift()!);
   }),
+  getMatchmakingPreferences: vi.fn<PublicCourtStore["getMatchmakingPreferences"]>(() => ({
+    optedIn: false, interestedCourtIds: [], sharePlaystyle: false, shareRating: "none",
+  })),
+  setMatchmakingPreferences: vi.fn<PublicCourtStore["setMatchmakingPreferences"]>((_actor, input) => input),
 } satisfies PublicCourtStore;
 const findPartners = vi.fn(() => ({ items: [], nextCursor: null }));
 
@@ -199,6 +203,17 @@ it("validates run creation, auto-waitlists at capacity, promotes on leave, and r
   await error(await request(joinPath, "POST", await player()), 409, "PUBLIC_COURT_RUN_CLOSED");
 });
 
+it("rejects runs longer than six hours and accepts exactly six hours", async () => {
+  const actor = await player();
+  const startsAt = timeInput().startsAt;
+  const endsAt = (milliseconds: number) => new Date(Date.parse(startsAt) + milliseconds).toISOString();
+  const input = { startsAt, format: "singles", maxPlayers: 2 };
+  const max = 6 * 60 * 60 * 1000;
+  await error(await request(`${path}/runs`, "POST", actor, { ...input, endsAt: endsAt(max + 1) }), 400, "VALIDATION_ERROR");
+  expect(store.createRun).not.toHaveBeenCalled();
+  expect((await request(`${path}/runs`, "POST", actor, { ...input, endsAt: endsAt(max) })).status).toBe(201);
+});
+
 it("rate-limits join submissions per player but does not charge idempotent retries", async () => {
   const actor = await player();
   const key = randomUUID();
@@ -221,4 +236,18 @@ it("delegates eligible, court-scoped matchmaking to Competition without fabricat
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ items: [], nextCursor: null });
   expect(findPartners).toHaveBeenCalledWith({ courtId: court.id, actorId: actor.id, runId, limit: 5 });
+});
+
+it("protects preference reads and validates and CSRF-protects replacements", async () => {
+  const target = "/public-courts/me/matchmaking-preferences";
+  const actor = await player();
+  const input = { optedIn: true, interestedCourtIds: [court.id], sharePlaystyle: true, shareRating: "both" };
+  await error(await request(target), 401, "UNAUTHENTICATED");
+  await error(await request(target, "GET", await player({ isMinor: true })), 403, "AGE_INELIGIBLE");
+  expect(await (await request(target, "GET", actor)).json()).toMatchObject({ optedIn: false, shareRating: "none" });
+  await error(await request(target, "PUT", { cookie: actor.cookie, origin }, input), 403, "CSRF_INVALID");
+  await error(await request(target, "PUT", actor, { ...input, interestedCourtIds: [court.id, court.id.toUpperCase()] }),
+    400, "VALIDATION_ERROR");
+  expect(await (await request(target, "PUT", actor, input)).json()).toEqual(input);
+  expect(store.setMatchmakingPreferences).toHaveBeenCalledExactlyOnceWith(actor.id, input);
 });

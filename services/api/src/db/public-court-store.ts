@@ -1,5 +1,5 @@
 import type {
-  PublicCourtFilters, PublicCourtObservation, PublicCourtPlaystyle, PublicCourtRunInput,
+  PublicCourtFilters, PublicCourtMatchmakingPreferences, PublicCourtObservation, PublicCourtPlaystyle, PublicCourtRunInput,
   PublicCourtSurface, PublicCourtVenueType,
 } from "../schemas/public-courts.js";
 
@@ -48,13 +48,15 @@ export interface PublicCourtStore {
   createRun(courtId: string, actorId: string, input: PublicCourtRunInput): Stored<PublicCourtRun>;
   joinRun(courtId: string, runId: string, actorId: string): Stored<PublicCourtRun>;
   leaveRun(courtId: string, runId: string, actorId: string): Stored<void>;
+  getMatchmakingPreferences(actorId: string): Stored<PublicCourtMatchmakingPreferences>;
+  setMatchmakingPreferences(actorId: string, preferences: PublicCourtMatchmakingPreferences): Stored<PublicCourtMatchmakingPreferences>;
 }
 
 export type PublicCourtHittingPartner = {
-  playerId: string; displayName: string; playstyle?: PublicCourtPlaystyle; courtsideRating?: number; selfReportedUtr?: number;
+  playerId: string; displayName: string; playstyle: PublicCourtPlaystyle | null; courtsideRating?: number; selfReportedUtr?: number;
 };
 export interface PublicCourtCompetition {
-  // Competition applies explicit park opt-in, age/block exclusions and run criteria before ranking and pagination.
+  // Explicit park opt-in, age/block exclusions and run criteria apply before pagination.
   findPartners(input: {
     courtId: string; actorId: string; runId?: string; cursor?: string; limit: number;
   }): Stored<PublicCourtPage<PublicCourtHittingPartner>>;

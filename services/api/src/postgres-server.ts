@@ -12,6 +12,7 @@ import {
 } from "./db/postgres-coach-runner.js";
 import { PostgresCoachStore } from "./db/postgres-coach-store.js";
 import { PostgresPhaseReceipts } from "./db/postgres-phase-receipts.js";
+import { postgresPublicCourtCompetition, PostgresPublicCourtStore } from "./db/postgres-public-court-store.js";
 import { PostgresAuthStore } from "./db/postgres-store.js";
 import { createDelayedBookingFixture, createInstantBookingFixture } from "./integrations/booking-fixture.js";
 import { ApiError } from "./schemas/auth.js";
@@ -128,6 +129,11 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     trustProxy: config.trustProxy ?? false,
     activity,
     phaseReceipts,
+    publicCourts: {
+      store: new PostgresPublicCourtStore(app, service),
+      receipts: phaseReceipts,
+      competition: postgresPublicCourtCompetition(app, service, config.authSecret),
+    },
     postgresCoach: coachStore,
     postgresCoachRunner: coachRunner,
     coachConnect,

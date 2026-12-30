@@ -1,0 +1,206 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { phaseAsUser } from "../../src/db/postgres-phase-transaction.js";
+import { PostgresAuthStore } from "../../src/db/postgres-store.js";
+import type { PublicCourt, PublicCourtRun } from "../../src/db/public-court-store.js";
+import { createPostgresApiServer } from "../../src/postgres-server.js";
+
+const { TEST_AUTH_DATABASE_URL, TEST_APP_DATABASE_URL, TEST_SERVICE_DATABASE_URL } = process.env;
+const configured = Boolean(TEST_AUTH_DATABASE_URL && TEST_APP_DATABASE_URL && TEST_SERVICE_DATABASE_URL);
+const migrated = configured && await (async () => {
+  const probe = new Pool({ connectionString: TEST_APP_DATABASE_URL });
+  try {
+    const { rows: [row] } = await probe.query<{ ready: boolean }>(
+      "SELECT to_regclass('app.public_court_cities') IS NOT NULL AS ready");
+    return row.ready;
+  } finally {
+    await probe.end();
+  }
+})();
+const preferences = "/public-courts/me/matchmaking-preferences";
+const defaults = { optedIn: false, interestedCourtIds: [], sharePlaystyle: false, shareRating: "none" };
+
+describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chicago directory seed)", () => {
+  let instance: ReturnType<typeof createPostgresApiServer>;
+  let base: string;
+  let auth: PostgresAuthStore;
+  let court: PublicCourt;
+  let path: string;
+  const cleanups: Array<() => Promise<unknown>> = [];
+
+  function request(target: string, actor?: { token: string }, method = "GET", body?: unknown, key = randomUUID()) {
+    return fetch(base + target, {
+      method, headers: { "content-type": "application/json", "idempotency-key": key,
+        ...(actor && { authorization: `Bearer ${actor.token}` }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  async function json(response: Response, status: number) {
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(status);
+    return body;
+  }
+
+  async function player(isMinor = false) {
+    const { id } = await auth.register({
+      name: "Public Courts Test", email: `${randomUUID()}@example.test`, passwordHash: "test", role: "player", isMinor,
+    });
+    const token = randomBytes(32).toString("base64url");
+    await auth.createSession({ sessionToken: token, userId: id, expires: new Date(Date.now() + 300_000) });
+    return { id, token };
+  }
+
+  async function block(blocker: string, blocked: string) {
+    return phaseAsUser(instance.pools[1], blocker, (client) => client.query(
+      "INSERT INTO app.blocks (blocker_id, blocked_id) VALUES ($1, $2)", [blocker, blocked]));
+  }
+
+  beforeAll(async () => {
+    instance = createPostgresApiServer({
+      authUrl: "https://api.example.test", authSecret: randomBytes(32).toString("base64url"),
+      authDatabaseUrl: TEST_AUTH_DATABASE_URL!, appDatabaseUrl: TEST_APP_DATABASE_URL!,
+      serviceDatabaseUrl: TEST_SERVICE_DATABASE_URL!,
+    });
+    const [authPool, app, service] = instance.pools;
+    auth = new PostgresAuthStore(authPool, app, service);
+    instance.server.listen(0, "127.0.0.1");
+    await once(instance.server, "listening");
+    const address = instance.server.address();
+    if (!address || typeof address === "string") throw new Error("No test server port");
+    base = `http://127.0.0.1:${address.port}/api/v1`;
+    const directory = await json(await request("/public-courts?city=chicago"), 200);
+    expect(directory.items.length).toBeGreaterThan(0);
+    court = directory.items[0];
+    path = `/public-courts/${court.id}`;
+  });
+
+  afterAll(async () => {
+    try {
+      for (const cleanup of cleanups.reverse()) await cleanup();
+    } finally {
+      await instance?.close();
+    }
+  });
+
+  it("reads verified Chicago parks, no seeded check-ins, and only publishes anonymous aggregates", async () => {
+    const [, app, service] = instance.pools;
+    const existing = await service.query("SELECT 1 FROM app.public_court_checkins LIMIT 1");
+    expect(existing.rowCount).toBe(0);
+    expect(await json(await request("/public-courts/cities"), 200)).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ citySlug: "chicago", cityStatus: "active" })]),
+    });
+    expect(await json(await request(path), 200)).toMatchObject({ sourceUrl: expect.stringMatching(/^https:/), liveStatus: null });
+    const params = new URLSearchParams({
+      city: "chicago", lat: court.lat.toFixed(2), lng: court.lng.toFixed(2), radiusKm: "2",
+      ...(court.neighborhood && { neighborhood: court.neighborhood }),
+      ...(court.surface && { surface: court.surface }), ...(court.venueType && { venueType: court.venueType }),
+      ...(court.lit !== null && { lit: String(court.lit) }),
+    });
+    expect((await json(await request(`/public-courts?${params}`), 200)).items).toContainEqual(expect.objectContaining({ id: court.id }));
+    const [first, second] = await Promise.all([player(), player()]);
+    const observation = { openCourts: 1, waitMinutes: 12, surfaceCondition: "dry", courtIssues: ["cracked"], crowdedness: "light" };
+    const note = "Private moderation note";
+    const proximity = { lat: Number(court.lat.toFixed(2)), lng: Number(court.lng.toFixed(2)) };
+    const checkInPath = `${path}/check-ins`;
+    const key = randomUUID();
+    const input = { ...observation, note, proximityConsent: true, proximity };
+    const posted = await json(await request(checkInPath, first, "POST", input, key), 201);
+    cleanups.push(() => phaseAsUser(app, first.id, (client) =>
+      client.query("DELETE FROM app.public_court_checkins WHERE id = $1", [posted.checkIn.id])));
+    expect(await json(await request(checkInPath, first, "POST", input, key), 201)).toEqual(posted);
+    expect(posted.checkIn).toEqual({ ...observation, id: expect.any(String), courtId: court.id, note, createdAt: expect.any(String) });
+    const directory = await json(await request(path), 200);
+    expect(directory.liveStatus).toEqual({
+      ...observation, checkInCountLast60m: 1, isStale: false, lastCheckInAt: expect.any(String),
+    });
+    expect(Date.parse(directory.liveStatus.lastCheckInAt) % 900_000).toBe(0);
+    expect((await json(await request("/public-courts?hasOpenCourts=true"), 200)).items).toEqual([directory]);
+    expect((await json(await request("/public-courts?hasOpenCourts=false"), 200)).items).toEqual([]);
+    const readNote = (id: string) => phaseAsUser(app, id, (client) => client.query(
+      "SELECT notes FROM app.public_court_checkins WHERE id = $1", [posted.checkIn.id]));
+    expect((await readNote(first.id)).rows).toEqual([{ notes: note }]);
+    expect((await readNote(second.id)).rows).toEqual([]);
+    await expect(phaseAsUser(app, second.id, (client) => client.query(
+      `INSERT INTO app.public_court_checkins (park_id, player_id, open_courts_estimate, wait_minutes, crowdedness)
+       VALUES ($1, $2, 1, 0, 'empty')`, [court.id, first.id]))).rejects.toMatchObject({ code: "42501" });
+    const tables = ["public_court_checkins", "public_court_participants", "public_court_matchmaking_opt_ins"];
+    const forced = await app.query(
+      `SELECT relname FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relname = ANY($1::text[])
+       AND relrowsecurity AND relforcerowsecurity`, [tables]);
+    expect(forced.rows.map(({ relname }) => relname).sort()).toEqual(tables.sort());
+  });
+
+  it("atomically caps concurrent joins, promotes in queue order, and hides blocked runs even on replay", async () => {
+    const [, app] = instance.pools;
+    const [host, ...others] = await Promise.all(Array.from({ length: 5 }, () => player()));
+    const startsAt = new Date(Date.now() + 3_600_000).toISOString();
+    const endsAt = new Date(Date.now() + 7_200_000).toISOString();
+    const created = await json(await request(`${path}/runs`, host, "POST", { startsAt, endsAt, format: "singles", maxPlayers: 2 }), 201);
+    expect(created).toMatchObject({ status: "open", joinedCount: 1, myStatus: "joined" });
+    const runId = created.id as string;
+    cleanups.push(() => phaseAsUser(app, host.id, (client) =>
+      client.query("DELETE FROM app.public_court_sessions WHERE id = $1", [runId])));
+    const target = `${path}/runs/${runId}/join`;
+    const entrants = await Promise.all(others.slice(0, 3).map(async (actor) => {
+      const key = randomUUID();
+      const result: PublicCourtRun = await json(await request(target, actor, "POST", undefined, key), 200);
+      return { actor, key, result };
+    }));
+    const [joined] = entrants.filter(({ result }) => result.myStatus === "joined");
+    const waiters = entrants.filter(({ result }) => result.myStatus === "waitlisted")
+      .sort((a, b) => a.result.waitlistPosition! - b.result.waitlistPosition!);
+    expect(entrants.filter(({ result }) => result.myStatus === "joined")).toHaveLength(1);
+    expect(waiters.map(({ result }) => result.joinedCount)).toEqual([2, 2]);
+    expect(waiters.every(({ result }) => result.status === "full")).toBe(true);
+    expect(waiters[1].result.waitlistPosition).toBeGreaterThan(waiters[0].result.waitlistPosition!);
+    expect((await request(target, joined.actor, "DELETE")).status).toBe(204);
+    expect(await json(await request(`${path}/runs`, waiters[0].actor), 200)).toMatchObject({
+      items: [expect.objectContaining({ id: runId, status: "full", myStatus: "joined", joinedCount: 2, waitlistCount: 1 })],
+    });
+    await block(host.id, waiters[0].actor.id);
+    await block(others[3].id, host.id);
+    for (const viewer of [waiters[0].actor, others[3], host]) {
+      expect(await json(await request(`${path}/runs`, viewer), 200)).toEqual({ items: [], nextCursor: null });
+    }
+    for (const { actor, key } of [waiters[0], { actor: others[3], key: randomUUID() }]) {
+      expect(await json(await request(target, actor, "POST", undefined, key), 404))
+        .toMatchObject({ error: { code: "PUBLIC_COURT_RUN_NOT_FOUND" } });
+    }
+    expect((await request(target, waiters[0].actor, "DELETE")).status).toBe(204);
+    await phaseAsUser(app, host.id, (client) =>
+      client.query("UPDATE app.public_court_sessions SET status = 'cancelled' WHERE id = $1", [runId]));
+    expect(await json(await request(target, joined.actor, "POST"), 409)).toMatchObject({ error: { code: "PUBLIC_COURT_RUN_CLOSED" } });
+  });
+
+  it("persists only own matchmaking preferences and returns opted-in unblocked adults with shared fields only", async () => {
+    const [, app] = instance.pools;
+    const [viewer, candidate, minor] = await Promise.all([player(), player(), player(true)]);
+    await phaseAsUser(app, candidate.id, (client) => client.query(
+      "INSERT INTO app.player_profiles (user_id, display_name) VALUES ($1, 'Candidate')", [candidate.id]));
+    const interested = { ...defaults, optedIn: true, interestedCourtIds: [court.id], preferredFormats: ["singles"] };
+    expect(await json(await request(preferences, candidate), 200)).toEqual(defaults);
+    expect(await json(await request(preferences, minor, "PUT", interested), 403)).toMatchObject({ error: { code: "AGE_INELIGIBLE" } });
+    expect(await json(await request(preferences, candidate, "PUT", { ...interested, interestedCourtIds: [randomUUID()] }), 400))
+      .toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    expect(await json(await request(preferences, candidate, "PUT", interested), 200)).toEqual(interested);
+    cleanups.push(() => phaseAsUser(app, candidate.id, (client) =>
+      client.query("DELETE FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id])));
+    expect(await json(await request(preferences, candidate), 200)).toEqual(interested);
+    expect((await phaseAsUser(app, viewer.id, (client) => client.query(
+      "SELECT 1 FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id]))).rows).toEqual([]);
+    expect(await json(await request(preferences, viewer), 200)).toEqual(defaults);
+    const target = `${path}/matchmaking`;
+    expect(await json(await request(target, viewer), 200)).toEqual({
+      items: [{ playerId: candidate.id, displayName: "Candidate", playstyle: null }], nextCursor: null,
+    });
+    const optedOut = { ...interested, optedIn: false };
+    expect(await json(await request(preferences, candidate, "PUT", optedOut), 200)).toEqual(optedOut);
+    expect(await json(await request(target, viewer), 200)).toEqual({ items: [], nextCursor: null });
+    await json(await request(preferences, candidate, "PUT", interested), 200);
+    await block(candidate.id, viewer.id);
+    expect(await json(await request(target, viewer), 200)).toEqual({ items: [], nextCursor: null });
+  });
+});

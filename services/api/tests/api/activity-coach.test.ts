@@ -132,7 +132,9 @@ describe("activity logs", () => {
     expect(await json(request("GET", url, minor), 200)).not.toHaveProperty("ownerId");
     activity.setActivityHealthConsent(minor.id, false);
     await error(request("POST", "/sessions", minor, input, "metrics"), 403, "CONSENT_REQUIRED");
-    await response(request("POST", "/sessions", minor, times), 201);
+    await response(request("POST", "/sessions", minor, {
+      startsAt: times.endsAt, endsAt: "2025-08-11T14:00:00Z",
+    }), 201);
     const first = await json(request("GET", "/sessions?limit=1", minor), 200);
     expect(first.items).toHaveLength(1);
     const tail = `?limit=1&cursor=${first.nextCursor}`;

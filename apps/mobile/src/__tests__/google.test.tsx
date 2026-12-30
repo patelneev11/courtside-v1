@@ -39,6 +39,7 @@ afterEach(() => {
   vi.clearAllMocks();
   fetchMock.mockReset();
   localStorage.clear();
+  sessionStorage.clear();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
@@ -247,7 +248,7 @@ it.each([false, true])("ignores a Google answer that arrives after sign-in is le
   expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 });
 
-it.each([undefined, "soon"])("refuses a pending registration whose expiry is %s", async (expiresAt) => {
+it.each([undefined, "soon", "2020-01-01T00:00:00Z"])("refuses a pending registration whose expiry is %s", async (expiresAt) => {
   onAndroid(Response.json({ ...pending, expiresAt }, { status: 202 }));
   expect(await screen.findByText("Something went wrong. Try again.")).toBeTruthy();
   expect(screen.queryByText("Finish creating your account")).toBeNull();
@@ -285,49 +286,56 @@ it("ends the session instead of signing in when completion answers after sign-in
   expect(authenticated).not.toHaveBeenCalled();
 });
 
-it("sends a web age denial to the server, which clears its pending cookie", async () => {
-  window.history.replaceState(null, "", "/auth/google/complete");
-  const { ageBlocked } = view();
-  const dateOfBirth = `${new Date().getUTCFullYear() - 5}-01-01`;
-  await fillRegistration(dateOfBirth);
-  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" })).mockResolvedValueOnce(failure("AGE_INELIGIBLE", 403));
-  create();
-  await waitFor(() => expect(ageBlocked).toHaveBeenCalled());
-  expect(url(1)).toContain("/api/v1/auth/google/complete");
-  expect(sent(1)).toMatchObject({ dateOfBirth, transport: "cookie" });
-});
-
-it.each([
-  ["ends the session", new Response(null, { status: 204 }), null],
-  ["remembers to end the session when sign-out fails", failure("INTERNAL_ERROR", 500), "1"],
-])("keeps a web age denial the server disagrees with and %s", async (_, logout, marker) => {
+it("refuses a web age denial without sending the birth date", async () => {
   window.history.replaceState(null, "", "/auth/google/complete");
   const { authenticated, ageBlocked } = view();
   await fillRegistration(`${new Date().getUTCFullYear() - 5}-01-01`);
-  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }))
-    .mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...session, csrfToken: "c" } }, { status: 201 }))
-    .mockResolvedValueOnce(logout);
   create();
   await waitFor(() => expect(ageBlocked).toHaveBeenCalled());
-  expect(url(2)).toContain("/api/v1/auth/logout");
+  expect(fetchMock).not.toHaveBeenCalled();
   expect(authenticated).not.toHaveBeenCalled();
-  expect(localStorage.getItem("courtside.logout-pending")).toBe(marker);
-  setLogoutPending(false);
+  expect(screen.queryByText("Finish creating your account")).toBeNull();
+  expect(localStorage.getItem("courtside.google.discarded")).toBe("1");
+});
+
+/** Presses Continue with Google on a browser that discarded a registration, then leaves the page. */
+async function restartWebGoogle(probe: () => Promise<Response>) {
+  localStorage.setItem("courtside.google.discarded", "1");
+  const real = window.location, assign = vi.fn();
+  vi.stubGlobal("location", { ...real, pathname: "/", search: "", assign });
+  fetchMock.mockImplementationOnce(probe);
+  const { unmount } = view();
+  press();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  await act(async () => undefined);
+  unmount();
+  vi.stubGlobal("location", real);
+  return assign;
+}
+const available = () => Promise.resolve(new Response(null, { status: 200 }));
+function returnTo(path: string) {
+  window.history.replaceState(null, "", path);
+  view();
+}
+
+it("keeps the discard marker on starting, and clears it when that start's registration returns", async () => {
+  expect(await restartWebGoogle(available)).toHaveBeenCalled();
+  expect(localStorage.getItem("courtside.google.discarded")).toBe("1");
+  returnTo("/auth/google/complete");
+  expect(await screen.findByText("Finish creating your account")).toBeTruthy();
+  expect(localStorage.getItem("courtside.google.discarded")).toBeNull();
 });
 
 it.each([
-  ["fails", () => Promise.reject(new TypeError("offline")), "1"],
-  ["succeeds", () => Promise.resolve(new Response(null, { status: 200 })), null],
-])("keeps a discarded web registration refused until a new start succeeds: start %s", async (_, probe, marker) => {
-  localStorage.setItem("courtside.google.discarded", "1");
-  const assign = vi.fn();
-  vi.stubGlobal("location", { ...window.location, pathname: "/", search: "", assign });
-  fetchMock.mockImplementationOnce(probe);
-  view();
-  press();
-  await waitFor(() => expect(assign).toHaveBeenCalledTimes(marker ? 0 : 1));
-  if (marker) expect(await screen.findByText(/offline|went wrong|didn't finish/)).toBeTruthy();
-  expect(localStorage.getItem("courtside.google.discarded")).toBe(marker);
+  ["the start failed", () => Promise.reject(new TypeError("offline")), () => undefined],
+  ["Google sign-in returned an error first", available, () => { returnTo("/sign-in?error=OAUTH_CANCELLED"); cleanup(); }],
+  ["the start is too old", available, () => { sessionStorage.setItem("courtside.google.started", String(Date.now() - 11 * 60 * 1000)); }],
+])("keeps a discarded web registration refused when %s", async (_, probe, meanwhile) => {
+  await restartWebGoogle(probe);
+  meanwhile();
+  returnTo("/auth/google/complete");
+  expect(screen.queryByText("Finish creating your account")).toBeNull();
+  expect(localStorage.getItem("courtside.google.discarded")).toBe("1");
 });
 
 it("does not reopen a cancelled web registration", async () => {

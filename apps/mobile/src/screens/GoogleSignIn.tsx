@@ -18,19 +18,32 @@ const pendingKey = "courtside.google.pending";
 const forgetPending = () => {
   if (Platform.OS !== "web") void SecureStore.deleteItemAsync(pendingKey).catch(() => undefined);
 };
-// The API has no endpoint that clears its pending cookie, so a discarded web registration is refused here too.
+// The API has no endpoint that clears its pending cookie, so a discarded web registration is refused here
+// until the callback of a sign-in started afterwards shows that the cookie was replaced.
 const discardedKey = "courtside.google.discarded";
-function markDiscarded(discarded: boolean) {
+const startedKey = "courtside.google.started";
+// The API's lifetime for one sign-in attempt.
+const startLifetime = 10 * 60 * 1000;
+function abandonPending() {
+  forgetPending();
   if (Platform.OS !== "web") return;
   try {
-    if (discarded) window.localStorage.setItem(discardedKey, "1");
-    else window.localStorage.removeItem(discardedKey);
+    window.sessionStorage.removeItem(startedKey);
+    window.localStorage.setItem(discardedKey, "1");
   } catch { /* storage blocked: the cookie still expires on its own */ }
 }
-const wasDiscarded = () => {
-  try { return !!window.localStorage.getItem(discardedKey); } catch { return false; }
-};
-const abandonPending = () => { forgetPending(); markDiscarded(true); };
+function noteStart() {
+  try { window.sessionStorage.setItem(startedKey, String(Date.now())); } catch { /* a discarded registration stays refused */ }
+}
+/** Whether a web return may still carry a discarded registration. A start vouches for one return in its own tab. */
+function returnRefused(registration: boolean) {
+  try {
+    const started = Number(window.sessionStorage.getItem(startedKey));
+    window.sessionStorage.removeItem(startedKey);
+    if (registration && Date.now() - started < startLifetime) window.localStorage.removeItem(discardedKey);
+    return !!window.localStorage.getItem(discardedKey);
+  } catch { return false; }
+}
 /** Ends a session the server granted for a sign-in this screen refuses. */
 const revoke = (login: BearerLogin) => signOut(login.accessToken).catch(() => {
   if (Platform.OS === "web") setLogoutPending(true);
@@ -72,12 +85,6 @@ function Registration({ pending, active, onDone, onDiscard, onCancel }: {
     if (problem) return;
     const denial = ageDenial(dateOfBirth, role);
     if (denial) {
-      // On web only the server can clear its pending cookie, which it does when it refuses the date.
-      if (Platform.OS === "web") {
-        setBusy(true);
-        const login = await completeGoogle({ role, dateOfBirth }).catch(() => undefined);
-        if (login) await revoke(login);
-      }
       onDiscard(new ApiError(403, denial, failed));
       return;
     }
@@ -157,10 +164,12 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
     // A token left by a registration this screen no longer holds is useless.
     forgetPending();
     const returned = webGoogleReturn();
-    if (returned?.registration && !ageBlocked && !wasDiscarded()) {
+    if (!returned) return;
+    const refused = returnRefused(returned.registration);
+    if (returned.registration && !ageBlocked && !refused) {
       expectCookieSession();
       setPending({});
-    } else if (returned?.error) {
+    } else if (returned.error) {
       setNotice(message(new ApiError(400, returned.error, failed)));
     }
   }, []);
@@ -180,7 +189,7 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
   }
 
   const isActive = (registration: Pending) => mounted.current && current.current === registration
-    && !(registration.expiresAt && Date.now() >= Date.parse(registration.expiresAt));
+    && (registration.expiresAt === undefined || Date.parse(registration.expiresAt) > Date.now());
 
   async function start() {
     if (ageBlocked) return;
@@ -199,7 +208,7 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
         expectCookieSession();
         // The page is leaving for Google, so the button stays busy.
         if (await startWebGoogle(wanted)) {
-          if (wanted()) markDiscarded(false);
+          if (wanted()) noteStart();
           return;
         }
         setNotice(unavailable);

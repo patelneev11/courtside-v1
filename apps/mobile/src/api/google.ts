@@ -19,7 +19,7 @@ export async function exchangeGoogle(credential: GoogleCredential): Promise<Bear
   if (response.status !== 202) return bearerLogin(response);
   const pending = response.data as PendingGoogle | null;
   if (pending?.status !== "pending_registration" || typeof pending.pendingToken !== "string" || typeof pending.prefill?.email !== "string"
-    || !Number.isFinite(Date.parse(pending.expiresAt))) {
+    || !(Date.parse(pending.expiresAt) > Date.now())) {
     throw new ApiError(response.status, "INVALID_SESSION", "Invalid pending registration response.");
   }
   return pending;

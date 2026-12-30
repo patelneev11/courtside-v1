@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApiServer } from "../../src/app.js";
 import { blockId, type EnrollmentPayment } from "../../src/compete/domain.js";
 import { PostgresCompeteStore } from "../../src/compete/postgres-store.js";
+import { phaseAsUser } from "../../src/db/postgres-phase-transaction.js";
 import { PostgresAuthStore } from "../../src/db/postgres-store.js";
 
 const {
@@ -103,12 +104,18 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0005", () 
 
   it("uses separate app and service logins for enrollment, schedule, score, Elo and standings", async () => {
     const [a, b, c] = players;
-    await expect(app.query("SELECT key FROM app.idempotency_keys")).rejects.toMatchObject({ code: "42501" });
     expect((await service.query("SELECT id FROM app.matches WHERE id=$1", [match])).rowCount).toBe(1);
     await expect(app.query("SELECT id FROM app.matches")).resolves.toMatchObject({ rowCount: 0 });
     expect(await request("/leagues", a, 200)).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: league })]) });
     expect(await request(`/leagues/${league}/divisions`, a, 200)).toMatchObject({ items: [{ id: division, name: "Singles" }] });
-    const enrollment = await request(`/leagues/${league}/enrollments`, a, 201, "POST");
+    const enrollmentKey = randomUUID();
+    const enrollment = await request(`/leagues/${league}/enrollments`, a, 201, "POST", undefined, enrollmentKey);
+    const receiptQuery = "SELECT key FROM app.idempotency_keys WHERE user_id = $1 AND key = $2";
+    expect((await setup.query(receiptQuery, [a, enrollmentKey])).rows).toEqual([{ key: enrollmentKey }]);
+    await phaseAsUser(app, a, (db) => db.query(receiptQuery, [a, enrollmentKey])).then(
+      ({ rows }) => expect(rows).toEqual([]),
+      (error: unknown) => expect(error).toMatchObject({ code: "42501" }),
+    );
     expect(await request(`/leagues/${league}/enrollments/${enrollment.id}`, b, 404)).toMatchObject({ error: { code: "LEAGUE_ENROLLMENT_NOT_FOUND" } });
     await request(`/leagues/${league}/enrollments`, b, 201, "POST");
     expect(await request(`/leagues/${league}/enrollments`, c, 409, "POST")).toMatchObject({ error: { code: "LEAGUE_ENROLLMENT_UNAVAILABLE" } });

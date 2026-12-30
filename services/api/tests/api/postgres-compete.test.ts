@@ -156,6 +156,19 @@ describe.skipIf(!configured)("Postgres Phase 3 with migrations 0001–0005", () 
       courtsideRating: applyElo(1300, 1600, true)[0], items: [{ matchId: match, ratedMatches: 1 }],
     });
     expect((await setup.query("SELECT count(*)::int n FROM app.rating_history WHERE match_id=$1", [match])).rows[0].n).toBe(2);
+    const { rows: [migration] } = await service.query<{ present: boolean }>(
+      "SELECT to_regclass('app.leaderboard_point_ledger') IS NOT NULL AS present",
+    );
+    if (migration.present) {
+      const { rows } = await service.query(`SELECT player_id, source_type, points FROM app.leaderboard_point_ledger
+        WHERE source_id=$1 AND occurred_at=(SELECT confirmed_at FROM app.matches WHERE id=$1)`, [match]);
+      expect(rows).toHaveLength(3);
+      expect(rows).toEqual(expect.arrayContaining([
+        { player_id: a, source_type: "match_played", points: 15 },
+        { player_id: b, source_type: "match_played", points: 15 },
+        { player_id: a, source_type: "match_win", points: 25 },
+      ]));
+    }
     expect(await request(`/leagues/${league}/divisions/${division}/standings`, a, 200)).toMatchObject({
       items: [{ rank: 1, displayName: "Player 0", wins: 1 }, { rank: 2, displayName: "Player", wins: 0 }],
     });

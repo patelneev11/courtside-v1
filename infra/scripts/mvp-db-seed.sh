@@ -1,5 +1,9 @@
 (
   set -eu
+  if [ "${MVP_NO_SAMPLE_DATA:-0}" = "1" ]; then
+    echo "Skipping sample/demo seeds (MVP_NO_SAMPLE_DATA=1)"
+    exit 0
+  fi
   export LC_ALL=C
   for seed in /mvp-seeds/*.sql; do
     echo "Loading ${seed##*/}"

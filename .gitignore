@@ -7,6 +7,7 @@ infra/env/*.env
 !infra/env/*.env.example
 dist/
 .next/
+.mvp-data/
 coverage/
 .DS_Store
 *.log

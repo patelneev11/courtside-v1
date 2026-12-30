@@ -42,7 +42,7 @@ export interface PublicCourtStore {
   createCheckIn(courtId: string, actorId: string, observation: PublicCourtObservation, now: number): Stored<PublicCourtCheckInResult>;
   // Return only upcoming and ongoing runs, without other players' membership details.
   listRuns(courtId: string, actorId: string, now: number): Stored<PublicCourtRun[]>;
-  getRun(courtId: string, runId: string, actorId: string): Stored<PublicCourtRun | undefined>;
+  getRun(courtId: string, runId: string, actorId: string): Stored<{ run: PublicCourtRun; isClosed: boolean } | undefined>;
   // Create with the host joined; enforce capacity, blocks and FIFO waitlist promotion within the write transaction.
   // Join/leave must scope the run to an active court and report missing/closed runs with the public API errors.
   createRun(courtId: string, actorId: string, input: PublicCourtRunInput): Stored<PublicCourtRun>;

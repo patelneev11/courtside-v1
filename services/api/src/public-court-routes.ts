@@ -1,5 +1,5 @@
 import type { PhaseReceipts } from "./db/activity-store.js";
-import type { PublicCourtCompetition, PublicCourtStore } from "./db/public-court-store.js";
+import type { PublicCourtCompetition, PublicCourtRun, PublicCourtStore } from "./db/public-court-store.js";
 import { requireRole } from "./middleware/auth.js";
 import { created, mutations, noContent, ok, paginator, parse, query, type Context } from "./phase-http.js";
 import { checkInBudget, joinBudget } from "./public-court-limits.js";
@@ -81,11 +81,19 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
 
     if (joining) {
       const runId = parse(entityId, rawRunId);
+      let replayRun: PublicCourtRun | undefined;
       return mutate(writeContext, null, async () => ok(await store.joinRun(courtId, runId, actor.id)), {
         limited: true,
+        referenceOnly: true,
         authorize: async (replay) => {
-          if (replay && !(await store.getRun(courtId, runId, actor.id))) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
+          if (replay) {
+            const snapshot = await store.getRun(courtId, runId, actor.id);
+            if (!snapshot) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
+            if (snapshot.isClosed) throw new ApiError("PUBLIC_COURT_RUN_CLOSED");
+            replayRun = snapshot.run;
+          }
         },
+        restore: async () => ok(replayRun),
       });
     }
 

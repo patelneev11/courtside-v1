@@ -132,7 +132,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     publicCourts: {
       store: new PostgresPublicCourtStore(app, service),
       receipts: phaseReceipts,
-      competition: postgresPublicCourtCompetition(app, service, config.authSecret),
+      competition: postgresPublicCourtCompetition(app, config.authSecret),
     },
     postgresCoach: coachStore,
     postgresCoachRunner: coachRunner,

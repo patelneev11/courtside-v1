@@ -13,7 +13,7 @@ const migrated = configured && await (async () => {
   const probe = new Pool({ connectionString: TEST_APP_DATABASE_URL });
   try {
     const { rows: [row] } = await probe.query<{ ready: boolean }>(
-      "SELECT to_regclass('app.public_court_cities') IS NOT NULL AS ready");
+      "SELECT to_regclass('app.public_court_runs_discovery') IS NOT NULL AS ready");
     return row.ready;
   } finally {
     await probe.end();
@@ -136,14 +136,23 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
   it("atomically caps concurrent joins, promotes in queue order, and hides blocked runs even on replay", async () => {
     const [, app] = instance.pools;
     const [host, ...others] = await Promise.all(Array.from({ length: 5 }, () => player()));
-    const startsAt = new Date(Date.now() + 3_600_000).toISOString();
-    const endsAt = new Date(Date.now() + 7_200_000).toISOString();
+    const hour = 3_600_000;
+    const firstHour = Math.floor(Date.now() / hour + 2) * hour;
+    const startsAt = new Date(firstHour + 13 * 60_000).toISOString();
+    const endsAt = new Date(firstHour + hour + 43 * 60_000).toISOString();
+    const discoveredTimes = { startsAt: new Date(firstHour).toISOString(), endsAt: new Date(firstHour + hour).toISOString() };
     const created = await json(await request(`${path}/runs`, host, "POST", { startsAt, endsAt, format: "singles", maxPlayers: 2 }), 201);
     expect(created).toMatchObject({ status: "open", joinedCount: 1, myStatus: "joined" });
     const runId = created.id as string;
     cleanups.push(() => phaseAsUser(app, host.id, (client) =>
       client.query("DELETE FROM app.public_court_sessions WHERE id = $1", [runId])));
     const target = `${path}/runs/${runId}/join`;
+    expect(await json(await request(`${path}/runs`, others[3]), 200)).toEqual({
+      items: [{ id: runId, courtId: court.id, format: "singles", status: "open", maxPlayers: 2, joinedCount: 1,
+        waitlistCount: 0, myStatus: "not_joined", ...discoveredTimes }],
+      nextCursor: null,
+    });
+    expect(await json(await request(`${path}/runs`, host), 200)).toMatchObject({ items: [{ startsAt, endsAt }] });
     const entrants = await Promise.all(others.slice(0, 3).map(async (actor) => {
       const key = randomUUID();
       const result: PublicCourtRun = await json(await request(target, actor, "POST", undefined, key), 200);
@@ -155,10 +164,17 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(entrants.filter(({ result }) => result.myStatus === "joined")).toHaveLength(1);
     expect(waiters.map(({ result }) => result.joinedCount)).toEqual([2, 2]);
     expect(waiters.every(({ result }) => result.status === "full")).toBe(true);
+    expect(joined.result).toMatchObject({ startsAt, endsAt });
+    expect(waiters[0].result).toMatchObject(discoveredTimes);
+    expect(await json(await request(`${path}/runs`, waiters[0].actor), 200)).toMatchObject({
+      items: [{ ...discoveredTimes, waitlistCount: 2, myStatus: "waitlisted", waitlistPosition: waiters[0].result.waitlistPosition }],
+    });
     expect(waiters[1].result.waitlistPosition).toBeGreaterThan(waiters[0].result.waitlistPosition!);
     expect((await request(target, joined.actor, "DELETE")).status).toBe(204);
+    expect(await json(await request(target, joined.actor, "POST", undefined, joined.key), 200))
+      .toMatchObject({ ...discoveredTimes, myStatus: "not_joined" });
     expect(await json(await request(`${path}/runs`, waiters[0].actor), 200)).toMatchObject({
-      items: [expect.objectContaining({ id: runId, status: "full", myStatus: "joined", joinedCount: 2, waitlistCount: 1 })],
+      items: [expect.objectContaining({ id: runId, startsAt, endsAt, status: "full", myStatus: "joined", joinedCount: 2, waitlistCount: 1 })],
     });
     await block(host.id, waiters[0].actor.id);
     await block(others[3].id, host.id);

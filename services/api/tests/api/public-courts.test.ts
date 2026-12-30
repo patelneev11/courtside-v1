@@ -52,7 +52,8 @@ const store = {
     },
   })),
   listRuns: vi.fn<PublicCourtStore["listRuns"]>((_courtId, actorId) => [run(actorId)]),
-  getRun: vi.fn<PublicCourtStore["getRun"]>((courtId, id, actorId) => courtId === court.id && id === runId ? run(actorId) : undefined),
+  getRun: vi.fn<PublicCourtStore["getRun"]>((courtId, id, actorId) =>
+    courtId === court.id && id === runId ? { run: run(actorId), isClosed: closed } : undefined),
   createRun: vi.fn<PublicCourtStore["createRun"]>((_courtId, actorId) => {
     joined.add(actorId);
     return run(actorId);

@@ -24,13 +24,15 @@ const statuses = `SELECT park_id, open_courts AS "openCourts", wait_minutes AS "
   surface_condition AS "surfaceCondition", court_issues AS "courtIssues", crowdedness,
   check_in_count_last_60m::integer AS "checkInCountLast60m", last_check_in_at AS "lastCheckInAt", is_stale AS "isStale"
   FROM app.public_park_live_status`;
-const runs = `SELECT s.id, s.park_id AS "courtId", s.host_id, s.format, s.max_players AS "maxPlayers",
-  s.starts_at AS "startsAt", s.ends_at AS "endsAt", s.status, s.participant_count AS "joinedCount",
-  s.waitlist_count AS "waitlistCount", coalesce(cp.status, 'not_joined') AS "myStatus",
-  cp.waitlist_position AS "waitlistPosition", s.preferred_playstyle, s.min_elo, s.max_elo, s.min_utr, s.max_utr
-  FROM app.public_court_sessions s JOIN app.public_parks p ON p.id = s.park_id
-  LEFT JOIN app.public_court_participants cp ON cp.session_id = s.id AND cp.player_id = app.current_user_id()
-  WHERE s.park_id = $1`;
+const runs = `SELECT d.session_id AS id, d.park_id AS "courtId", d.format, d.max_players AS "maxPlayers",
+  coalesce(s.starts_at, d.starts_at) AS "startsAt", coalesce(s.ends_at, d.ends_at) AS "endsAt",
+  d.status, d.is_closed, coalesce(s.participant_count, d.max_players - d.spots_remaining) AS "joinedCount",
+  d.waitlist_count AS "waitlistCount", coalesce(cp.status, 'not_joined') AS "myStatus",
+  cp.waitlist_position AS "waitlistPosition", d.preferred_playstyle, d.min_elo, d.max_elo, d.min_utr, d.max_utr
+  FROM app.public_court_runs_discovery d
+  LEFT JOIN app.public_court_sessions s ON s.id = d.session_id
+  LEFT JOIN app.public_court_participants cp ON cp.session_id = d.session_id AND cp.player_id = app.current_user_id()
+  WHERE d.park_id = $1`;
 const preferencesColumns = `opted_in AS "optedIn", interested_court_ids AS "interestedCourtIds",
   share_playstyle AS "sharePlaystyle", share_rating AS "shareRating", preferred_formats AS "preferredFormats"`;
 
@@ -38,7 +40,7 @@ type CourtRow = Omit<PublicCourt, "liveStatus" | "verifiedAt"> & { verifiedAt: D
 type LiveRow = Omit<PublicCourtLiveStatus, "lastCheckInAt"> & { park_id: string; lastCheckInAt: Date };
 type RunRow = Omit<PublicCourtRun, "startsAt" | "endsAt" | "matchmakingCriteria" | "waitlistPosition"> & {
   startsAt: Date; endsAt: Date; waitlistPosition: string | null;
-  host_id: string;
+  is_closed: boolean;
   preferred_playstyle: NonNullable<PublicCourtRunInput["matchmakingCriteria"]>["playstyle"] | null;
   min_elo: number | null; max_elo: number | null; min_utr: string | null; max_utr: string | null;
 };
@@ -63,28 +65,8 @@ function runFromRow(row: RunRow): PublicCourtRun {
 }
 
 async function runById(client: PoolClient, courtId: string, runId: string) {
-  const { rows: [row] } = await client.query<RunRow>(`${runs} AND s.id = $2`, [courtId, runId]);
+  const { rows: [row] } = await client.query<RunRow>(`${runs} AND d.session_id = $2`, [courtId, runId]);
   return row;
-}
-
-async function visibleRuns(rows: RunRow[], actorId: string, servicePool: Pool) {
-  const owned = rows.filter((row) => row.host_id === actorId);
-  if (!owned.length) return rows;
-  // Session RLS lets hosts manage their own runs even when a participant blocks them.
-  const { rows: hidden } = await serviceConnection(servicePool).query<{ session_id: string }>(
-    `SELECT DISTINCT cp.session_id FROM app.public_court_participants cp
-     WHERE cp.session_id = ANY($1::uuid[]) AND cp.status = 'joined' AND cp.player_id <> $2
-       AND EXISTS (SELECT FROM app.blocks b
-         WHERE (b.blocker_id = $2 AND b.blocked_id = cp.player_id)
-            OR (b.blocker_id = cp.player_id AND b.blocked_id = $2))`,
-    [owned.map(({ id }) => id), actorId]);
-  const hiddenIds = new Set(hidden.map(({ session_id }) => session_id));
-  return rows.filter(({ id }) => !hiddenIds.has(id));
-}
-
-async function visibleRun(client: PoolClient, courtId: string, runId: string, actorId: string, servicePool: Pool) {
-  const row = await runById(client, courtId, runId);
-  return row && (await visibleRuns([row], actorId, servicePool))[0];
 }
 
 function requiredRun<T>(run: T | undefined): T {
@@ -166,18 +148,17 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
     return { checkIn, liveStatus: (await this.liveStatuses([checkIn.courtId])).get(checkIn.courtId) ?? null };
   }
 
-  listRuns(courtId: string, actorId: string, now: number) {
+  listRuns(courtId: string, actorId: string) {
     return phaseAsUser(this.appPool, actorId, async (client) => {
-      const { rows } = await client.query<RunRow>(`${runs} AND s.ends_at > $2 AND s.status IN ('open', 'full')`,
-        [courtId, new Date(now)]);
-      return (await visibleRuns(rows, actorId, this.servicePool)).map(runFromRow);
+      const { rows } = await client.query<RunRow>(`${runs} AND NOT d.is_closed`, [courtId]);
+      return rows.map(runFromRow);
     });
   }
 
   getRun(courtId: string, runId: string, actorId: string) {
     return phaseAsUser(this.appPool, actorId, async (client) => {
-      const row = await visibleRun(client, courtId, runId, actorId, this.servicePool);
-      return row && runFromRow(row);
+      const row = await runById(client, courtId, runId);
+      return row && { run: runFromRow(row), isClosed: row.is_closed };
     });
   }
 
@@ -198,7 +179,8 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   async joinRun(courtId: string, runId: string, actorId: string) {
     try {
       return await phaseAsUser(this.appPool, actorId, async (client) => {
-        requiredRun(await visibleRun(client, courtId, runId, actorId, this.servicePool));
+        const run = requiredRun(await runById(client, courtId, runId));
+        if (run.is_closed) throw new ApiError("PUBLIC_COURT_RUN_CLOSED");
         await client.query(`INSERT INTO app.public_court_participants (session_id, player_id) VALUES ($1, $2)
           ON CONFLICT (session_id, player_id) DO NOTHING`, [runId, actorId]);
         return runFromRow(requiredRun(await runById(client, courtId, runId)));
@@ -257,12 +239,12 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   }
 }
 
-export function postgresPublicCourtCompetition(appPool: Pool, servicePool: Pool, secret: string): PublicCourtCompetition {
+export function postgresPublicCourtCompetition(appPool: Pool, secret: string): PublicCourtCompetition {
   const paginate = paginator(secret);
   return {
     findPartners: ({ actorId, courtId, runId, ...page }) => phaseAsUser(appPool, actorId, async (client) => {
       const { matchmakingCriteria: criteria } = runId
-        ? runFromRow(requiredRun(await visibleRun(client, courtId, runId, actorId, servicePool))) : {};
+        ? runFromRow(requiredRun(await runById(client, courtId, runId))) : {};
       const { rows } = await client.query<CandidateRow>(
         `SELECT player_id AS "playerId", display_name AS "displayName", playstyle,
           courtside_rating AS "courtsideRating", self_reported_utr AS "selfReportedUtr"

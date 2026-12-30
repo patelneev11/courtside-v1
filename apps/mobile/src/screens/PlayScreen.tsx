@@ -36,7 +36,7 @@ export function PlayScreen({ token, account, active, safetyRevision, externalSaf
   const [matchRevision, setMatchRevision] = useState(0);
   const [authorized, setAuthorized] = useState(false);
   const route = routes[routes.length - 1];
-  const mayParticipate = !account.isMinor && account.roles.includes("player");
+  const mayParticipate = account.isMinor === false && account.roles.includes("player");
   const readOverview = useCallback(() => getPlay(token), [token]);
   const readMatches = useCallback((cursor?: string) => listMatches(token, { cursor, limit: 20 }), [token]);
   const overview = usePlayRead(readOverview);

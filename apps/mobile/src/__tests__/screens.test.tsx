@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import type { CoachProfile, Entitlements, PlayerProfile } from "../api/profiles";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
+import { cookieSession } from "../api/client";
 import { TennisBag } from "../screens/TennisBag";
 import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
@@ -14,6 +15,7 @@ vi.mock("@expo-google-fonts/inter", () => ({
   Inter_400Regular: 1,
   Inter_600SemiBold: 2,
   Inter_700Bold: 3,
+  Inter_800ExtraBold: 5,
   useFonts: () => [true, null],
 }));
 vi.mock("expo-status-bar", () => ({ StatusBar: () => null }));
@@ -23,6 +25,14 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: PropsWithChildren) => <div style={{ flex: 1 }}>{children}</div>,
 }));
 
+vi.mock("../screens/HomeScreen", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../screens/HomeScreen")>(),
+  HomeScreen: () => null,
+}));
+
+// Signing in serves an ace (about 1.2s) before the app opens.
+configure({ asyncUtilTimeout: 4000 });
+
 const fetchMock = vi.fn<typeof fetch>();
 const password = "tennis-password";
 const button = (name: string) => screen.getByRole("button", { name });
@@ -31,6 +41,10 @@ const fill = (label: string, value: string) => fireEvent.change(field(label), { 
 const pressEnter = (label: string) => fireEvent.keyDown(field(label), { key: "Enter", code: "Enter" });
 const role = (name: RegExp) => screen.getByRole("radio", { name });
 const tab = (name: string) => screen.getByRole("tab", { name });
+function openSection(name: "Challenges" | "AI Coach" | "Profile") {
+  fireEvent.click(tab("More"));
+  fireEvent.click(screen.getByRole("button", { name }));
+}
 const profileField = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
 const fillProfile = (name: string, value: string) => fireEvent.change(profileField(name), { target: { value } });
 const playerProfile: PlayerProfile = {
@@ -55,6 +69,12 @@ function restoreAccount(overrides = { roles: ["player"] } as Partial<typeof acco
   fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, ...overrides } }));
 }
 
+/** Web sign-in: the login CSRF token, then a cookie session with no bearer token. */
+function mockWebSignIn(next = session) {
+  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }));
+  fetchMock.mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...next, csrfToken: "csrf" } }));
+}
+
 function fillBirthDate(value: string) {
   const [year, month, day] = value.split("-");
   fill("Month", String(Number(month)));
@@ -65,6 +85,12 @@ function fillBirthDate(value: string) {
 function chooseRole(selected: "player" | "coach") {
   fireEvent.click(role(new RegExp(`I'm a ${selected}`)));
   fireEvent.click(button("Continue"));
+  acceptTerms();
+}
+
+function acceptTerms() {
+  const box = screen.queryByRole("checkbox", { name: "I accept the Terms and Privacy Policy" });
+  if (box?.getAttribute("aria-checked") === "false") fireEvent.click(box);
 }
 
 async function openRoleSelection() {
@@ -74,11 +100,12 @@ async function openRoleSelection() {
 
 async function openForm(action: "Create account" | "Sign in", selected: "player" | "coach" = "player") {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: action }));
+  fireEvent.click(await screen.findByRole("button", { name: action === "Sign in" ? "Get on court" : action }));
   if (action === "Create account") chooseRole(selected);
 }
 
 beforeEach(() => {
+  vi.stubEnv("EXPO_PUBLIC_TERMS_VERSION", "2026-12-v1");
   vi.mocked(readAccessToken).mockResolvedValue(null);
   vi.mocked(clearAccessToken).mockResolvedValue(undefined);
   vi.mocked(storeAccessToken).mockResolvedValue(undefined);
@@ -93,19 +120,31 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
 describe("mobile authentication", () => {
+  it("restores the cookie session after a Google redirect, without a bearer token", async () => {
+    vi.mocked(readAccessToken).mockResolvedValue(cookieSession);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, roles: ["player"] }, csrfToken: "c" }));
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    render(<App />);
+    expect(await screen.findByText(account.email)).toBeTruthy();
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(init?.credentials).toBe("include");
+    expect(init?.headers).toEqual({ Accept: "application/json" });
+  });
+
   it("opens with a signed-out Welcome after checking storage, without sending an anonymous request", async () => {
     render(<App />);
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
     expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
-    expect(screen.getByText("Book courts, lessons and classes near you.")).toBeTruthy();
-    expect(button("Sign in")).toBeTruthy();
-    const heading = within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Courtside" });
+    expect(screen.getByText("Interactive prototype · sample data only", { exact: false })).toBeTruthy();
+    expect(button("Get on court")).toBeTruthy();
+    const heading = within(screen.getByRole("main")).getByRole("heading", { level: 1, name: /Tennis\s*lives\s*here\./ });
     expect(screen.getAllByRole("heading", { level: 1 })).toEqual([heading]);
     expect(document.activeElement).not.toBe(heading);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -161,6 +200,26 @@ describe("mobile authentication", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
     expect(clearAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it("submits sign-up only once the displayed Terms version is accepted", async () => {
+    await openForm("Create account");
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(dateOfBirth);
+    expect(screen.getByText("Terms of Service and Privacy Policy, version 2026-12-v1.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(button("Create account").getAttribute("aria-disabled")).toBe("true");
+    pressEnter("Year");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps sign-up closed when no Terms version is configured", async () => {
+    vi.stubEnv("EXPO_PUBLIC_TERMS_VERSION", "");
+    await openForm("Create account");
+    expect(screen.getByText(/until the Terms of Service are published/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(button("Create account").getAttribute("aria-disabled")).toBe("true");
   });
 
   it("validates an empty sign-up, focuses the email and revalidates subsequent edits", async () => {
@@ -225,7 +284,7 @@ describe("mobile authentication", () => {
     expect(player.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(button("Back to Welcome"));
     expect(button("Create account")).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Courtside" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: /Tennis\s*lives\s*here\./ }));
   });
 
   it.each([" ", "Spacebar"])("selects the focused role with the %j key", async (key) => {
@@ -355,7 +414,7 @@ describe("mobile authentication", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("offers a player signup with the same birth date when the coach role is ineligible", async () => {
+  it("offers a player signup with an empty form when the coach role is ineligible", async () => {
     await openForm("Create account", "coach");
     fill("Name", account.name ?? "");
     fill("Email", account.email);
@@ -367,11 +426,13 @@ describe("mobile authentication", () => {
     fireEvent.click(button("Sign up as a player"));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("Signing up as a player.")).toBeTruthy();
-    const [year, month, day] = dateOfBirth.split("-");
-    expect(field("Month").value).toBe(String(Number(month)));
-    expect(field("Day").value).toBe(String(Number(day)));
-    expect(field("Year").value).toBe(year);
+    for (const label of ["Name", "Email", "Password", "Month", "Day", "Year"]) expect(field(label).value).toBe("");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    fill("Name", account.name ?? "");
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(dateOfBirth);
+    acceptTerms();
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
     fireEvent.click(button("Create account"));
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
@@ -385,7 +446,7 @@ describe("mobile authentication", () => {
     expect(field("Password").getAttribute("autocomplete")).toBe("current-password");
     expect(field("Password").getAttribute("enterkeyhint")).toBe("done");
     fill("Email", "invalid");
-    fireEvent.click(button("Sign in"));
+    fireEvent.click(button("Ace it"));
     expect(screen.getByText("Enter an email address, like name@example.com.")).toBeTruthy();
     expect(screen.getByText("Enter your password.")).toBeTruthy();
     expect(document.activeElement).toBe(field("Email"));
@@ -406,32 +467,49 @@ describe("mobile authentication", () => {
     expect(document.activeElement).toBe(field("Password"));
 
     fill("Password", password);
-    fetchMock.mockResolvedValueOnce(Response.json(login));
+    mockWebSignIn();
     fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
-    fireEvent.click(button("Sign in"));
-    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
-      body: JSON.stringify({ email: account.email, password, transport: "bearer" }),
-    }));
+    fireEvent.click(button("Ace it"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
+      credentials: "include", body: JSON.stringify({ email: account.email, password, transport: "cookie" }),
+    })));
     expect((await screen.findByLabelText<HTMLInputElement>("Display name, required")).value).toBe(account.name);
     expect(screen.getByText(account.email)).toBeTruthy();
     expect(screen.getByText("Coach")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
-    expect(storeAccessToken).toHaveBeenCalledWith(login.accessToken);
+    expect(storeAccessToken).toHaveBeenCalledWith(cookieSession);
 
-    fetchMock.mockResolvedValueOnce(Response.json({ status: "ok" }));
-    await act(async () => { fireEvent.click(button("Sign out")); });
-    expect((await screen.findByRole("alert")).textContent).toBe("Something went wrong. Try again.");
-    expect(screen.getByText(account.email)).toBeTruthy();
-    expect(clearAccessToken).not.toHaveBeenCalled();
-    const callsBeforeRetry = fetchMock.mock.calls.length;
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    // A revocation the server refuses still signs this device out.
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
     fireEvent.click(button("Sign out"));
-    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRetry + 1);
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/logout$/), expect.objectContaining({
-      headers: { Accept: "application/json", Authorization: "Bearer test-session" },
+      credentials: "include", headers: { Accept: "application/json", "X-CSRF-Token": "csrf" },
     }));
-    await waitFor(() => expect(screen.getByText("Book courts, lessons and classes near you.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Tennis\s*lives\s*here\./ })).toBeTruthy());
     expect(clearAccessToken).toHaveBeenCalledOnce();
+
+    // The cookie may still be live, so the person is told and the retry revokes it.
+    expect(screen.getByRole("alert").textContent).toContain("may still be signed in");
+    fetchMock.mockResolvedValueOnce(Response.json({ ...session, csrfToken: "again" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    fireEvent.click(button("Retry sign out"));
+    await waitFor(() => expect(screen.queryByText(/may still be signed in/)).toBeNull());
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/logout$/), expect.objectContaining({
+      headers: { Accept: "application/json", "X-CSRF-Token": "again" },
+    }));
+  });
+
+  it.each([
+    ["coach", 15, "You must be at least 18 to create a coach account."],
+    ["player", 9, "You must be at least 13 to create a Courtside account."],
+  ] as const)("stops an underage %s before the request", async (selected, age, message) => {
+    await openForm("Create account", selected);
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(`${new Date().getUTCFullYear() - age}-01-01`);
+    fireEvent.click(button("Create account"));
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("shows friendly rate-limit copy without clearing the password", async () => {
@@ -439,7 +517,7 @@ describe("mobile authentication", () => {
     fill("Email", account.email);
     fill("Password", password);
     fetchMock.mockResolvedValueOnce(apiError("RATE_LIMITED", 429));
-    fireEvent.click(button("Sign in"));
+    fireEvent.click(button("Ace it"));
     expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a few minutes and try again.");
     expect(field("Password").value).toBe(password);
   });
@@ -491,14 +569,15 @@ describe("authenticated mobile shell and profile", () => {
       .toEqual(["Book", "Schedule", "Earnings", "Profile"]);
   });
 
-  it("gives an account that is both player and coach every tab, four to a row", async () => {
+  it("keeps five tabs for an account that is both player and coach, with the rest under More", async () => {
     restoreAccount({ roles: ["player", "coach"] });
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Play", "Feed", "AI Coach", "Schedule", "Earnings", "Profile"]);
-    expect(getComputedStyle(tab("Earnings")).flexBasis).toBe("22%");
+      .toEqual(["Home", "Book", "Play", "Courts", "More"]);
+    fireEvent.click(tab("More"));
+    for (const name of ["Schedule", "Earnings", "Challenges", "AI Coach", "Profile"]) expect(button(name)).toBeTruthy();
   });
 
   it("keeps focus in the tablist during arrow-key navigation and focuses the heading on activation", async () => {
@@ -509,7 +588,7 @@ describe("authenticated mobile shell and profile", () => {
       : Response.json({ items: [], nextCursor: null }));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Book" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Home" })));
     const skip = screen.getByRole("link", { name: "Skip to content" });
     expect(getComputedStyle(skip).position).toBe("absolute");
     expect(getComputedStyle(skip).opacity).toBe("0");
@@ -518,23 +597,21 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.keyDown(skip, { key: "Enter" });
     expect(document.activeElement).toBe(screen.getByRole("main"));
     expect(getComputedStyle(skip).opacity).toBe("0");
+    fireEvent.click(tab("Book"));
     tab("Book").focus();
     fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
-    await screen.findByRole("heading", { name: "Play" });
+    await screen.findByText("No matches yet.");
     expect(document.activeElement).toBe(tab("Play"));
     fireEvent.keyDown(tab("Play"), { key: "ArrowRight" });
-    await screen.findByText("No posts yet.");
-    expect(document.activeElement).toBe(tab("Feed"));
-    fireEvent.keyDown(tab("Feed"), { key: "ArrowRight" });
-    await screen.findByRole("heading", { name: "Analyze a clip" });
+    await screen.findByRole("heading", { name: "Public Courts" });
     await act(async () => {});
-    expect(document.activeElement).toBe(tab("AI Coach"));
+    expect(document.activeElement).toBe(tab("Courts"));
 
-    fireEvent.keyDown(tab("AI Coach"), { key: "ArrowLeft" });
+    fireEvent.keyDown(tab("Courts"), { key: "ArrowLeft" });
     await act(async () => {});
-    expect(document.activeElement).toBe(tab("Feed"));
+    expect(document.activeElement).toBe(tab("Play"));
 
-    fireEvent.click(tab("AI Coach"));
+    openSection("AI Coach");
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Analyze a clip" })));
   });
 
@@ -562,7 +639,8 @@ describe("authenticated mobile shell and profile", () => {
       return Response.json(match);
     });
     render(<App />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    await screen.findByRole("tab", { name: "More" });
+    openSection("Profile");
     await screen.findByText("1500");
     expect(screen.getByText("Provisional until five rated matches")).toBeTruthy();
     fireEvent.click(tab("Play"));
@@ -573,7 +651,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(button("Review score"));
     fireEvent.click(button("Submit score"));
     await waitFor(() => expect(confirmed).toBe(true));
-    fireEvent.click(tab("Profile"));
+    openSection("Profile");
     await screen.findByText("1520");
     expect(screen.getByText("Established")).toBeTruthy();
     fireEvent.click(button("View rating history"));
@@ -583,40 +661,41 @@ describe("authenticated mobile shell and profile", () => {
     expect(screen.getByText("Established")).toBeTruthy();
   });
 
-  it("starts on Book and lazily opens Play and Feed by keyboard", async () => {
+  it("starts on Home and lazily opens Challenges and its sections", async () => {
     restoreAccount();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
     expect(within(screen.getByRole("tablist", { name: "Main navigation" })).getAllByRole("tab").map((item) => item.textContent))
-      .toEqual(["Book", "Play", "Feed", "AI Coach", "Profile"]);
-    expect(tab("Book").getAttribute("aria-selected")).toBe("true");
-    expect(getComputedStyle(tab("Book")).minHeight).toBe("44px");
-    expect(getComputedStyle(tab("Book")).minWidth).toBe("44px");
-    expect(getComputedStyle(tab("Book")).borderTopColor).toBe("rgb(200, 90, 50)");
+      .toEqual(["Home", "Book", "Play", "Courts", "More"]);
+    expect(tab("Home").getAttribute("aria-selected")).toBe("true");
+    expect(getComputedStyle(tab("Home")).minHeight).toBe("56px");
+    expect(getComputedStyle(tab("Home")).minWidth).toBe("44px");
 
     expect(screen.queryByRole("tab", { name: "Earnings" })).toBeNull();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/feed"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/v1/feed"))).toBe(false);
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/play"))).toBe(false);
     fetchMock.mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith("/play")) return Response.json({ leagues: "/api/v1/leagues", matches: "/api/v1/matches", gauntletRuns: "/api/v1/gauntlet/runs" });
       return Response.json({ items: [], nextCursor: null });
     });
-    fireEvent.keyDown(tab("Book"), { key: "ArrowRight" });
-    expect(tab("Play").getAttribute("aria-selected")).toBe("true");
-    await screen.findByText("No matches yet.");
-    fireEvent.keyDown(tab("Play"), { key: "ArrowRight" });
-    expect(tab("Feed").getAttribute("aria-selected")).toBe("true");
+    openSection("Challenges");
+    expect(await screen.findByText("No active challenges.")).toBeTruthy();
+    fireEvent.click(tab("Activity"));
     expect(await screen.findByText("No posts yet.")).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/play"))).toBe(false);
+    fireEvent.click(tab("Play"));
+    await screen.findByText("No matches yet.");
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.keyDown(tab("Feed"), { key: "End" });
-    expect(tab("Profile").getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tab("Play"), { key: "End" });
+    expect(tab("More").getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(button("Profile"));
     expect(screen.getByRole("heading", { name: "Profile" })).toBeTruthy();
     await screen.findByText("Masters");
-    fireEvent.keyDown(tab("Profile"), { key: "Home" });
-    expect(tab("Book").getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(tab("Book"));
+    fireEvent.keyDown(tab("More"), { key: "Home" });
+    expect(tab("Home").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("Home"));
     fireEvent.click(button("Night Session"));
     expect(button("Day Session")).toBeTruthy();
   });
@@ -652,11 +731,13 @@ describe("authenticated mobile shell and profile", () => {
       return Response.json({ items: [], nextCursor: null });
     });
     render(<App />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Play" }));
-    await screen.findByText("No matches yet.");
-    fireEvent.click(tab("Feed"));
+    await screen.findByRole("tab", { name: "More" });
+    openSection("Challenges");
+    fireEvent.click(tab("Activity"));
     await screen.findByText("No posts yet.");
-    fireEvent.click(tab("Profile"));
+    fireEvent.click(tab("Play"));
+    await screen.findByText("No matches yet.");
+    openSection("Profile");
     const unblock = await screen.findByRole("button", { name: "Unblock Opponent" });
     await act(async () => { fireEvent.click(unblock); });
     await screen.findByText("We couldn't remove this block. Try again.");
@@ -664,9 +745,17 @@ describe("authenticated mobile shell and profile", () => {
     unblockStatus = 204;
     fireEvent.click(button("Unblock Opponent"));
     await screen.findByText("Block removed.");
-    fireEvent.click(tab("Feed"));
+    openSection("Challenges");
+    fireEvent.click(tab("Activity"));
     expect(await screen.findByText("Back on court.")).toBeTruthy();
     await waitFor(() => expect([feedReads, matchReads]).toEqual([2, 2]));
+  });
+
+  it("treats an account with no age signal as a minor", async () => {
+    restoreAccount({ roles: ["player"], isMinor: undefined });
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    render(<App />);
+    expect(await screen.findByText(/private by default and hidden from public directories/)).toBeTruthy();
   });
 
   it("validates and saves the minor player's setup and seeds the selected band without exposing the profile", async () => {
@@ -707,7 +796,7 @@ describe("authenticated mobile shell and profile", () => {
       selfReportedNtrp: 1, dominantHand: "right", provisionalSkillBand: "3.5" });
     expect(payload).not.toHaveProperty("isPublic");
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.click(tab("Profile"));
+    openSection("Profile");
     expect(screen.getByText(/private by default and hidden from public directories/)).toBeTruthy();
     await screen.findByText("Masters");
   });
@@ -744,7 +833,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
     expect(tab("Book")).toBeTruthy();
     fetchMock.mockResolvedValueOnce(Response.json({ playerMembership: null, coachMembership: null, grantedEntitlements: [] }));
-    fireEvent.click(tab("Profile"));
+    openSection("Profile");
     expect(screen.getByRole("heading", { name: "Player card" })).toBeTruthy();
     expect(screen.getAllByText("Not set").length).toBeGreaterThan(1);
     expect(await screen.findByRole("heading", { name: "Membership and billing" })).toBeTruthy();
@@ -804,7 +893,8 @@ describe("authenticated mobile shell and profile", () => {
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    await screen.findByRole("tab", { name: "More" });
+    openSection("Profile");
     fireEvent.click(button("Edit player card"));
     fillProfile("Display name, required", "Previous account edit");
     const oldSave = Promise.withResolvers<Response>();
@@ -812,13 +902,13 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(button("Save"));
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     fireEvent.click(button("Sign out"));
-    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-    const nextAccount = { ...account, id: "efd8c4f3-abf9-42f4-9e8f-fb3d76cb42aa", email: "new-player@example.com", roles: ["player"] };
+    fireEvent.click(await screen.findByRole("button", { name: "Get on court" }));
+    const nextAccount: typeof account = { ...account, id: "efd8c4f3-abf9-42f4-9e8f-fb3d76cb42aa", email: "new-player@example.com", roles: ["player"] };
     fill("Email", nextAccount.email);
     fill("Password", password);
-    fetchMock.mockResolvedValueOnce(Response.json({ ...login, accessToken: "new-session", session: { ...session, account: nextAccount } }))
-      .mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
-    fireEvent.click(button("Sign in"));
+    mockWebSignIn({ ...session, account: nextAccount });
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    fireEvent.click(button("Ace it"));
     expect(await screen.findByRole("button", { name: "Continue to app" })).toBeTruthy();
     await act(async () => { oldSave.resolve(Response.json({ ...playerProfile, displayName: "Previous account edit" })); });
     expect(button("Continue to app")).toBeTruthy();
@@ -836,7 +926,7 @@ describe("authenticated mobile shell and profile", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
     fetchMock.mockResolvedValueOnce(Response.json(entitlements));
-    fireEvent.click(tab("Profile"));
+    openSection("Profile");
     expect(await screen.findByRole("button", { name: "Retry profile card" })).toBeTruthy();
     expect(screen.getByText("Masters")).toBeTruthy();
     expect(screen.getByText(account.email)).toBeTruthy();
@@ -850,7 +940,8 @@ describe("authenticated mobile shell and profile", () => {
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile));
     render(<App />);
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
-    fireEvent.click(await screen.findByRole("tab", { name: "Profile" }));
+    await screen.findByRole("tab", { name: "More" });
+    openSection("Profile");
     for (const name of ["Player card", "Membership and billing", "Account"]) {
       expect(screen.getByRole("heading", { name })).toBeTruthy();
     }

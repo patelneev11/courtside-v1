@@ -20,6 +20,7 @@ vi.mock("expo", () => ({
 
 type Reply = Response | (() => Response | Promise<Response>);
 let routes: Record<string, Reply[]>;
+import { mp4, reader } from "./clip-fixtures";
 const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
   const route = `${init?.method ?? "GET"} ${String(input).replace(/^.*\/api\/v1/, "")}`;
   const queue = routes[route];
@@ -108,7 +109,7 @@ beforeEach(() => {
   vi.stubEnv("EXPO_PUBLIC_AI_COACH_CONSENT_NOTICE_URL", noticeUrl);
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("XMLHttpRequest", FakeUpload);
-  vi.mocked(pickClip).mockResolvedValue({ name: "serve.mp4", size: 2_000_000, type: "video/mp4", body: "bytes" });
+  vi.mocked(pickClip).mockResolvedValue({ name: "serve.mp4", size: 2_000_000, type: "video/mp4", body: "bytes", read: reader(mp4(4000)) });
   FakeUpload.sent = [];
   routes = {
     [`GET ${noticeUrl}`]: [Response.json(initialNotice)],
@@ -131,6 +132,31 @@ afterEach(() => {
 });
 
 describe("AI Coach consent and upload", () => {
+  it.each([
+    ["a file that isn't a video", { read: reader(new TextEncoder().encode("MZ, not a video at all")) }],
+    ["a clip over the duration cap", { read: reader(mp4(15_001)) }],
+  ])("never uploads %s", async (_, change) => {
+    vi.mocked(pickClip).mockResolvedValue({ name: "serve.mp4", size: 2_000_000, type: "video/mp4", body: "bytes", ...change });
+    const discard = vi.fn(async () => undefined);
+    vi.mocked(pickClip).mockResolvedValue({ ...(await vi.mocked(pickClip)([], 0))!, discard });
+    view();
+    await consent();
+    click("Choose a clip");
+    await screen.findByText("Selected: serve.mp4 (2 MB)");
+    expect(discard).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Upload clip" })).toBeNull();
+    expect(FakeUpload.sent).toHaveLength(0);
+  });
+
+  it("shows the Jarvis empty state only until a video is uploaded", async () => {
+    view();
+    await screen.findByRole("heading", { name: "Analyze your swing" });
+    await startUpload();
+    FakeUpload.sent[0].finish();
+    await screen.findByText("Analysis ready");
+    expect(screen.queryByRole("heading", { name: "Analyze your swing" })).toBeNull();
+  });
+
   it("waits for the approved notice and uses its displayed version on the first grant", async () => {
     let resolveNotice!: (response: Response) => void;
     routes[`GET ${noticeUrl}`] = [() => new Promise((resolve) => { resolveNotice = resolve; })];

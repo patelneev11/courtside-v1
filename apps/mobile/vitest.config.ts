@@ -13,5 +13,6 @@ export default defineConfig({
       "react-native": resolve("react-native-web"),
     },
   },
-  test: { environment: "jsdom", server: { deps: { inline: [/@courtside\/ui/] } } },
+  test: {
+    setupFiles: "./src/__tests__/setup.ts", environment: "jsdom", server: { deps: { inline: [/@courtside\/ui/] } } },
 });

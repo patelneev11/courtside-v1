@@ -1,27 +1,43 @@
-import { createContext, useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
-import { Alert, ScreenContainer, Text, useTheme } from "@courtside/ui/native";
-import { minTouchTarget, spacing } from "@courtside/ui/tokens";
-import { ArrowNavigationContext, RouteFocusContext } from "./RouteHeading";
+import { createContext, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Animated, Platform, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { Alert, Icon, useTheme } from "@courtside/ui/native";
+import { minTouchTarget, motion, radii, spacing, type IconName } from "@courtside/ui/tokens";
+import { appWash, inter } from "../design/brand";
+import { isDark, useCardStyle, useGlassBar } from "../design/glass";
+import { useReducedMotion } from "../design/motion";
+import { ArrowNavigationContext, RouteFocusContext, RouteHeading } from "./RouteHeading";
 
 type Extra = { name: string; render: (active: boolean, go: (tab: string) => void) => ReactNode };
+
 export type FeedNavigation = { active: boolean; getScrollPosition: () => number; scrollTo: (y: number) => void };
 export const FeedNavigationContext = createContext<FeedNavigation | undefined>(undefined);
 
-export function AppShell({ header, book, play, feed, profile, justSetUp, initialTab = "Book", extra = [] }: {
-  header: ReactNode; book: (seePlans: () => void) => ReactNode; feed?: ReactNode;
-  play?: (active: boolean) => ReactNode; profile: (active: boolean) => ReactNode; justSetUp?: boolean; initialTab?: "Book" | "Feed"; extra?: Extra[];
+const icons: Record<string, IconName> = {
+  Home: "court", Book: "calendar", Play: "tennisBall", Courts: "mapPin", More: "plus", Challenges: "trophy", "AI Coach": "sparkles",
+  Schedule: "users", Earnings: "tennisBall", Profile: "user",
+};
+const order = ["Home", "Book", "Play", "Courts", "Schedule", "Earnings", "Challenges", "AI Coach", "Profile"];
+
+export function AppShell({ header, book, challenge, profile, justSetUp, initialTab = "Home", request, extra = [] }: {
+  header: ReactNode; book: (seePlans: () => void) => ReactNode; challenge?: (active: boolean) => ReactNode;
+  profile: (active: boolean) => ReactNode; justSetUp?: boolean; initialTab?: string; request?: { tab: string; id: number }; extra?: Extra[];
 }) {
   const theme = useTheme();
+  const glassBar = useGlassBar();
+  const card = useCardStyle();
   const { width } = useWindowDimensions();
-  const hasFeed = feed !== undefined;
-  const tabs = ["Book", ...(play ? ["Play"] : []), ...(hasFeed ? ["Feed"] : []), ...extra.map((item) => item.name), "Profile"];
-  const [selectedTab, setTab] = useState<string>(hasFeed ? initialTab : "Book");
-  const tab = tabs.includes(selectedTab) ? selectedTab : "Book";
-  const [hasOpenedPlay, setHasOpenedPlay] = useState(false);
-  const [hasOpenedFeed, setHasOpenedFeed] = useState(tab === "Feed");
-  const [hasOpenedProfile, setHasOpenedProfile] = useState(false);
-  const [openedExtra, setOpenedExtra] = useState<string[]>([]);
+  const [barHeight, setBarHeight] = useState(0);
+  const available = ["Book", ...(challenge ? ["Challenges"] : []), ...extra.map((item) => item.name), "Profile"];
+  const destinations = order.filter((name) => available.includes(name));
+  // Five items at most on phones; the rest sit behind More.
+  const more = destinations.length > 5 ? destinations.slice(4) : [];
+  const tabs = more.length ? [...destinations.slice(0, 4), "More"] : destinations;
+  const exists = (name: string) => destinations.includes(name) || tabs.includes(name);
+  const first = exists(initialTab) ? initialTab : "Book";
+  const [selectedTab, setTab] = useState<string>(first);
+  const tab = exists(selectedTab) ? selectedTab : "Book";
+  const current = more.includes(tab) ? "More" : tab;
+  const [opened, setOpened] = useState<string[]>([first]);
   const [skipFocused, setSkipFocused] = useState(false);
   const arrowed = useRef(false);
   const scroll = useRef<ScrollView>(null);
@@ -36,16 +52,38 @@ export function AppShell({ header, book, play, feed, profile, justSetUp, initial
 
   function selectTab(name: string, fromTablist = false) {
     arrowed.current = fromTablist;
-    if (name === tab || !tabs.includes(name)) return;
+    if (name === tab || !exists(name)) return;
     scrollTo(0);
     setTab(name);
-    if (name === "Play") setHasOpenedPlay(true);
-    if (name === "Feed") setHasOpenedFeed(true);
-    if (name === "Profile") setHasOpenedProfile(true);
-    if (extra.some((item) => item.name === name)) {
-      setOpenedExtra((current) => current.includes(name) ? current : [...current, name]);
-    }
+    setOpened((current) => current.includes(name) ? current : [...current, name]);
   }
+
+  const still = useReducedMotion();
+  const [barWidth, setBarWidth] = useState(0);
+  const slide = useRef(new Animated.Value(0)).current;
+  const selectedIndex = Math.max(0, tabs.indexOf(current));
+  const wash = appWash(isDark(theme.background) ? "dark" : "light");
+  useEffect(() => {
+    if (still) {
+      slide.setValue(selectedIndex);
+      return;
+    }
+    const animation = Animated.spring(slide, {
+      ...motion.spring.gentle, toValue: selectedIndex, overshootClamping: true, useNativeDriver: Platform.OS !== "web",
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [selectedIndex, still, slide]);
+
+  useEffect(() => {
+    if (request) selectTab(request.tab);
+  }, [request?.id]);
+
+  const panel = (name: string, children: () => ReactNode) => opened.includes(name) && (
+    <RouteFocusContext.Provider key={name} value={tab === name}>
+      <View style={{ display: tab === name ? "flex" : "none" }}>{children()}</View>
+    </RouteFocusContext.Provider>
+  );
 
   function navigateTabs(event: KeyboardEvent, index: number) {
     const next = event.key === " " ? index : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
@@ -59,13 +97,13 @@ export function AppShell({ header, book, play, feed, profile, justSetUp, initial
 
   return (
     <ArrowNavigationContext.Provider value={arrowed}>
-      <View style={{ flex: 1 }}>
+      <View style={[{ flex: 1 }, wash]}>
         <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"
           onScroll={(event) => { position.current = event.nativeEvent.contentOffset.y; }}
-          scrollEventThrottle={16} contentContainerStyle={{ flexGrow: 1 }}>
-          <ScreenContainer>
-            <View style={{ gap: spacing.xl, width: "100%", maxWidth: tab === "Feed" ? (width >= 1024 ? 1120 : 640)
-              : tab === "Play" && Platform.OS === "web" && width >= 768 ? 960 : 480, alignSelf: "center" }}>
+          style={Platform.OS === "web" ? { scrollPaddingBottom: barHeight } as object : undefined}
+          scrollEventThrottle={16} contentContainerStyle={{ flexGrow: 1, paddingBottom: barHeight }}>
+          <View style={{ padding: spacing.lg }}>
+            <View style={{ gap: spacing.xl, width: "100%", maxWidth: tab === "Challenges" ? (width >= 1024 ? 1120 : 640) : 480, alignSelf: "center" }}>
               {Platform.OS === "web" && (
                 <Pressable accessibilityRole="link" accessibilityLabel="Skip to content" onPress={() => content.current?.focus()}
                   onFocus={() => setSkipFocused(true)} onBlur={() => setSkipFocused(false)}
@@ -77,54 +115,60 @@ export function AppShell({ header, book, play, feed, profile, justSetUp, initial
                   style={{ position: "absolute", top: 0, left: 0, zIndex: 1, opacity: skipFocused ? 1 : 0,
                     pointerEvents: skipFocused ? "auto" : "none", backgroundColor: theme.surface, paddingHorizontal: spacing.sm,
                     minWidth: minTouchTarget, minHeight: minTouchTarget, justifyContent: "center" }}>
-                  <Text variant="label">Skip to content</Text>
+                  <Text style={[inter(600), { color: theme.text }]}>Skip to content</Text>
                 </Pressable>
               )}
               {header}
               <View ref={content} {...(Platform.OS === "web" ? { tabIndex: -1, role: "main" } : {})} style={{ gap: spacing.xl }}>
-                {tab === "Book" && justSetUp && <Alert variant="success">You're set up.</Alert>}
-                <RouteFocusContext.Provider value={tab === "Book"}>
-                  <View style={{ display: tab === "Book" ? "flex" : "none" }}>{book(() => selectTab("Profile"))}</View>
-                </RouteFocusContext.Provider>
-                {hasOpenedPlay && play && <RouteFocusContext.Provider value={tab === "Play"}>
-                  <View style={{ display: tab === "Play" ? "flex" : "none" }}>{play(tab === "Play")}</View>
-                </RouteFocusContext.Provider>}
-                {hasFeed && hasOpenedFeed && (
-                  <RouteFocusContext.Provider value={tab === "Feed"}>
-                    <View style={{ display: tab === "Feed" ? "flex" : "none" }}>
-                      <FeedNavigationContext.Provider value={{ active: tab === "Feed", getScrollPosition, scrollTo }}>
-                        {feed}
+                {tab === first && justSetUp && <Alert variant="success">You're set up.</Alert>}
+                {panel("Book", () => book(() => selectTab("Profile")))}
+                {challenge && opened.includes("Challenges") && (
+                  <RouteFocusContext.Provider value={tab === "Challenges"}>
+                    <View style={{ display: tab === "Challenges" ? "flex" : "none" }}>
+                      <FeedNavigationContext.Provider value={{ active: tab === "Challenges", getScrollPosition, scrollTo }}>
+                        {challenge(tab === "Challenges")}
                       </FeedNavigationContext.Provider>
                     </View>
                   </RouteFocusContext.Provider>
                 )}
-                {extra.map((item) => openedExtra.includes(item.name) && (
-                  <RouteFocusContext.Provider key={item.name} value={tab === item.name}>
-                    <View style={{ display: tab === item.name ? "flex" : "none" }}>{item.render(tab === item.name, selectTab)}</View>
-                  </RouteFocusContext.Provider>
-                ))}
-                {hasOpenedProfile && <RouteFocusContext.Provider value={tab === "Profile"}>
-                  <View style={{ display: tab === "Profile" ? "flex" : "none" }}>{profile(tab === "Profile")}</View>
-                </RouteFocusContext.Provider>}
+                {!!more.length && panel("More", () => <View style={{ gap: spacing.sm }}>
+                  <RouteHeading>More</RouteHeading>
+                  {more.map((name) => <Pressable key={name} accessibilityRole="button" accessibilityLabel={name} onPress={() => selectTab(name)}
+                    style={[card, { minHeight: 56, flexDirection: "row", alignItems: "center", gap: spacing.md, paddingHorizontal: spacing.lg }]}>
+                    <Icon name={icons[name]} size={20} color={theme.primary} />
+                    <Text style={[inter(600), { fontSize: 16, color: theme.text }]}>{name}</Text>
+                  </Pressable>)}
+                </View>)}
+                {extra.map((item) => panel(item.name, () => item.render(tab === item.name, selectTab)))}
+                {panel("Profile", () => profile(tab === "Profile"))}
               </View>
             </View>
-          </ScreenContainer>
+          </View>
         </ScrollView>
-        <View accessibilityRole="tablist" accessibilityLabel="Main navigation"
-          style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
-          {tabs.map((name, index) => {
-            const selected = tab === name;
-            return (
-              <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected }} aria-selected={selected}
-                ref={(view) => { tabRefs.current[index] = view; }}
-                {...(Platform.OS === "web" ? { tabIndex: selected ? 0 : -1, onKeyDown: (event: KeyboardEvent) => navigateTabs(event, index) } : {})}
-                onPress={() => selectTab(name)}
-                style={{ flexGrow: 1, flexShrink: 1, flexBasis: tabs.length > 5 ? "22%" : 0, minWidth: minTouchTarget, minHeight: minTouchTarget, alignItems: "center", justifyContent: "center",
-                  padding: spacing.xs, borderTopWidth: spacing.xs, borderTopColor: selected ? theme.primary : "transparent" }}>
-                <Text variant="label">{name}</Text>
-              </Pressable>
-            );
-          })}
+        <View onLayout={(event) => setBarHeight(event.nativeEvent.layout.height)}
+          style={{ position: "absolute", left: 0, right: 0, bottom: 0, padding: spacing.sm }}>
+          <View accessibilityRole="tablist" accessibilityLabel="Main navigation"
+            onLayout={(event) => setBarWidth(event.nativeEvent.layout.width - spacing.xs * 2 - 2)}
+            style={[glassBar, { borderRadius: radii.pill, flexDirection: "row", paddingHorizontal: spacing.xs, width: "100%", maxWidth: 640, alignSelf: "center" }]}>
+            {barWidth > 0 && <Animated.View pointerEvents="none" testID="tab-indicator" style={{ position: "absolute", top: 4, bottom: 4, left: spacing.xs,
+              width: barWidth / tabs.length, borderRadius: radii.pill, backgroundColor: isDark(theme.background) ? "rgba(244, 244, 242, 0.12)" : theme.surface,
+              transform: [{ translateX: Animated.multiply(slide, barWidth / tabs.length) }] }} />}
+            {tabs.map((name, index) => {
+              const selected = current === name;
+              return (
+                <Pressable key={name} accessibilityRole="tab" accessibilityLabel={name} accessibilityState={{ selected }} aria-selected={selected}
+                  ref={(view: View | null) => { tabRefs.current[index] = view; }}
+                  {...(Platform.OS === "web" ? { tabIndex: selected ? 0 : -1, onKeyDown: (event: KeyboardEvent) => navigateTabs(event, index) } : {})}
+                  onPress={() => selectTab(name)}
+                  style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: minTouchTarget, minHeight: 56,
+                    alignItems: "center", justifyContent: "center" }}>
+                  <Icon name={icons[name]} size={20} color={selected ? theme.primary : theme.text} />
+                  <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.3}
+                    style={[inter(selected ? 700 : 600), { fontSize: 10, marginTop: spacing.xs, color: theme.text }]}>{name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       </View>
     </ArrowNavigationContext.Provider>

@@ -29,6 +29,13 @@ export function birthDateError(value: string) {
   }
   return "Enter a valid month, day and four-digit year.";
 }
+/** UTC preflight of the server's age gate. The server stays authoritative. */
+export function ageDenial(dateOfBirth: string, role: "player" | "coach", now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const age = Number(today.slice(0, 4)) - Number(dateOfBirth.slice(0, 4)) - (today.slice(5) < dateOfBirth.slice(5) ? 1 : 0);
+  if (age < 13) return "AGE_INELIGIBLE";
+  if (age < 18 && role === "coach") return "ROLE_INELIGIBLE";
+}
 export function emailError(email: string, form: "signup" | "login") {
   if (!email.trim()) return form === "login" ? "Enter your email." : invalidEmail;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return invalidEmail;

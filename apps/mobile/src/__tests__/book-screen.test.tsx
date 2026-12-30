@@ -224,7 +224,7 @@ describe("Book", () => {
   it("recovers an idempotency conflict with the original request and key", async () => {
     await enterCheckout();
     fetchMock.mockResolvedValueOnce(apiError("IDEMPOTENCY_CONFLICT", 409)).mockResolvedValueOnce(Response.json(booking));
-    click("Reserve and check price");
+    await act(async () => { click("Reserve and check price"); });
     fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
     expect(await screen.findByText("You're booked.")).toBeTruthy();
     const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
@@ -270,7 +270,7 @@ describe("Book", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel booking" }));
     expect(await screen.findByText("Cancellation is being confirmed.")).toBeTruthy();
     expect(screen.getByText("Confirmed")).toBeTruthy();
-    expect(announce).toHaveBeenCalledWith("Cancellation is being confirmed.");
+    await waitFor(() => expect(announce).toHaveBeenCalledWith("Cancellation is being confirmed."));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel booking" })).toBeNull());
     click("Check status");
     await waitFor(() => expect(screen.queryByText("Cancellation is being confirmed.")).toBeNull());

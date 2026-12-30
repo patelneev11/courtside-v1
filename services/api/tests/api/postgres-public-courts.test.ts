@@ -168,7 +168,7 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
   });
 
   it("atomically caps concurrent joins, promotes in queue order, and hides blocked runs even on replay", async () => {
-    const [, app] = instance.pools;
+    const [, app, service] = instance.pools;
     const [host, ...others] = await Promise.all(Array.from({ length: 5 }, () => player()));
     const hour = 3_600_000;
     const firstHour = Math.floor(Date.now() / hour + 2) * hour;
@@ -219,7 +219,16 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
       expect(await json(await request(target, actor, "POST", undefined, key), 404))
         .toMatchObject({ error: { code: "PUBLIC_COURT_RUN_NOT_FOUND" } });
     }
-    expect((await request(target, waiters[0].actor, "DELETE")).status).toBe(204);
+    const appClientsHeld: number[] = [];
+    const serviceAcquire = () => appClientsHeld.push(app.totalCount - app.idleCount);
+    service.on("acquire", serviceAcquire);
+    try {
+      expect((await request(target, waiters[0].actor, "DELETE")).status).toBe(204);
+    } finally {
+      service.off("acquire", serviceAcquire);
+    }
+    expect(appClientsHeld.length).toBeGreaterThan(0);
+    expect(appClientsHeld.every((held) => held === 0)).toBe(true);
     await phaseAsUser(app, host.id, (client) =>
       client.query("UPDATE app.public_court_sessions SET status = 'cancelled' WHERE id = $1", [runId]));
     expect(await json(await request(target, joined.actor, "POST"), 409)).toMatchObject({ error: { code: "PUBLIC_COURT_RUN_CLOSED" } });

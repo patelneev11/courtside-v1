@@ -201,20 +201,26 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
     }
   }
 
-  leaveRun(courtId: string, runId: string, actorId: string) {
-    return phaseAsUser(this.appPool, actorId, async (client) => {
-      if (!(await runById(client, courtId, runId))) {
-        const membership = await client.query(`SELECT 1 FROM app.public_court_participants
-          WHERE session_id = $1 AND player_id = app.current_user_id()`, [runId]);
-        if (!membership.rowCount) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
-        // A blocked run is hidden by RLS, but its members may still leave it.
-        const venue = await serviceConnection(this.servicePool).query(`SELECT 1 FROM app.public_court_sessions
-          WHERE id = $1 AND park_id = $2`, [runId, courtId]);
-        if (!venue.rowCount) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
+  async leaveRun(courtId: string, runId: string, actorId: string) {
+    const removeMembership = (client: PoolClient) => client.query(`DELETE FROM app.public_court_participants
+      WHERE session_id = $1 AND player_id = app.current_user_id()`, [runId]);
+    const visible = await phaseAsUser(this.appPool, actorId, async (client) => {
+      if (await runById(client, courtId, runId)) {
+        await removeMembership(client);
+        return true;
       }
-      await client.query(`DELETE FROM app.public_court_participants
+      const membership = await client.query(`SELECT 1 FROM app.public_court_participants
         WHERE session_id = $1 AND player_id = app.current_user_id()`, [runId]);
+      if (!membership.rowCount) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
+      return false;
     });
+    if (!visible) {
+      // A blocked run is hidden by RLS, but its members may still leave it.
+      const venue = await serviceConnection(this.servicePool).query(`SELECT 1 FROM app.public_court_sessions
+        WHERE id = $1 AND park_id = $2`, [runId, courtId]);
+      if (!venue.rowCount) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
+      await phaseAsUser(this.appPool, actorId, removeMembership);
+    }
   }
 
   getMatchmakingPreferences(actorId: string) {

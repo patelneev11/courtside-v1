@@ -15,8 +15,6 @@ export type Account = {
   roles: Role[];
   image: string | null;
   isMinor: boolean;
-  /** Server-derived: screened and adult. Absent means not eligible. */
-  adultEligible?: boolean;
   createdAt: string;
   updatedAt: string;
 };

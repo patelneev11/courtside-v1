@@ -18,12 +18,11 @@ export async function exchangeGoogle(credential: GoogleCredential): Promise<Bear
   const response = await apiRequest("/auth/google/mobile", { method: "POST", body: credential });
   if (response.status !== 202) return bearerLogin(response);
   const pending = response.data as PendingGoogle | null;
-  if (pending?.status !== "pending_registration" || typeof pending.pendingToken !== "string" || typeof pending.prefill?.email !== "string") {
+  if (pending?.status !== "pending_registration" || typeof pending.pendingToken !== "string" || typeof pending.prefill?.email !== "string"
+    || !Number.isFinite(Date.parse(pending.expiresAt))) {
     throw new ApiError(response.status, "INVALID_SESSION", "Invalid pending registration response.");
   }
-  // Without a readable expiry the pending credential is only kept briefly.
-  return Number.isFinite(Date.parse(pending.expiresAt)) ? pending
-    : { ...pending, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() };
+  return pending;
 }
 
 /** Without a `pendingToken` this is the web flow, where the pending registration lives in a cookie. */

@@ -227,7 +227,7 @@ export default function App() {
                     onBlocked={() => refreshSafety("play")} onRatingChanged={refreshRating} />,
                 }, {
                   name: "Courts",
-                  render: (_active: boolean, go: (tab: string) => void) => <CourtsScreen token={session.accessToken} eligible={session.session.account.adultEligible === true && session.session.account.isMinor === false}
+                  render: (_active: boolean, go: (tab: string) => void) => <CourtsScreen token={session.accessToken} eligible={session.session.account.isMinor === false}
                     onBookClub={() => go("Book")} />,
                 }] : []),
                 ...(session.session.account.roles.includes("player") ? [{

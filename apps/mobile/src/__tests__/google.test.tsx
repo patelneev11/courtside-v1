@@ -56,6 +56,7 @@ const press = () => fireEvent.click(screen.getByRole("button", { name: "Continue
 function onAndroid(response: Response) {
   Platform.OS = "android";
   getIdToken.mockResolvedValue("idt");
+  vi.mocked(SecureStore.getItemAsync).mockResolvedValue("p");
   fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(response);
   const mounted = view();
   press();
@@ -246,18 +247,42 @@ it.each([false, true])("ignores a Google answer that arrives after sign-in is le
   expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 });
 
-it("expires a pending registration that states no expiry", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+it.each([undefined, "soon"])("refuses a pending registration whose expiry is %s", async (expiresAt) => {
+  onAndroid(Response.json({ ...pending, expiresAt }, { status: 202 }));
+  expect(await screen.findByText("Something went wrong. Try again.")).toBeTruthy();
+  expect(screen.queryByText("Finish creating your account")).toBeNull();
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["its expiry has passed before the timer fires", () => { vi.setSystemTime("2031-01-01T00:00:00Z"); }],
+  ["its stored token is gone", () => { vi.mocked(SecureStore.getItemAsync).mockResolvedValue(null); }],
+])("does not submit a registration when %s", async (_, lapse) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
   try {
-    onAndroid(Response.json({ ...pending, expiresAt: undefined }, { status: 202 }));
-    expect(await screen.findByText("Finish creating your account")).toBeTruthy();
-    vi.mocked(SecureStore.deleteItemAsync).mockClear();
-    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
-    expect(screen.queryByText("Finish creating your account")).toBeNull();
-    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("courtside.google.pending");
+    onAndroid(Response.json(pending, { status: 202 }));
+    await fillRegistration("2000-01-02");
+    lapse();
+    create();
+    expect(await screen.findByText(/That Google sign-in expired/)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("ends the session instead of signing in when completion answers after sign-in is left", async () => {
+  const completion = Promise.withResolvers<Response>();
+  const { authenticated, unmount } = onAndroid(Response.json(pending, { status: 202 }));
+  await fillRegistration("2000-01-02");
+  fetchMock.mockReturnValueOnce(completion.promise).mockResolvedValueOnce(new Response(null, { status: 204 }));
+  create();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  unmount();
+  await act(async () => completion.resolve(Response.json(login, { status: 201 })));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+  expect(url(3)).toContain("/api/v1/auth/logout");
+  expect(authenticated).not.toHaveBeenCalled();
 });
 
 it("sends a web age denial to the server, which clears its pending cookie", async () => {
@@ -272,15 +297,37 @@ it("sends a web age denial to the server, which clears its pending cookie", asyn
   expect(sent(1)).toMatchObject({ dateOfBirth, transport: "cookie" });
 });
 
-it("signs in when the server accepts a birth date the device thought was too young", async () => {
+it.each([
+  ["ends the session", new Response(null, { status: 204 }), null],
+  ["remembers to end the session when sign-out fails", failure("INTERNAL_ERROR", 500), "1"],
+])("keeps a web age denial the server disagrees with and %s", async (_, logout, marker) => {
   window.history.replaceState(null, "", "/auth/google/complete");
   const { authenticated, ageBlocked } = view();
   await fillRegistration(`${new Date().getUTCFullYear() - 5}-01-01`);
   fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }))
-    .mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...session, csrfToken: "c" } }, { status: 201 }));
+    .mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...session, csrfToken: "c" } }, { status: 201 }))
+    .mockResolvedValueOnce(logout);
   create();
-  await waitFor(() => expect(authenticated).toHaveBeenCalled());
-  expect(ageBlocked).not.toHaveBeenCalled();
+  await waitFor(() => expect(ageBlocked).toHaveBeenCalled());
+  expect(url(2)).toContain("/api/v1/auth/logout");
+  expect(authenticated).not.toHaveBeenCalled();
+  expect(localStorage.getItem("courtside.logout-pending")).toBe(marker);
+  setLogoutPending(false);
+});
+
+it.each([
+  ["fails", () => Promise.reject(new TypeError("offline")), "1"],
+  ["succeeds", () => Promise.resolve(new Response(null, { status: 200 })), null],
+])("keeps a discarded web registration refused until a new start succeeds: start %s", async (_, probe, marker) => {
+  localStorage.setItem("courtside.google.discarded", "1");
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, pathname: "/", search: "", assign });
+  fetchMock.mockImplementationOnce(probe);
+  view();
+  press();
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(marker ? 0 : 1));
+  if (marker) expect(await screen.findByText(/offline|went wrong|didn't finish/)).toBeTruthy();
+  expect(localStorage.getItem("courtside.google.discarded")).toBe(marker);
 });
 
 it("does not reopen a cancelled web registration", async () => {

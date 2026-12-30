@@ -160,15 +160,16 @@ GRANT SELECT (id, user_id, consent_id, status,
   expires_at, deleted_at, purged_at, created_at, updated_at) ON app.clips TO courtside_service;
 
 CREATE FUNCTION app.clip_upload_metadata(wanted uuid) RETURNS TABLE (
-  storage_bucket text, original_filename text, sha256_checksum text, width_px integer, height_px integer,
-  fps numeric, frame_count integer, codec text, upload_completed_at timestamptz,
-  storage_key text, content_type text, size_bytes bigint, duration_ms integer
+  id uuid, user_id uuid, consent_id uuid, storage_bucket text, storage_key text, original_filename text,
+  sha256_checksum text, content_type text, size_bytes bigint, duration_ms integer, width_px integer,
+  height_px integer, fps numeric, frame_count integer, codec text, status text, expires_at timestamptz,
+  upload_completed_at timestamptz
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
-  SELECT c.storage_bucket, c.original_filename, c.sha256_checksum, c.width_px, c.height_px,
-    c.fps, c.frame_count, c.codec, c.upload_completed_at,
-    c.storage_key, c.content_type, c.size_bytes, c.duration_ms
+  SELECT c.id, c.user_id, c.consent_id, c.storage_bucket, c.storage_key, c.original_filename,
+    c.sha256_checksum, c.content_type, c.size_bytes, c.duration_ms, c.width_px, c.height_px,
+    c.fps, c.frame_count, c.codec, c.status, c.expires_at, c.upload_completed_at
   FROM app.clips c JOIN app.consent_records r ON r.id = c.consent_id
   WHERE c.id = wanted AND c.status <> 'deleted' AND c.deleted_at IS NULL AND c.purged_at IS NULL
     AND (c.expires_at IS NULL OR c.expires_at > now()) AND r.revoked_at IS NULL
@@ -178,7 +179,39 @@ $$;
 REVOKE ALL ON FUNCTION app.clip_upload_metadata(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.clip_upload_metadata(uuid) TO courtside_service;
 COMMENT ON FUNCTION app.clip_upload_metadata(uuid) IS
-  'Service upload/processing metadata for an unexpired, unpurged clip with its original active video consent. Require ready status for analysis. Cleanup uses app.clips lifecycle columns and app.purge_clip, not this function.';
+  'Service upload and pre-admission lookup for a clip with its original active video consent. Workers must use app.clip_processing_metadata(job_id).';
+
+CREATE FUNCTION app.clip_processing_metadata(wanted_job uuid) RETURNS TABLE (
+  id uuid, user_id uuid, consent_id uuid, storage_bucket text, storage_key text, original_filename text,
+  sha256_checksum text, content_type text, size_bytes bigint, duration_ms integer, width_px integer,
+  height_px integer, fps numeric, frame_count integer, codec text, status text, expires_at timestamptz,
+  upload_completed_at timestamptz
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT m.*
+  FROM app.ai_coach_jobs j CROSS JOIN LATERAL app.clip_upload_metadata(j.clip_id) m
+  WHERE j.id = wanted_job AND j.kind = 'clip_analysis' AND j.user_id = m.user_id
+    AND j.status IN ('queued', 'running') AND j.deadline_at > now()
+    AND j.deleted_at IS NULL AND j.purged_at IS NULL AND m.status = 'ready';
+$$;
+REVOKE ALL ON FUNCTION app.clip_processing_metadata(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.clip_processing_metadata(uuid) TO courtside_service;
+COMMENT ON FUNCTION app.clip_processing_metadata(uuid) IS
+  'Worker metadata for a live clip-analysis job. Job settlement must not depend on this lookup.';
+
+CREATE FUNCTION app.clip_purge_target(wanted uuid)
+RETURNS TABLE (id uuid, storage_bucket text, storage_key text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT c.id, c.storage_bucket, c.storage_key
+  FROM app.clips c
+  WHERE c.id = wanted AND c.purged_at IS NULL AND (c.status = 'deleted' OR c.expires_at <= now());
+$$;
+REVOKE ALL ON FUNCTION app.clip_purge_target(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.clip_purge_target(uuid) TO courtside_service;
+COMMENT ON FUNCTION app.clip_purge_target(uuid) IS
+  'Storage location for a deleted or expired clip. Remove the object before calling app.purge_clip(id).';
 
 CREATE FUNCTION app_private.block_purged_clip_metadata_writes() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''

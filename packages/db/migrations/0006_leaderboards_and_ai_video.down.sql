@@ -17,7 +17,7 @@ DROP FUNCTION app_private.public_park_live_status(), app_private.stamp_public_co
 DROP TABLE app.clip_analysis_frames;
 DROP TRIGGER clips_block_purged_metadata ON app.clips;
 DROP FUNCTION app_private.lock_clip_frame_job(), app_private.block_purged_clip_metadata_writes(),
-  app.clip_upload_metadata(uuid);
+  app.clip_processing_metadata(uuid), app.clip_purge_target(uuid), app.clip_upload_metadata(uuid);
 ALTER TABLE app.clip_analyses DROP CONSTRAINT clip_analyses_id_clip_user_key;
 
 CREATE OR REPLACE FUNCTION app.purge_clip(wanted uuid) RETURNS void

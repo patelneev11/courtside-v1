@@ -232,10 +232,15 @@ SELECT pg_temp.expect_rows('SELECT FROM app.clip_upload_metadata(''46200000-0000
   AND storage_key = ''owner/swing.mp4'' AND content_type = ''video/mp4'' AND size_bytes = 65536
   AND width_px = 1920 AND height_px = 1080 AND fps = 29.97 AND frame_count = 90 AND codec = ''h264''
   AND upload_completed_at = now()', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_purge_target(''46200000-0000-4000-8000-000000000001'')', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_processing_metadata(''46300000-0000-4000-8000-000000000001'')', 0);
 
 INSERT INTO app.ai_coach_jobs (id, user_id, kind, clip_id, idempotency_key, deadline_at) VALUES
   ('46300000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000002', 'clip_analysis',
    '46200000-0000-4000-8000-000000000001', '0006-video', now() + interval '1 hour');
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_processing_metadata(''46300000-0000-4000-8000-000000000001'')
+  WHERE id = ''46200000-0000-4000-8000-000000000001'' AND status = ''ready''
+    AND storage_key = ''owner/swing.mp4'' AND upload_completed_at = now()', 1);
 INSERT INTO app.clip_analyses (id, job_id, clip_id, user_id, summary, hud) VALUES
   ('46400000-0000-4000-8000-000000000001', '46300000-0000-4000-8000-000000000001',
    '46200000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000002', 'Contact detected', '{}');
@@ -266,6 +271,10 @@ SAVEPOINT expired_clip;
 UPDATE app.clips SET expires_at = now() WHERE id = '46200000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_upload_metadata(''46200000-0000-4000-8000-000000000001'')', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_processing_metadata(''46300000-0000-4000-8000-000000000001'')', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_purge_target(''46200000-0000-4000-8000-000000000001'')
+  WHERE id = ''46200000-0000-4000-8000-000000000001''
+    AND storage_bucket = ''coach-videos'' AND storage_key = ''owner/swing.mp4''', 1);
 SELECT pg_temp.expect_error('UPDATE app.clips SET width_px = 640
   WHERE id = ''46200000-0000-4000-8000-000000000001''', '42501');
 ROLLBACK TO SAVEPOINT expired_clip;
@@ -275,10 +284,42 @@ SET LOCAL ROLE NONE;
 UPDATE app.ai_coach_jobs SET deleted_at = now() WHERE id = '46300000-0000-4000-8000-000000000001';
 SET LOCAL ROLE courtside_service;
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames', 0);
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_processing_metadata(''46300000-0000-4000-8000-000000000001'')', 0);
 SELECT pg_temp.expect_error('INSERT INTO app.clip_analysis_frames (analysis_id, clip_id, user_id, frame_index, timestamp_ms)
   VALUES (''46400000-0000-4000-8000-000000000001'', ''46200000-0000-4000-8000-000000000001'',
     ''46000000-0000-4000-8000-000000000002'', 24, 767)', '42501');
 ROLLBACK TO SAVEPOINT deleted_job;
+
+DO $$
+DECLARE
+  blocked_by text;
+BEGIN
+  FOREACH blocked_by IN ARRAY ARRAY['deleted clip', 'revoked consent'] LOOP
+    BEGIN
+      UPDATE app.ai_coach_jobs SET status = 'running', attempts = 2
+      WHERE id = '46300000-0000-4000-8000-000000000001';
+      IF blocked_by = 'deleted clip' THEN
+        UPDATE app.clips SET status = 'deleted' WHERE id = '46200000-0000-4000-8000-000000000001';
+      ELSE
+        UPDATE app.consent_records SET revoked_at = now()
+        WHERE user_id = '46000000-0000-4000-8000-000000000002' AND purpose = 'video_analysis';
+      END IF;
+      PERFORM pg_temp.expect_rows('SELECT FROM app.clip_upload_metadata(''46200000-0000-4000-8000-000000000001'')', 0);
+      PERFORM pg_temp.expect_rows('SELECT FROM app.clip_processing_metadata(''46300000-0000-4000-8000-000000000001'')', 0);
+      PERFORM pg_temp.expect_rows('INSERT INTO app.ai_coach_spend_ledger (job_id, user_id, attempt, cost_microusd)
+        SELECT id, user_id, attempts, 4321 FROM app.ai_coach_jobs
+        WHERE id = ''46300000-0000-4000-8000-000000000001'' AND status = ''running''', 1);
+      PERFORM pg_temp.expect_rows('UPDATE app.ai_coach_jobs SET status = ''failed'', finished_at = now()
+        WHERE id = ''46300000-0000-4000-8000-000000000001'' AND status = ''running''', 1);
+      RAISE SQLSTATE 'P0060';
+    EXCEPTION WHEN SQLSTATE 'P0060' THEN
+      NULL;
+    END;
+  END LOOP;
+END;
+$$;
+
+\echo 'PASS: deleted clips and revoked consent still allow media-free job settlement'
 
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
@@ -293,6 +334,9 @@ SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames
     AND landmarks -> 0 ->> ''joint'' = ''right_wrist'' AND kinematics ->> ''racket_speed_m_s'' = ''17.4''
     AND hud_annotations -> 0 ->> ''label'' = ''Contact''', 1);
 SELECT pg_temp.expect_error('SELECT storage_bucket FROM app.clips', '42501');
+SELECT pg_temp.expect_error('SELECT FROM app.clip_upload_metadata(''46200000-0000-4000-8000-000000000001'')', '42501');
+SELECT pg_temp.expect_error('SELECT FROM app.clip_processing_metadata(''46300000-0000-4000-8000-000000000001'')', '42501');
+SELECT pg_temp.expect_error('SELECT FROM app.clip_purge_target(''46200000-0000-4000-8000-000000000001'')', '42501');
 
 UPDATE app.consent_records SET revoked_at = now() WHERE user_id = app.current_user_id() AND purpose = 'video_analysis';
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames', 0);
@@ -309,8 +353,12 @@ SELECT pg_temp.expect_error('INSERT INTO app.clip_analysis_frames (analysis_id, 
 UPDATE app.clips SET status = 'deleted' WHERE id = '46200000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT id FROM app.clips
   WHERE id = ''46200000-0000-4000-8000-000000000001'' AND status = ''deleted'' AND purged_at IS NULL', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_purge_target(''46200000-0000-4000-8000-000000000001'')
+  WHERE id = ''46200000-0000-4000-8000-000000000001''
+    AND storage_bucket = ''coach-videos'' AND storage_key = ''owner/swing.mp4''', 1);
 SELECT app.purge_clip('46200000-0000-4000-8000-000000000001');
 SELECT app.purge_clip('46200000-0000-4000-8000-000000000001');
+SELECT pg_temp.expect_rows('SELECT FROM app.clip_purge_target(''46200000-0000-4000-8000-000000000001'')', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.clip_analysis_frames', 0);
 SELECT pg_temp.expect_rows('SELECT FROM app.ai_coach_spend_ledger
   WHERE job_id = ''46300000-0000-4000-8000-000000000001'' AND attempt = 1 AND cost_microusd = 1234', 1);

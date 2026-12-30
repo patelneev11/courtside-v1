@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SpendOverflowError } from './ledger-math.js';
-import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, MAX_PROVIDER_RESULT_BYTES } from './limits.js';
+import { CLIP_ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, MAX_CV_PROVIDER_RESULT_BYTES, MAX_PROVIDER_RESULT_BYTES } from './limits.js';
 import {
   ProviderError,
   assertSandboxProvider,
@@ -23,7 +23,7 @@ import {
   queueMessageSchema,
   type Clip,
   type ClipAnalysisJob,
-  type Stroke,
+  type ProviderResult,
 } from './schema.js';
 
 const LEASE_GRACE_MS = 5_000;
@@ -46,8 +46,8 @@ function parseJobId(body: string): string | null {
   }
 }
 
-function fitsClip(result: { strokes: Stroke[] }, { durationMs }: Clip): boolean {
-  return result.strokes.every(({ phases, swingPath }) =>
+function fitsClip(result: ProviderResult, { durationMs }: Clip): boolean {
+  return (!result.hud || result.hud.durationMs <= durationMs) && result.strokes.every(({ phases, swingPath }) =>
     [...phases, ...swingPath].every((point) => point.atMs < durationMs),
   );
 }
@@ -181,12 +181,16 @@ export async function processDelivery(deps: WorkerDeps, delivery: Delivery): Pro
     return finish({ status: 'failed', reason: 'token_limit_exceeded' });
   }
   let decoded: unknown;
+  let bytes: number;
   try {
-    if (typeof response.result !== 'string' || Buffer.byteLength(response.result) > MAX_PROVIDER_RESULT_BYTES) {
+    if (typeof response.result !== 'string' || (bytes = Buffer.byteLength(response.result)) > MAX_CV_PROVIDER_RESULT_BYTES) {
       return finish({ status: 'failed', reason: 'invalid_result' });
     }
     decoded = JSON.parse(response.result);
   } catch {
+    return finish({ status: 'failed', reason: 'invalid_result' });
+  }
+  if (bytes > MAX_PROVIDER_RESULT_BYTES && (!decoded || typeof decoded !== 'object' || !('hud' in decoded))) {
     return finish({ status: 'failed', reason: 'invalid_result' });
   }
   const result = providerResultSchema.safeParse(decoded);

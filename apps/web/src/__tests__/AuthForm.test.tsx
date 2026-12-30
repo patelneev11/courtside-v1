@@ -55,6 +55,7 @@ async function submit(mode: "sign-up" | "sign-in", values?: Parameters<typeof fi
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   router.replace.mockClear();
 });
@@ -89,6 +90,28 @@ it("sits while the hidden password control is focused and resumes on Show or blu
   const google = screen.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" });
   expect(google.disabled).toBe(true);
   expect(button().compareDocumentPosition(google) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("seats the player when typing after Show without hiding the password", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<AuthForm mode="sign-in" />);
+  const scene = container.querySelector("svg[data-state]")!;
+  await user.click(input(/^password/i));
+  await user.click(screen.getByRole("button", { name: "Show typed characters" }));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+  await user.type(input(/^password/i), "x");
+  expect(input(/^password/i).type).toBe("text");
+  expect(scene.getAttribute("data-state")).toBe("sitting");
+  await user.click(input(/^email/i));
+  expect(scene.getAttribute("data-state")).toBe("playing");
+});
+
+it("does not offer unwired Google sign-in in production", () => {
+  vi.stubEnv("NODE_ENV", "production");
+  render(<AuthForm mode="sign-in" />);
+  expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+  expect(screen.queryByText("Google sign-in is coming soon.")).toBeNull();
+  expect(button().disabled).toBe(false);
 });
 
 it("lets the visitor pause and resume the rally", async () => {

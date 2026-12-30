@@ -46,7 +46,7 @@ with any PostgreSQL URL fails at startup). Runtime configuration:
 
 Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for the Google OAuth web
 client in the API environment, not in the client bundle. With either missing,
-start, callback and mobile return `503 GOOGLE_OAUTH_NOT_CONFIGURED`; password
+web start and callback return `503 GOOGLE_OAUTH_NOT_CONFIGURED`; password
 auth is unaffected. Completion requires a previously issued pending credential.
 Register `GOOGLE_OAUTH_REDIRECT_URI` with Google (defaults to
 `AUTH_URL`'s origin plus `/api/v1/auth/google/callback`). The Web client starts
@@ -61,21 +61,25 @@ on the same Web origin so the browser sends the host-only transaction cookie
 encrypted; it expires within 10 minutes and the state is single-use. The
 callback redirects on that origin,
 which must match `AUTH_URL`'s origin or an entry in `CORS_ORIGINS`.
+After valid state, a denied Google consent request redirects to
+`/sign-in?error=OAUTH_CANCELLED`.
 
-`POST /api/v1/auth/google/mobile` accepts `{ mode: "id_token", idToken, nonce }`
-or `{ mode: "pkce", code, codeVerifier, redirectUri, nonce? }`. Use
-`GOOGLE_MOBILE_CLIENT_IDS` to configure additional, comma-separated token
-audiences alongside the web client ID. PKCE requires an exact match in the
-comma-separated `GOOGLE_MOBILE_REDIRECT_URIS` allowlist (empty by default).
-The API rejects unlisted URIs with `400 VALIDATION_ERROR` before contacting
-Google. A reverse-client-ID URI scheme selects the corresponding configured
-native client, otherwise the exchange uses the web client ID.
+`POST /api/v1/auth/google/mobile/start` accepts `{ platform, mode }` and returns
+`{ nonce, expiresAt }`. It binds the single-use nonce to the platform and mode
+for at most 10 minutes. After obtaining a Google ID token or PKCE code using
+that nonce, call `POST /api/v1/auth/google/mobile` with the same `platform`
+(`ios` or `android`), `mode`, and `nonce`, plus `idToken` for `id_token`,
+or `code`, `codeVerifier` and `redirectUri` for `pkce`. Configure
+`GOOGLE_IOS_CLIENT_ID` and `GOOGLE_IOS_REDIRECT_URIS`, or
+`GOOGLE_ANDROID_CLIENT_ID` and `GOOGLE_ANDROID_REDIRECT_URIS`. The audience
+must match the declared platform's client ID; PKCE checks the exact URI
+against that platform's comma-separated allowlist before contacting Google.
+A temporary Google provider outage returns `503 GOOGLE_OAUTH_UNAVAILABLE`.
 
-Existing Google links are resolved by Google subject. Automatic email linking
-requires a Google-verified email matching an already-verified Courtside email.
-An unverified matching account is not linked: the browser redirects to
+Only a previously linked Google subject can sign in to an existing account.
+A matching email address alone never links, even if verified. The browser redirects to
 `/sign-in?error=ACCOUNT_LINK_REQUIRED` and mobile receives `409 ACCOUNT_LINK_REQUIRED`.
-New users must submit their role, date of birth, and `acceptedTerms: true` to
+New users must submit their role, date of birth, `termsVersion`, and `acceptedTerms: true` to
 `POST /api/v1/auth/google/complete` before an account or session is created.
 The browser redirects to `/auth/google/complete` with
 `__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
@@ -84,6 +88,7 @@ receives `202 pending_registration` and submits `transport: "bearer"` and
 the returned `pendingToken`. Both transports use encrypted pending credentials
 that expire within 10 minutes, can be revoked, and are consumed atomically
 with account creation. Successful completion returns `201 LoginResult`.
+Under-13 or underage coach denials revoke the credential immediately.
 The API uses the date of birth only to screen for eligibility; it never logs or
 stores it. Players aged 13–17 start without a public profile, public
 participation, or shared location.

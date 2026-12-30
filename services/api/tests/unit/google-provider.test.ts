@@ -22,17 +22,20 @@ describe("Google provider", () => {
     expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_SECRET: "  " })).toBeUndefined();
     expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_ID: "" })).toBeUndefined();
     expect(createGoogleOAuth(origin, env)?.config).toMatchObject({
-      clientId: env.GOOGLE_CLIENT_ID, redirectUri: `${origin}/api/v1/auth/google/callback`,
-      mobileClientIds: [env.GOOGLE_CLIENT_ID], mobileRedirectUris: [],
+      web: { clientId: env.GOOGLE_CLIENT_ID, redirectUri: `${origin}/api/v1/auth/google/callback` }, mobile: {},
     });
     expect(createGoogleOAuth(origin, { ...env,
       GOOGLE_OAUTH_REDIRECT_URI: "https://web.example.test/api/v1/auth/google/callback",
-      GOOGLE_MOBILE_CLIENT_IDS: " native-ios, native-android ",
-      GOOGLE_MOBILE_REDIRECT_URIS: " com.example.ios:/oauth, com.example.android:/oauth ",
+      GOOGLE_IOS_CLIENT_ID: " native-ios ",
+      GOOGLE_IOS_REDIRECT_URIS: " com.example.ios:/oauth, com.example.ios:/oauth2 ",
+      GOOGLE_ANDROID_CLIENT_ID: "native-android",
+      GOOGLE_ANDROID_REDIRECT_URIS: "com.example.android:/oauth",
     })?.config).toMatchObject({
-      redirectUri: "https://web.example.test/api/v1/auth/google/callback",
-      mobileClientIds: [env.GOOGLE_CLIENT_ID, "native-ios", "native-android"],
-      mobileRedirectUris: ["com.example.ios:/oauth", "com.example.android:/oauth"],
+      web: { redirectUri: "https://web.example.test/api/v1/auth/google/callback" },
+      mobile: {
+        ios: { clientId: "native-ios", redirectUris: ["com.example.ios:/oauth", "com.example.ios:/oauth2"] },
+        android: { clientId: "native-android", redirectUris: ["com.example.android:/oauth"] },
+      },
     });
   });
 
@@ -57,10 +60,10 @@ describe("Google provider", () => {
     const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       async () => Response.json({ id_token: "id-token" }),
     );
-    const provider = createGoogleOAuth(origin, env, fetcher)!;
-    const input = { code: "code", codeVerifier: "verifier", redirectUri: provider.config.redirectUri };
+    const provider = createGoogleOAuth(origin, { ...env, GOOGLE_IOS_CLIENT_ID: "native-app" }, fetcher)!;
+    const input = { code: "code", codeVerifier: "verifier", redirectUri: provider.config.web!.redirectUri };
     expect(await provider.exchangeCode(input)).toBe("id-token");
-    expect(await provider.exchangeCode({ ...input, clientId: "native-app" })).toBe("id-token");
+    expect(await provider.exchangeCode({ ...input, platform: "ios" })).toBe("id-token");
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("https://oauth2.googleapis.com/token"));
     expect(Object.fromEntries(fetcher.mock.calls[0][1]?.body as URLSearchParams)).toEqual({
       code: input.code, code_verifier: input.codeVerifier, redirect_uri: input.redirectUri,
@@ -70,8 +73,8 @@ describe("Google provider", () => {
     expect(native.get("client_id")).toBe("native-app");
     expect(native.has("client_secret")).toBe(false);
     fetcher.mockResolvedValueOnce(new Response(null, { status: 400 }));
-    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "GOOGLE_TOKEN_INVALID" });
+    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "OAUTH_CODE_EXCHANGE_FAILED" });
     fetcher.mockRejectedValueOnce(new Error("network down"));
-    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "GOOGLE_OAUTH_UNAVAILABLE" });
   });
 });

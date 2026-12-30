@@ -15,17 +15,20 @@ const randomToken = () => randomBytes(32).toString("base64url");
 const nonce = z.string().min(1).max(256);
 const name = z.string().trim().min(1).max(100).refine((value) => !value.includes("\0"));
 const code = z.string().min(1).max(2048);
+const platform = z.enum(["ios", "android"]);
+const mobileStartInput = z.strictObject({ platform, mode: z.enum(["id_token", "pkce"]) });
+const redirectUri = z.url();
 const mobileInput = z.discriminatedUnion("mode", [
-  z.strictObject({ mode: z.literal("id_token"), idToken: z.string().min(1).max(4096), nonce }),
+  z.strictObject({ mode: z.literal("id_token"), platform, idToken: z.string().min(1).max(4096), nonce }),
   z.strictObject({
-    mode: z.literal("pkce"), code, codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
-    redirectUri: z.string().refine((value) => !/[\s\p{Cc}]/u.test(value) && z.url().safeParse(value).success),
-    nonce: nonce.optional(),
+    mode: z.literal("pkce"), platform, code, codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+    redirectUri: z.string().refine((value) => !/[\s\p{Cc}]/u.test(value) && redirectUri.safeParse(value).success),
+    nonce,
   }),
 ]);
 const completion = {
   role: z.enum(["player", "coach"]), dateOfBirth: z.iso.date(), acceptedTerms: z.literal(true),
-  termsVersion: z.string().max(64).optional(), name: z.string().max(120).refine((value) => !value.includes("\0")).optional(),
+  termsVersion: z.string().min(1).max(64), name: z.string().max(120).refine((value) => !value.includes("\0")).optional(),
 };
 const pendingToken = z.string().min(1).max(pendingTokenMaxLength);
 const completionInput = z.discriminatedUnion("transport", [
@@ -43,11 +46,14 @@ const claimsPayload = z.object({
   iss: z.enum(["accounts.google.com", "https://accounts.google.com"]), aud: z.string(), exp: z.int(),
   sub: profilePayload.shape.sub, email, email_verified: z.boolean().optional(),
   nonce: z.string().optional(),
+  iat: z.int().optional(), jti: z.string().min(1).optional(),
   name: z.unknown().optional(), picture: z.unknown().optional(),
 });
 type Profile = z.infer<typeof profilePayload>;
 type Transport = z.infer<typeof completionInput>["transport"];
-type Route = "start" | "callback" | "mobile" | "complete";
+type Route = "start" | "callback" | "mobileStart" | "mobile" | "complete";
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const mobileBinding = ({ platform, mode }: z.infer<typeof mobileStartInput>) => `courtside:google:mobile:${platform}:${mode}`;
 
 export function googleRoute(method: string | undefined, path: string): Route | undefined {
   if (method === "GET") {
@@ -55,6 +61,7 @@ export function googleRoute(method: string | undefined, path: string): Route | u
     if (path === "/api/v1/auth/google/callback") return "callback";
   }
   if (method === "POST") {
+    if (path === "/api/v1/auth/google/mobile/start") return "mobileStart";
     if (path === "/api/v1/auth/google/mobile") return "mobile";
     if (path === "/api/v1/auth/google/complete") return "complete";
   }
@@ -152,33 +159,37 @@ export function googleRoutes({
   }
 
   async function identity(
-    provider: GoogleOAuth, exchange: string | GoogleCodeExchange, audiences: string[],
-    errorCode: "OAUTH_CODE_EXCHANGE_FAILED" | "GOOGLE_TOKEN_INVALID", expectedNonce?: string,
-  ): Promise<Profile> {
+    provider: GoogleOAuth, exchange: string | GoogleCodeExchange, audience: string, expectedNonce: string,
+  ) {
+    let token: string;
+    try {
+      token = typeof exchange === "string" ? exchange : await provider.exchangeCode(exchange);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "GOOGLE_OAUTH_UNAVAILABLE") throw error;
+      throw new ApiError("OAUTH_CODE_EXCHANGE_FAILED");
+    }
     let claims: unknown;
     try {
-      const token = typeof exchange === "string" ? exchange : await provider.exchangeCode(exchange);
       claims = await provider.verifyIdToken(token);
-    } catch {
-      throw new ApiError(errorCode);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "GOOGLE_OAUTH_UNAVAILABLE") throw error;
+      throw new ApiError("GOOGLE_TOKEN_INVALID");
     }
     const result = claimsPayload.safeParse(claims);
-    if (!result.success || !audiences.includes(result.data.aud) || result.data.exp <= Date.now() / 1000
-      || (expectedNonce !== undefined && !matchesCsrfToken(result.data.nonce, expectedNonce))) {
-      throw new ApiError(errorCode);
+    if (!result.success || result.data.aud !== audience || result.data.exp <= Date.now() / 1000
+      || !matchesCsrfToken(result.data.nonce, expectedNonce)) {
+      throw new ApiError("GOOGLE_TOKEN_INVALID");
     }
     const { sub, email, email_verified, name: displayName, picture } = result.data;
     if (email_verified !== true) throw new ApiError("GOOGLE_EMAIL_UNVERIFIED");
-    return { sub, email, name: name.safeParse(displayName).data ?? null, image: googleImage(picture) };
+    const profile: Profile = { sub, email, name: name.safeParse(displayName).data ?? null, image: googleImage(picture) };
+    return { profile, claims: result.data };
   }
 
   async function resolve(profile: Profile) {
     const linked = await store.getUserByAccount("google", profile.sub);
     if (linked) return getAccount(linked.id);
-    const existing = await store.getUserByEmail(profile.email);
-    if (!existing) return null;
-    if (!existing.emailVerified || !await store.linkGoogleAccount(existing.id, profile.email, profile.sub)) return false;
-    return getAccount(existing.id);
+    return await store.getUserByEmail(profile.email) ? false : null;
   }
 
   async function getAccount(userId: string) {
@@ -209,11 +220,23 @@ export function googleRoutes({
     const pending = open(`pending:${transport}`, token, credentialKey, pendingPayload);
     if (!pending || !token) throw new ApiError("PENDING_TOKEN_INVALID");
     const now = new Date();
-    const isMinor = signupIsMinor(input.dateOfBirth, input.role, now);
+    const registration = { subject: pending.sub, pendingHash: digest(token), expiresAt: new Date(pending.exp) };
+    let isMinor: boolean;
+    try {
+      isMinor = signupIsMinor(input.dateOfBirth, input.role, now);
+    } catch (error) {
+      if (error instanceof ApiError && (error.code === "AGE_INELIGIBLE" || error.code === "ROLE_INELIGIBLE")) {
+        if (!await store.revokeGoogleRegistration(registration.pendingHash, registration.expiresAt)) {
+          throw new ApiError("PENDING_TOKEN_INVALID");
+        }
+        if (transport === "cookie") response.setHeader("Set-Cookie", flowCookie(pendingCookie, "", 0));
+      }
+      throw error;
+    }
     const account = await store.register({
       name: input.name?.trim() || pending.name, email: pending.email, image: pending.image, passwordHash: null,
       emailVerified: now, ageScreenedAt: now, isMinor, role: input.role,
-      google: { subject: pending.sub, pendingHash: createHash("sha256").update(token).digest("hex"), expiresAt: new Date(pending.exp) },
+      google: registration,
     });
     const { session, sessionToken } = await issueSession(account, transport);
     if (transport === "cookie") response.setHeader("Set-Cookie", [
@@ -232,9 +255,10 @@ export function googleRoutes({
       response.setHeader("Referrer-Policy", "no-referrer");
     }
     if (!oauth) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
+    const web = oauth.config.web;
+    if ((route === "start" || route === "callback") && !web) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
     limit();
-    const { config } = oauth;
-    if (route === "start") {
+    if (route === "start" && web) {
       const returnTo = safeReturnTo(params, webOrigin);
       const state = randomToken();
       const nonce = randomToken();
@@ -244,26 +268,30 @@ export function googleRoutes({
       response.setHeader("Set-Cookie", flowCookie(stateCookie, value, credentialMaxAge));
       const authorization = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       authorization.search = new URLSearchParams({
-        client_id: config.clientId, redirect_uri: config.redirectUri, response_type: "code", scope: "openid email profile",
+        client_id: web.clientId, redirect_uri: web.redirectUri, response_type: "code", scope: "openid email profile",
         state, nonce, code_challenge: createHash("sha256").update(codeVerifier).digest("base64url"),
         code_challenge_method: "S256", prompt: "select_account",
       }).toString();
       return redirect(response, authorization.href);
     }
 
-    if (route === "callback") {
+    if (route === "callback" && web) {
       const flow = open("state", cookieToken(request, stateCookie), credentialKey, statePayload);
       const states = params.getAll("state");
       if (!flow || states.length !== 1 || !matchesCsrfToken(states[0], flow.state)
-        || !await store.consumeGoogleState(createHash("sha256").update(flow.state).digest("hex"), new Date(flow.exp))) {
+        || !await store.consumeGoogleState(digest(flow.state), new Date(flow.exp))) {
         throw new ApiError("OAUTH_STATE_INVALID");
       }
       const codes = params.getAll("code");
+      const errors = params.getAll("error");
+      if (codes.length === 0 && errors.length === 1 && errors[0] === "access_denied") {
+        return redirectToWeb(response, "/sign-in?error=OAUTH_CANCELLED");
+      }
       if (params.has("error") || codes.length !== 1 || !code.safeParse(codes[0]).success) {
         throw new ApiError("OAUTH_CODE_EXCHANGE_FAILED");
       }
-      const profile = await identity(oauth, { code: codes[0], codeVerifier: flow.codeVerifier, redirectUri: config.redirectUri },
-        [config.clientId], "OAUTH_CODE_EXCHANGE_FAILED", flow.nonce);
+      const { profile } = await identity(oauth, { code: codes[0], codeVerifier: flow.codeVerifier, redirectUri: web.redirectUri },
+        web.clientId, flow.nonce);
       const account = await resolve(profile);
       if (account === false) return redirectToWeb(response, "/sign-in?error=ACCOUNT_LINK_REQUIRED");
       if (account) {
@@ -276,31 +304,48 @@ export function googleRoutes({
     }
 
     if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("VALIDATION_ERROR");
+    if (route === "mobileStart") {
+      const parsed = mobileStartInput.safeParse(await readJson(request));
+      if (!parsed.success) throw new ApiError("VALIDATION_ERROR");
+      if (!oauth.config.mobile[parsed.data.platform]) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
+      const nonce = randomToken();
+      const expiresAt = new Date(Date.now() + credentialMaxAge * 1000);
+      await store.createGoogleMobileNonce(mobileBinding(parsed.data), digest(nonce), expiresAt);
+      return json(response, 200, { nonce, expiresAt });
+    }
     const parsed = mobileInput.safeParse(await readJson(request));
     if (!parsed.success) throw new ApiError("VALIDATION_ERROR");
     const input = parsed.data;
-    let exchange: string | GoogleCodeExchange;
-    let audiences = config.mobileClientIds;
-    if (input.mode === "pkce") {
-      const { code, codeVerifier, redirectUri } = input;
-      if (!config.mobileRedirectUris.includes(redirectUri)) throw new ApiError("VALIDATION_ERROR");
-      const scheme = new URL(redirectUri).protocol;
-      const nativeClientId = audiences.find((id) => id !== config.clientId
-        && scheme === `${id.split(".").reverse().join(".").toLowerCase()}:`);
-      const clientId = nativeClientId ?? config.clientId;
-      audiences = [clientId];
-      exchange = { code, codeVerifier, redirectUri, ...(nativeClientId ? { clientId } : {}) };
-    } else {
-      exchange = input.idToken;
+    const client = oauth.config.mobile[input.platform];
+    if (!client) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
+    if (input.mode === "pkce" && !client.redirectUris.includes(input.redirectUri)) throw new ApiError("VALIDATION_ERROR");
+    const binding = mobileBinding(input);
+    const nonceHash = digest(input.nonce);
+    if (!await store.checkGoogleMobileNonce(binding, nonceHash, input.mode === "pkce" ? digest(input.code) : undefined)) {
+      throw new ApiError("GOOGLE_TOKEN_INVALID");
     }
-    const { sub, email, name, image } = await identity(oauth, exchange, audiences, "GOOGLE_TOKEN_INVALID", input.nonce);
-    const account = await resolve({ sub, email, name, image });
+    const exchange = input.mode === "pkce"
+      ? { code: input.code, codeVerifier: input.codeVerifier, redirectUri: input.redirectUri, platform: input.platform }
+      : input.idToken;
+    const { profile, claims } = await identity(oauth, exchange, client.clientId, input.nonce);
+    const now = Math.floor(Date.now() / 1000);
+    const tokenExpiry = new Date(claims.exp * 1000);
+    if (claims.iat === undefined || claims.iat > now || claims.iat < now - credentialMaxAge || claims.iat >= claims.exp
+      || !Number.isFinite(tokenExpiry.getTime())) {
+      throw new ApiError("GOOGLE_TOKEN_INVALID");
+    }
+    const tokenHash = digest(JSON.stringify(claims.jti ? ["jti", claims.jti] : ["claims", claims.sub, input.nonce, claims.iat]));
+    if (!await store.consumeGoogleMobileNonce(binding, nonceHash, tokenHash, tokenExpiry)) {
+      throw new ApiError("GOOGLE_TOKEN_INVALID");
+    }
+    const account = await resolve(profile);
     if (account === false) throw new ApiError("ACCOUNT_LINK_REQUIRED");
     if (account) {
       const { session, sessionToken } = await issueSession(account, "bearer");
       return json(response, 200, { transport: "bearer", session, accessToken: sessionToken });
     }
-    const pending = createPending({ sub, email, name, image }, "bearer");
+    const { email, name, image } = profile;
+    const pending = createPending(profile, "bearer");
     return json(response, 202, {
       status: "pending_registration", pendingToken: pending.token, expiresAt: pending.expiresAt, prefill: { email, name, image },
     });

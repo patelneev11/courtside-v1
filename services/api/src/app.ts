@@ -92,8 +92,8 @@ export function createApiServer({
   }
   const trustedOrigins = new Set([origin, ...(allowedOrigins ?? [])].map((value) => new URL(value).origin));
   let webOrigin = origin;
-  if (googleOAuth) {
-    const configured = URL.parse(googleOAuth.config.redirectUri);
+  if (googleOAuth?.config.web) {
+    const configured = URL.parse(googleOAuth.config.web.redirectUri);
     if (!configured || !["https:", "http:"].includes(configured.protocol)
       || configured.username || configured.password || configured.hash || !trustedOrigins.has(configured.origin)) {
       throw new Error("GOOGLE_OAUTH_REDIRECT_URI must use a trusted origin (AUTH_URL or CORS_ORIGINS).");
@@ -105,7 +105,8 @@ export function createApiServer({
   const limitCsrf = createAuthRateLimiter(rateLimit);
   const limitGoogle = {
     start: createAuthRateLimiter(rateLimit), callback: createAuthRateLimiter(rateLimit),
-    mobile: createAuthRateLimiter(rateLimit), complete: createAuthRateLimiter(rateLimit),
+    mobileStart: createAuthRateLimiter(rateLimit), mobile: createAuthRateLimiter(rateLimit),
+    complete: createAuthRateLimiter(rateLimit),
   };
   const limitClipUpload = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);

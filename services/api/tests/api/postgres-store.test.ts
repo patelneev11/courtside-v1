@@ -70,15 +70,33 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       await expect(store.register({ ...registration, email: googleOtherEmail, google: { ...google, pendingHash: `${pendingHash}2` } }))
         .rejects.toBeInstanceOf(EmailAlreadyExists);
       expect(await store.getUserByEmail(googleOtherEmail)).toBeNull();
-      const verified = await store.register({ ...registration, email: googleOtherEmail, emailVerified: now });
-      const subjects = [`${suffix}-first`, `${suffix}-second`];
-      const linked = await Promise.all(subjects.map((sub) => store.linkGoogleAccount(verified.id, googleOtherEmail, sub)));
-      expect(linked.filter(Boolean)).toHaveLength(1);
-      expect(await store.getUserByAccount("google", subjects[linked.indexOf(true)])).toMatchObject({ id: verified.id });
       expect((await Promise.all([store.consumeGoogleState(state, expiry), store.consumeGoogleState(state, expiry)]))
         .filter(Boolean)).toHaveLength(1);
     } finally {
       await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[state, pendingHash, revokedHash]]);
+    }
+  });
+
+  it("binds mobile nonces and atomically rejects concurrent code, nonce and token replays", async () => {
+    const binding = "courtside:google:mobile:ios:pkce";
+    const expiry = new Date(Date.now() + 60_000);
+    const [nonce, otherNonce, code, token] = ["nonce", "other", "code", "token"].map((use) =>
+      createHash("sha256").update(`${suffix}:${use}`).digest("hex"));
+    try {
+      await store.createGoogleMobileNonce(binding, nonce, expiry);
+      expect(await store.checkGoogleMobileNonce("courtside:google:mobile:android:pkce", nonce, code)).toBe(false);
+      const checks = await Promise.all([store.checkGoogleMobileNonce(binding, nonce, code),
+        store.checkGoogleMobileNonce(binding, nonce, code)]);
+      expect(checks.sort()).toEqual([false, true]);
+      const uses = await Promise.all([store.consumeGoogleMobileNonce(binding, nonce, token, expiry),
+        store.consumeGoogleMobileNonce(binding, nonce, token, expiry)]);
+      expect(uses.sort()).toEqual([false, true]);
+      expect(await store.checkGoogleMobileNonce(binding, nonce)).toBe(false);
+      await store.createGoogleMobileNonce(binding, otherNonce, expiry);
+      expect(await store.checkGoogleMobileNonce(binding, otherNonce, code)).toBe(false);
+      expect(await store.consumeGoogleMobileNonce(binding, otherNonce, token, expiry)).toBe(false);
+    } finally {
+      await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[nonce, otherNonce, code, token]]);
     }
   });
 

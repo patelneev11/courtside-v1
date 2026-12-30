@@ -155,22 +155,26 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
-  async linkGoogleAccount(userId: string, email: string, subject: string) {
+  async createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date) {
+    await this.transaction((client) => this.recordGoogleUse(client, binding, nonceHash, expires));
+  }
+
+  async checkGoogleMobileNonce(binding: string, nonceHash: string, codeHash?: string) {
     return this.transaction(async (client) => {
-      const user = await client.query(
-        "SELECT id FROM app.users WHERE id = $1 AND lower(email) = lower($2) AND email_verified IS NOT NULL FOR UPDATE",
-        [userId, email],
+      const { rows: [nonce] } = await client.query<{ expires: Date }>(
+        "SELECT expires FROM app.verification_tokens WHERE identifier = $1 AND token = $2 AND expires > now() FOR UPDATE",
+        [binding, nonceHash],
       );
-      if (!user.rowCount) return false;
-      const { rows } = await client.query<{ subject: string }>(
-        "SELECT provider_account_id AS subject FROM app.accounts WHERE provider = 'google' AND user_id = $1", [userId],
+      return Boolean(nonce && (!codeHash || await this.recordGoogleUse(client, "courtside:google:mobile-code", codeHash, nonce.expires)));
+    });
+  }
+
+  async consumeGoogleMobileNonce(binding: string, nonceHash: string, tokenHash: string, tokenExpiry: Date) {
+    return this.transaction(async (client) => {
+      const nonce = await client.query(
+        "DELETE FROM app.verification_tokens WHERE identifier = $1 AND token = $2 AND expires > now()", [binding, nonceHash],
       );
-      if (rows.length) return rows.some((account) => account.subject === subject);
-      const inserted = await client.query(
-        `INSERT INTO app.accounts (user_id, type, provider, provider_account_id) VALUES ($1, 'oauth', 'google', $2)
-         ON CONFLICT (provider, provider_account_id) DO NOTHING`, [userId, subject],
-      );
-      return Boolean(inserted.rowCount);
+      return Boolean(nonce.rowCount && await this.recordGoogleUse(client, "courtside:google:mobile-token", tokenHash, tokenExpiry));
     });
   }
 
@@ -179,7 +183,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async revokeGoogleRegistration(pendingHash: string, expires: Date) {
-    await this.transaction((client) => this.recordGoogleUse(client, "courtside:google:used-registration", pendingHash, expires));
+    return this.transaction((client) => this.recordGoogleUse(client, "courtside:google:used-registration", pendingHash, expires));
   }
 
   private async recordGoogleUse(client: PoolClient, identifier: string, hash: string, expires: Date) {

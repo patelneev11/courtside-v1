@@ -47,9 +47,11 @@ export interface AuthStore {
   getUserByEmail(email: string): Promise<UserRecord | null>;
   getUserByAccount(provider: string, accountId: string): Promise<AdapterUser | null>;
   linkAccount(account: AdapterAccount): Promise<void>;
-  linkGoogleAccount(userId: string, email: string, subject: string): Promise<boolean>;
   consumeGoogleState(stateHash: string, expires: Date): Promise<boolean>;
-  revokeGoogleRegistration(pendingHash: string, expires: Date): Promise<void>;
+  createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date): Promise<void>;
+  checkGoogleMobileNonce(binding: string, nonceHash: string, codeHash?: string): Promise<boolean>;
+  consumeGoogleMobileNonce(binding: string, nonceHash: string, tokenHash: string, tokenExpiry: Date): Promise<boolean>;
+  revokeGoogleRegistration(pendingHash: string, expires: Date): Promise<boolean>;
   unlinkAccount(provider: string, accountId: string): Promise<void>;
   getAccount(userId: string): Promise<AccountRecord | null>;
   updateAccount(userId: string, input: AccountUpdate): Promise<AccountRecord | null>;

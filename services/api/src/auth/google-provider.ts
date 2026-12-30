@@ -2,13 +2,13 @@ import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "../schemas/auth.js";
 
-export type GoogleCodeExchange = { code: string; codeVerifier: string; redirectUri: string; clientId?: string };
+export type GooglePlatform = "ios" | "android";
+export type GoogleCodeExchange = { code: string; codeVerifier: string; redirectUri: string; platform?: GooglePlatform };
+type WebConfig = { clientId: string; clientSecret: string; redirectUri: string };
+type MobileConfig = { clientId: string; redirectUris: string[] };
 type GoogleConfig = {
-  clientId: string;
-  clientSecret: string;
-  redirectUri: string;
-  mobileClientIds: string[];
-  mobileRedirectUris: string[];
+  web?: WebConfig;
+  mobile: Partial<Record<GooglePlatform, MobileConfig>>;
 };
 export type GoogleOAuth = {
   config: GoogleConfig;
@@ -30,14 +30,19 @@ export function createGoogleOAuth(
 ): GoogleOAuth | undefined {
   const clientId = env.GOOGLE_CLIENT_ID?.trim();
   const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim();
-  if (!clientId || !clientSecret) return;
-  const mobileClientIds = splitList(env.GOOGLE_MOBILE_CLIENT_IDS);
-  const config = {
-    clientId, clientSecret,
-    redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || new URL("/api/v1/auth/google/callback", origin).href,
-    mobileClientIds: [...new Set([clientId, ...mobileClientIds])],
-    mobileRedirectUris: splitList(env.GOOGLE_MOBILE_REDIRECT_URIS),
+  const config: GoogleConfig = {
+    web: clientId && clientSecret ? {
+      clientId, clientSecret,
+      redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || new URL("/api/v1/auth/google/callback", origin).href,
+    } : undefined,
+    mobile: {},
   };
+  for (const platform of ["ios", "android"] as const) {
+    const prefix = `GOOGLE_${platform.toUpperCase()}`;
+    const clientId = env[`${prefix}_CLIENT_ID`]?.trim();
+    if (clientId) config.mobile[platform] = { clientId, redirectUris: splitList(env[`${prefix}_REDIRECT_URIS`]) };
+  }
+  if (!config.web && !Object.keys(config.mobile).length) return;
   let keys = new Map<string, KeyObject>();
   let fetchedAt = 0;
   let loading: Promise<void> | undefined;
@@ -45,12 +50,13 @@ export function createGoogleOAuth(
   async function fetchJson(url: string, init?: RequestInit) {
     try {
       const response = await fetcher(url, { ...init, redirect: "error", signal: AbortSignal.timeout(5000) });
-      if (response.status === 400 && init?.method === "POST") throw new ApiError("GOOGLE_TOKEN_INVALID");
-      if (!response.ok) throw new ApiError("SERVICE_UNAVAILABLE");
+      if (!response.ok && init?.method === "POST" && response.status >= 400 && response.status < 500
+        && response.status !== 429) throw new ApiError("OAUTH_CODE_EXCHANGE_FAILED");
+      if (!response.ok) throw new ApiError("GOOGLE_OAUTH_UNAVAILABLE");
       return await response.json() as unknown;
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      throw new ApiError("SERVICE_UNAVAILABLE");
+      throw new ApiError("GOOGLE_OAUTH_UNAVAILABLE");
     }
   }
 
@@ -58,23 +64,25 @@ export function createGoogleOAuth(
     try {
       const parsed = jwks.parse(await fetchJson("https://www.googleapis.com/oauth2/v3/certs"));
       keys = new Map(parsed.keys.map(({ kid, kty, n, e }) => [kid, createPublicKey({ key: { kty, n, e }, format: "jwk" })]));
-      if (!keys.size) throw new ApiError("SERVICE_UNAVAILABLE");
+      if (!keys.size) throw new ApiError("GOOGLE_OAUTH_UNAVAILABLE");
       fetchedAt = Date.now();
     } catch {
-      throw new ApiError("SERVICE_UNAVAILABLE");
+      throw new ApiError("GOOGLE_OAUTH_UNAVAILABLE");
     }
   }
 
   return {
     config,
-    async exchangeCode({ code, codeVerifier, redirectUri, clientId: exchangeClientId = clientId }) {
+    async exchangeCode({ code, codeVerifier, redirectUri, platform }) {
+      const client = platform ? config.mobile[platform] : config.web;
+      if (!client) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
       const body = new URLSearchParams({
         grant_type: "authorization_code", code, code_verifier: codeVerifier, redirect_uri: redirectUri,
-        client_id: exchangeClientId,
+        client_id: client.clientId,
       });
-      if (exchangeClientId === clientId) body.set("client_secret", clientSecret);
+      if (!platform && config.web) body.set("client_secret", config.web.clientSecret);
       const result = tokenResponse.safeParse(await fetchJson("https://oauth2.googleapis.com/token", { method: "POST", body }));
-      if (!result.success) throw new ApiError("GOOGLE_TOKEN_INVALID");
+      if (!result.success) throw new ApiError("OAUTH_CODE_EXCHANGE_FAILED");
       return result.data.id_token;
     },
     async verifyIdToken(token) {

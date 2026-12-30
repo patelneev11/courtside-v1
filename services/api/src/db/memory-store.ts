@@ -98,14 +98,32 @@ export class MemoryAuthStore implements AuthStore {
     this.accounts.set(JSON.stringify([account.provider, account.providerAccountId]), account);
   }
 
-  async linkGoogleAccount(userId: string, email: string, subject: string) {
-    const user = this.findUserByEmail(email);
-    if (user?.id !== userId || !user.emailVerified) return false;
-    const key = JSON.stringify(["google", subject]);
-    const existing = this.accounts.get(key);
-    if (existing) return existing.userId === userId;
-    if ([...this.accounts.values()].some((account) => account.provider === "google" && account.userId === userId)) return false;
-    this.accounts.set(key, { userId, type: "oauth", provider: "google", providerAccountId: subject });
+  async createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date) {
+    this.recordGoogleMobileUse(binding, nonceHash, expires);
+  }
+
+  async checkGoogleMobileNonce(binding: string, nonceHash: string, codeHash?: string) {
+    const nonce = this.verificationTokens.get(JSON.stringify([binding, nonceHash]));
+    return Boolean(nonce && nonce.expires.getTime() > Date.now()
+      && (!codeHash || this.recordGoogleMobileUse("courtside:google:mobile-code", codeHash, nonce.expires)));
+  }
+
+  async consumeGoogleMobileNonce(binding: string, nonceHash: string, tokenHash: string, tokenExpiry: Date) {
+    const key = JSON.stringify([binding, nonceHash]);
+    const nonce = this.verificationTokens.get(key);
+    this.verificationTokens.delete(key);
+    return Boolean(nonce && nonce.expires.getTime() > Date.now()
+      && this.recordGoogleMobileUse("courtside:google:mobile-token", tokenHash, tokenExpiry));
+  }
+
+  private recordGoogleMobileUse(identifier: string, token: string, expires: Date) {
+    const now = Date.now();
+    for (const [key, row] of this.verificationTokens) {
+      if (row.identifier === identifier && row.expires.getTime() <= now) this.verificationTokens.delete(key);
+    }
+    const key = JSON.stringify([identifier, token]);
+    if (expires.getTime() <= now || this.verificationTokens.has(key)) return false;
+    this.verificationTokens.set(key, { identifier, token, expires });
     return true;
   }
 
@@ -118,9 +136,9 @@ export class MemoryAuthStore implements AuthStore {
   }
 
   async revokeGoogleRegistration(pendingHash: string, expires: Date) {
-    if (expires.getTime() > Date.now() && !this.googleRegistrations.has(pendingHash)) {
-      this.googleRegistrations.set(pendingHash, expires.getTime());
-    }
+    if (expires.getTime() <= Date.now() || this.googleRegistrations.has(pendingHash)) return false;
+    this.googleRegistrations.set(pendingHash, expires.getTime());
+    return true;
   }
 
   async unlinkAccount(provider: string, accountId: string) {

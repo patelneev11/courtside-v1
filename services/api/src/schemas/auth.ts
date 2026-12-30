@@ -55,6 +55,7 @@ const errors = {
   BLOCK_NOT_FOUND: [404, "Block not found"],
   ROLE_INELIGIBLE: [403, "Coaches must be at least 18"],
   GOOGLE_OAUTH_NOT_CONFIGURED: [503, "Google sign-in is not configured"],
+  GOOGLE_OAUTH_UNAVAILABLE: [503, "Google sign-in is temporarily unavailable"],
   OAUTH_STATE_INVALID: [400, "Invalid or expired Google sign-in state"],
   OAUTH_CODE_EXCHANGE_FAILED: [400, "Google authorization code exchange failed"],
   GOOGLE_TOKEN_INVALID: [400, "Invalid Google credentials"],

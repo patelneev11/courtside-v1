@@ -272,7 +272,12 @@ export function postgresPublicCourtCompetition(appPool: Pool, secret: string): P
       const { rows: [requester] } = await client.query<{
         playstyle: CandidateRow["playstyle"]; utr: number | null; elo: number | null;
       }>(
-        `SELECT o.playstyle, pp.self_reported_utr::float8 AS utr, pp.courtside_rating::float8 AS elo
+        `SELECT COALESCE(o.playstyle, (
+           SELECT a.playstyle FROM app.clip_analyses a JOIN app.ai_coach_jobs j ON j.id = a.job_id
+           WHERE a.user_id = actor.id AND a.playstyle IS NOT NULL
+             AND j.kind = 'clip_analysis' AND j.status = 'succeeded'
+           ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+         )) AS playstyle, pp.self_reported_utr::float8 AS utr, pp.courtside_rating::float8 AS elo
          FROM (SELECT app.current_user_id() AS id) actor
          LEFT JOIN app.player_profiles pp ON pp.user_id = actor.id
          LEFT JOIN app.public_court_matchmaking_opt_ins o ON o.player_id = actor.id`,

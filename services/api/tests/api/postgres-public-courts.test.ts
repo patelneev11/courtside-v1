@@ -310,6 +310,46 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(await json(await request(target, viewer), 200)).toEqual({ items: [], nextCursor: null });
   });
 
+  it.skipIf(!TEST_COMPETE_SETUP_DATABASE_URL)("ranks by the requester's analysed playstyle when no run asks for one", async () => {
+    const [, app] = instance.pools;
+    const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL, max: 1 });
+    cleanups.push(() => setup.end());
+    await setup.query("SET session_replication_role = replica");
+    const analysed = async (playstyle: string, actor: Awaited<ReturnType<typeof player>>) => {
+      const [consent, clip, job] = [randomUUID(), randomUUID(), randomUUID()];
+      await setup.query("INSERT INTO app.player_profiles (user_id, display_name) VALUES ($1, 'Analysed')", [actor.id]);
+      await setup.query(`INSERT INTO app.consent_records (id, user_id, purpose, policy_version)
+        VALUES ($1, $2, 'video_analysis', '1')`, [consent, actor.id]);
+      await setup.query(`INSERT INTO app.clips (id, user_id, consent_id, storage_key, content_type, size_bytes, status)
+        VALUES ($1::uuid, $2, $3, $1::uuid::text, 'video/mp4', 1024, 'ready')`, [clip, actor.id, consent]);
+      await setup.query(`INSERT INTO app.ai_coach_jobs (id, user_id, clip_id, kind, idempotency_key, deadline_at, status)
+        VALUES ($1::uuid, $2, $3, 'clip_analysis', $1::uuid::text, now() + interval '1 hour', 'succeeded')`, [job, actor.id, clip]);
+      await setup.query(`INSERT INTO app.clip_analyses (job_id, clip_id, user_id, playstyle, summary, hud)
+        VALUES ($1, $2, $3, $4, 'Synthetic fixture', '{}')`, [job, clip, actor.id, playstyle]);
+      return actor;
+    };
+    const park = (await json(await request("/public-courts?city=chicago"), 200)).items
+      .filter(({ id }: PublicCourt) => id !== court.id)[2] as PublicCourt;
+    const requester = await analysed("counterpuncher", await player());
+    const candidates = [await player(), await player(), await player()].sort((a, b) => a.id.localeCompare(b.id));
+    for (const [index, candidate] of candidates.entries()) {
+      await analysed(index === 2 ? "counterpuncher" : "big_server", candidate);
+    }
+    for (const candidate of candidates) {
+      cleanups.push(() => phaseAsUser(app, candidate.id, (client) =>
+        client.query("DELETE FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id])));
+      await json(await request(preferences, candidate, "PUT",
+        { ...defaults, optedIn: true, interestedCourtIds: [park.id], sharePlaystyle: true }), 200);
+    }
+    const ranked = async () => (await json(await request(`/public-courts/${park.id}/matchmaking`, requester), 200)).items
+      .map((item: { playerId: string }) => item.playerId);
+    const ids = candidates.map(({ id }) => id);
+    await expect(ranked()).resolves.toEqual([ids[2], ids[0], ids[1]]);
+
+    await setup.query("UPDATE app.consent_records SET revoked_at = now() WHERE user_id = $1", [requester.id]);
+    await expect(ranked()).resolves.toEqual(ids);
+  });
+
   it("keeps later matchmaking candidates reachable when earlier candidates opt out", async () => {
     const [, app] = instance.pools;
     const viewer = await player();

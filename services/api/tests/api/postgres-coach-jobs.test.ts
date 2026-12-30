@@ -212,6 +212,38 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     usage: { inputTokens: 1, outputTokens: 1, modelCostMicroUsd: 2, videoCostMicroUsd: 1 },
   });
 
+  it.each([500, 499])("persists the measured CV HUD only when its duration %i matches the clip", async (durationMs) => {
+    const now = noon(3);
+    const { owner, jobId } = await admitted(now);
+    const unavailable = { measurementStatus: "unavailable", value: null } as const;
+    const hud: NonNullable<ClipAnalysisResult["hud"]> = {
+      schemaVersion: "cv_v1", durationMs,
+      videoMetadata: { durationMs, fps: 30, width: 640, height: 480, frameCount: 1, supportsByteRanges: true },
+      poseFrames: [{ frameIndex: 0, timestampMs: 0, landmarks: [{ name: "right_wrist", x: 0.25, y: 0.5, confidence: 0.9 }] }],
+      frames: [{ offsetMs: 0, points: [{ landmark: "right_wrist", x: 0.25, y: 0.5 }], angles: [], racketHeadSpeedMps: null }],
+      markers: [], strokePhases: [],
+      biomechanics: {
+        hipRotationDeg: unavailable, shoulderRotationDeg: unavailable, kneeBendDeg: unavailable, elbowExtensionDeg: unavailable,
+        contactPointHeightM: unavailable, tossOffsetM: unavailable, racketHeadSpeedMps: unavailable, kineticChainTiming: unavailable,
+      },
+    };
+    expect((await jobs.claim(jobId, "cv", now, 1000)).kind).toBe("claimed");
+    await jobs.finish(jobId, "cv", { status: "succeeded", result: { ...success, strokes: [], hud } }, now);
+    const { rows } = await service.query(
+      `SELECT timestamp_ms, landmarks FROM app.clip_analysis_frames
+        WHERE analysis_id = (SELECT id FROM app.clip_analyses WHERE job_id = $1)`, [jobId],
+    );
+    if (durationMs === 500) {
+      expect(await coach.feedback(owner, jobId)).toMatchObject({ hud });
+      expect((await service.query("SELECT playstyle FROM app.clip_analyses WHERE job_id = $1", [jobId])).rows)
+        .toEqual([{ playstyle: "all_court" }]);
+      expect(rows).toEqual([{ timestamp_ms: 0, landmarks: [{ joint: "right_wrist", x: 0.25, y: 0.5 }] }]);
+    } else {
+      expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "invalid_result" });
+      expect(rows).toEqual([]);
+    }
+  });
+
   /** Runs the reference worker over a job admitted now, so global caps must not interfere. */
   async function work(analyze: (owner: string) => ClipProvider["analyze"]) {
     const now = Date.now();
@@ -224,7 +256,7 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     await queue.send(JSON.stringify({ jobId }));
     await processDelivery({
       workerId: "worker", store: jobs as CoachWorkerStore as JobStore, queue, retryBackoffMs: 10, onEvent: () => {},
-      provider: { mode: "mock", analyze: analyze(owner) },
+      provider: jobs.providerForWorker({ mode: "mock", analyze: analyze(owner) }),
     }, (await queue.receive())!);
     return { owner, jobId, queue };
   }
@@ -235,6 +267,33 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 3 }]);
     expect(await coach.feedback(owner, jobId)).toMatchObject({ summary: FEEDBACK_TEMPLATES.early_turn });
     expect(queue.size).toBe(0);
+  });
+
+  it.each([
+    ["worker-supplied style", "counterpuncher", "counterpuncher"],
+    ["invalid style", "invalid_style", "serve_and_volley"],
+    ["omitted style", undefined, "serve_and_volley"],
+  ])("persists validated playstyle through the reference worker: %s", async (_case, playstyle, expected) => {
+    const { jobId } = await work(() => async (input) => {
+      const response = await mock.analyze(input);
+      const stroke = success.strokes[0];
+      return { ...response, result: JSON.stringify({
+        feedback: ["early_turn"], playstyle,
+        strokes: [{ ...stroke, type: "serve" }, { ...stroke, type: "volley" }],
+      }) };
+    });
+    expect(await job(jobId)).toMatchObject({ status: "succeeded" });
+    expect((await service.query("SELECT playstyle FROM app.clip_analyses WHERE job_id = $1", [jobId])).rows)
+      .toEqual([{ playstyle: expected }]);
+  });
+
+  it("does not persist a supplied playstyle when the worker rejects the remaining result", async () => {
+    const { jobId } = await work(() => async (input) => ({
+      ...await mock.analyze(input),
+      result: JSON.stringify({ feedback: ["early_turn"], strokes: success.strokes, playstyle: "all_court", unexpected: true }),
+    }));
+    expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "invalid_result" });
+    expect((await service.query("SELECT playstyle FROM app.clip_analyses WHERE job_id = $1", [jobId])).rows).toEqual([]);
   });
 
   it("charges a call to the day and month it started, not when it settled or was swept", async () => {
@@ -314,6 +373,22 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 7 }]);
   });
 
+  it("settles an in-flight call after its clip is purged and metadata is no longer visible", async () => {
+    const now = noon(4);
+    const { owner, jobId } = await admitted(now);
+    const claim = await jobs.claim(jobId, "a", now, 1000);
+    expect(claim).toMatchObject({ kind: "claimed", job: { clip: { sizeBytes: 50, durationMs: 500 } } });
+    if (claim.kind !== "claimed") throw new Error("Job was not claimed");
+    const { uploadId } = claim.job.clip;
+    await jobs.startAttempt(jobId, "a", now);
+    await coach.drop(owner, uploadId, "clip");
+    await service.query("SELECT app.purge_clip($1)", [uploadId]);
+    expect((await service.query("SELECT size_bytes FROM app.clip_upload_metadata($1)", [uploadId])).rows).toEqual([]);
+
+    expect(await jobs.settleCall(jobId, "a", 1, 7, now)).toBe(false);
+    expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 7 }]);
+  });
+
   it("charges an in-flight call that returns no usage after consent withdrawal", async () => {
     const { jobId } = await work((owner) => async (input) => {
       await coach.revoke(owner);
@@ -374,6 +449,13 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await jobs.claim(jobId, "a", noon(5), 1000)).toEqual({ kind: "done" });
     expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "CONSENT_REVOKED" });
     expect(await ledger(jobId)).toEqual([]);
+  });
+
+  it("expires a queued delivery after its processing metadata is no longer visible", async () => {
+    const { jobId } = await admitted(Date.UTC(2024, 0, 1));
+    expect((await service.query("SELECT id FROM app.clip_processing_metadata($1)", [jobId])).rows).toEqual([]);
+    expect(await jobs.claim(jobId, "late", Date.now(), 1000)).toEqual({ kind: "done" });
+    expect(await job(jobId)).toMatchObject({ status: "expired", failure_code: "deadline_exceeded" });
   });
 
   it("expires overdue jobs and charges calls that never settled", async () => {

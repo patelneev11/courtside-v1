@@ -251,8 +251,12 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   }
 }
 
-const UTR_RANGE = 15.5;
+const UTR_RANGE_HUNDREDTHS = 1550;
 const ELO_RANGE = 4000;
+
+function utrHundredths(utr: number | string | null) {
+  return utr === null ? null : Math.round(Number(utr) * 100);
+}
 
 function ratingGap(requester: number | null, candidate: number | null, range: number) {
   if (requester === null || candidate === null || !Number.isFinite(requester) || !Number.isFinite(candidate)) return Number.MAX_VALUE;
@@ -274,6 +278,7 @@ export function postgresPublicCourtCompetition(appPool: Pool, secret: string): P
          LEFT JOIN app.public_court_matchmaking_opt_ins o ON o.player_id = actor.id`,
       );
       const requestedPlaystyle = criteria?.playstyle ?? requester.playstyle;
+      const requesterUtr = utrHundredths(requester.utr);
       const { rows } = await client.query<CandidateRow>(
         `SELECT player_id AS "playerId", display_name AS "displayName", playstyle,
           courtside_rating AS "courtsideRating", self_reported_utr AS "selfReportedUtr"
@@ -288,11 +293,11 @@ export function postgresPublicCourtCompetition(appPool: Pool, secret: string): P
         candidate,
         playstyleTier: requestedPlaystyle === null || candidate.playstyle === requestedPlaystyle ? 0 : candidate.playstyle === null ? 2 : 1,
         // Compare like-for-like first, then express each gap as a fraction of its own rating scale.
-        distance: Math.min(ratingGap(requester.utr, candidate.selfReportedUtr === null ? null : Number(candidate.selfReportedUtr), UTR_RANGE),
+        distance: Math.min(ratingGap(requesterUtr, utrHundredths(candidate.selfReportedUtr), UTR_RANGE_HUNDREDTHS),
           ratingGap(requester.elo, candidate.courtsideRating, ELO_RANGE)),
       }));
       const result = paginate(ranked, ({ playstyleTier, distance, candidate }) => [playstyleTier, distance, candidate.playerId],
-        1, ["park-partners-by-fit-v2", actorId, courtId, runId, criteria, requestedPlaystyle, requester.utr, requester.elo], page);
+        1, ["park-partners-by-fit-v3", actorId, courtId, runId, criteria, requestedPlaystyle, requesterUtr, requester.elo], page);
       return { items: result.items.map(({ candidate: { courtsideRating, selfReportedUtr, ...candidate } }) => ({
         ...candidate, ...(courtsideRating !== null && { courtsideRating }),
         ...(selfReportedUtr !== null && { selfReportedUtr: Number(selfReportedUtr) }),

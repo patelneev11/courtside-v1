@@ -409,4 +409,28 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     const second = await json(await request(`${path}/matchmaking?limit=1&cursor=${first.nextCursor}`, viewer), 200);
     expect(second.items).toMatchObject([{ playerId: farther.id }]);
   });
+
+  it("breaks equal UTR gaps by player ID across pages", async () => {
+    const [, app, service] = instance.pools;
+    const viewer = await player();
+    const directory = await json(await request("/public-courts?city=chicago"), 200);
+    const otherCourt = (directory.items as PublicCourt[]).find(({ id }) => id !== court.id)!;
+    const target = `/public-courts/${otherCourt.id}/matchmaking`;
+    const [lowerId, higherId] = (await Promise.all([player(), player()]))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    for (const [actor, utr] of [[viewer, 6.3], [lowerId, 6.4], [higherId, 6.2]] as const) {
+      await service.query("INSERT INTO app.player_profiles (user_id, display_name, self_reported_utr) VALUES ($1, 'Player', $2)",
+        [actor.id, utr]);
+    }
+    const interested = { ...defaults, optedIn: true, interestedCourtIds: [otherCourt.id], shareRating: "self_reported_utr" };
+    for (const candidate of [lowerId, higherId]) {
+      await json(await request(preferences, candidate, "PUT", interested), 200);
+      cleanups.push(() => phaseAsUser(app, candidate.id, (client) =>
+        client.query("DELETE FROM app.public_court_matchmaking_opt_ins WHERE player_id = $1", [candidate.id])));
+    }
+    const first = await json(await request(`${target}?limit=1`, viewer), 200);
+    expect(first.items).toMatchObject([{ playerId: lowerId.id }]);
+    const second = await json(await request(`${target}?limit=1&cursor=${first.nextCursor}`, viewer), 200);
+    expect(second.items).toMatchObject([{ playerId: higherId.id }]);
+  });
 });

@@ -23,6 +23,31 @@ async function box(read: ClipReader, type: string, from: number, to: number) {
   }
 }
 
+const brands = new Set(["mp41", "mp42", "isom", "iso2", "avc1", "M4V ", "qt  "]);
+
+async function knownBrand(read: ClipReader) {
+  const head = await read(0, 256);
+  if (tag(head, 4) !== "ftyp") return false;
+  const end = Math.min(view(head).getUint32(0), head.length);
+  // The major brand, then the compatible brands after the four-byte minor version.
+  for (let at = 8; at + 4 <= end; at += at === 8 ? 8 : 4) if (brands.has(tag(head, at))) return true;
+  return false;
+}
+
+async function movieHasVideo(read: ClipReader, size: number) {
+  const movie = await box(read, "moov", 0, size);
+  let offset = movie?.from ?? 0;
+  for (let count = 0; movie && count < maxElements; count++) {
+    const track = await box(read, "trak", offset, movie.to);
+    if (!track) break;
+    const media = await box(read, "mdia", track.from, track.to);
+    const handler = media && await box(read, "hdlr", media.from, media.to);
+    if (handler && tag(await read(handler.from, 12), 8) === "vide") return true;
+    offset = track.to;
+  }
+  return false;
+}
+
 async function movieDuration(read: ClipReader, size: number) {
   const movie = await box(read, "moov", 0, size);
   const head = movie && await box(read, "mvhd", movie.from, movie.to);
@@ -65,6 +90,28 @@ async function element(read: ClipReader, id: number, from: number, to: number) {
   }
 }
 
+async function isWebm(read: ClipReader, size: number) {
+  const header = await element(read, 0x1a45dfa3, 0, size);
+  const docType = header && await element(read, 0x4282, header.from, header.to);
+  if (!docType || docType.to - docType.from > 16) return false;
+  // Matroska shares the EBML header; only the DocType tells them apart.
+  return String.fromCharCode(...await read(docType.from, docType.to - docType.from)).replace(/\0+$/, "") === "webm";
+}
+
+async function webmHasVideo(read: ClipReader, size: number) {
+  const segment = await element(read, 0x18538067, 0, size);
+  const tracks = segment && await element(read, 0x1654ae6b, segment.from, segment.to);
+  let offset = tracks?.from ?? 0;
+  for (let count = 0; tracks && count < maxElements; count++) {
+    const entry = await element(read, 0xae, offset, tracks.to);
+    if (!entry) break;
+    const type = await element(read, 0x83, entry.from, entry.to);
+    if (type && (await read(type.from, 1))[0] === 1) return true;
+    offset = entry.to;
+  }
+  return false;
+}
+
 async function webmDuration(read: ClipReader, size: number) {
   const segment = await element(read, 0x18538067, 0, size);
   const info = segment && await element(read, 0x1549a966, segment.from, segment.to);
@@ -79,13 +126,15 @@ async function webmDuration(read: ClipReader, size: number) {
   return (value * unit) / 1_000_000;
 }
 
-/** Undefined when the container isn't one we accept or states no finite, positive duration. */
+/** Undefined unless it's an MP4, MOV or WebM with a video track and a finite, positive duration. */
 export async function inspectClip(read: ClipReader, size: number): Promise<ClipFacts | undefined> {
   const head = await read(0, 12);
   if (head.length < 12) return;
   const container = view(head).getUint32(0) === 0x1a45dfa3 ? "webm"
-    : ["ftyp", "moov", "mdat", "wide", "free"].includes(tag(head, 4)) ? "mp4" : undefined;
+    : tag(head, 4) === "ftyp" ? "mp4" : undefined;
   if (!container) return;
+  if (!await (container === "webm" ? isWebm : knownBrand)(read, size)) return;
+  if (!await (container === "webm" ? webmHasVideo : movieHasVideo)(read, size)) return;
   const durationMs = await (container === "webm" ? webmDuration : movieDuration)(read, size);
   return durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0 ? { container, durationMs } : undefined;
 }

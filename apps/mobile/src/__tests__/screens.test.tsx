@@ -85,6 +85,12 @@ function fillBirthDate(value: string) {
 function chooseRole(selected: "player" | "coach") {
   fireEvent.click(role(new RegExp(`I'm a ${selected}`)));
   fireEvent.click(button("Continue"));
+  acceptTerms();
+}
+
+function acceptTerms() {
+  const box = screen.queryByRole("checkbox", { name: "I accept the Terms and Privacy Policy" });
+  if (box?.getAttribute("aria-checked") === "false") fireEvent.click(box);
 }
 
 async function openRoleSelection() {
@@ -99,6 +105,7 @@ async function openForm(action: "Create account" | "Sign in", selected: "player"
 }
 
 beforeEach(() => {
+  vi.stubEnv("EXPO_PUBLIC_TERMS_VERSION", "2026-12-v1");
   vi.mocked(readAccessToken).mockResolvedValue(null);
   vi.mocked(clearAccessToken).mockResolvedValue(undefined);
   vi.mocked(storeAccessToken).mockResolvedValue(undefined);
@@ -113,6 +120,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
@@ -186,6 +194,26 @@ describe("mobile authentication", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("button", { name: "Create account" })).toBeTruthy();
     expect(clearAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it("submits sign-up only once the displayed Terms version is accepted", async () => {
+    await openForm("Create account");
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(dateOfBirth);
+    expect(screen.getByText("Terms of Service and Privacy Policy, version 2026-12-v1.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(button("Create account").getAttribute("aria-disabled")).toBe("true");
+    pressEnter("Year");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps sign-up closed when no Terms version is configured", async () => {
+    vi.stubEnv("EXPO_PUBLIC_TERMS_VERSION", "");
+    await openForm("Create account");
+    expect(screen.getByText(/until the Terms of Service are published/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(button("Create account").getAttribute("aria-disabled")).toBe("true");
   });
 
   it("validates an empty sign-up, focuses the email and revalidates subsequent edits", async () => {
@@ -398,6 +426,7 @@ describe("mobile authentication", () => {
     fill("Email", account.email);
     fill("Password", password);
     fillBirthDate(dateOfBirth);
+    acceptTerms();
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
     fireEvent.click(button("Create account"));
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({

@@ -1,5 +1,5 @@
 import { apiRequest, ApiError } from "./client";
-import { listChicagoDirectory } from "./chicago-directory";
+import { coarse, listChicagoDirectory } from "./chicago-directory";
 
 export type SurfaceCondition = "dry" | "damp" | "wet" | "unplayable";
 export type Crowdedness = "empty" | "light" | "moderate" | "busy" | "full";
@@ -17,10 +17,6 @@ export type PublicCourt = {
   maxGroupRunPlayers: number | null; liveStatus: LiveStatus | null;
 };
 export type City = { citySlug: string; city: string; cityStatus: "active" | "coming_soon" | "planned" };
-export type Observation = {
-  openCourts: number; waitMinutes: number; surfaceCondition: SurfaceCondition; courtIssues: CourtIssue[];
-  crowdedness: Crowdedness; note?: string;
-};
 export type RunFormat = "singles" | "doubles" | "group";
 export type CourtRun = {
   id: string; format: RunFormat; maxPlayers: number; startsAt: string; endsAt: string;
@@ -56,16 +52,10 @@ export async function listCourts(token: string, citySlug: string, live: boolean)
   do {
     const query: string = `city=${encodeURIComponent(citySlug)}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
     const { data }: { data: Page<PublicCourt> } = await apiRequest<Page<PublicCourt>>(`/public-courts?${query}`, { token });
-    courts.push(...data.items);
+    courts.push(...data.items.map((item) => ({ ...item, lat: coarse(item.lat), lng: coarse(item.lng) })));
     cursor = data.nextCursor;
   } while (cursor);
   return courts;
-}
-
-export async function checkIn(token: string, courtId: string, report: Observation, proximity: { lat: number; lng: number }, idempotencyKey: string) {
-  return (await apiRequest<{ liveStatus: LiveStatus | null }>(`${court(courtId)}/check-ins`, {
-    token, method: "POST", body: { ...report, proximityConsent: true, proximity }, idempotencyKey,
-  })).data.liveStatus;
 }
 
 export async function listRuns(token: string, courtId: string) {

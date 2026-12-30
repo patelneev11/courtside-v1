@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import { Alert, Button, Card, Icon, Text, useTheme } from "@courtside/ui/native";
+import { Alert, Button, Card, Text, useTheme } from "@courtside/ui/native";
 import { minTouchTarget, radii, spacing } from "@courtside/ui/tokens";
 import { ApiError, finishPendingLogout, type BearerLogin, type SignUpRole } from "../api/auth";
 import { completeGoogle, exchangeGoogle, type PendingGoogle } from "../api/google";
 import { expectCookieSession } from "../api/session-storage";
-import { nativeGoogleCredential, nativeGoogleReady, startWebGoogle, webGoogleReturn, type GoogleCredential } from "../auth/google-oauth";
+import { cancelNativeGoogle, nativeGoogleCredential, nativeGoogleReady, startWebGoogle, webGoogleReturn, type GoogleCredential } from "../auth/google-oauth";
 import { AuthInput } from "./AuthInput";
+import { activeTermsVersion, TermsAcceptance } from "./TermsAcceptance";
 import { authErrorMessage, ageDenial, birthDateError, birthDateHelp } from "./auth-form";
 
 const unavailable = "Google sign-in isn't available yet. Use your email and password.";
@@ -16,6 +17,19 @@ const pendingKey = "courtside.google.pending";
 const forgetPending = () => {
   if (Platform.OS !== "web") void SecureStore.deleteItemAsync(pendingKey).catch(() => undefined);
 };
+// The API has no endpoint that clears its pending cookie, so a discarded web registration is refused here too.
+const discardedKey = "courtside.google.discarded";
+function markDiscarded(discarded: boolean) {
+  if (Platform.OS !== "web") return;
+  try {
+    if (discarded) window.localStorage.setItem(discardedKey, "1");
+    else window.localStorage.removeItem(discardedKey);
+  } catch { /* storage blocked: the cookie still expires on its own */ }
+}
+const wasDiscarded = () => {
+  try { return !!window.localStorage.getItem(discardedKey); } catch { return false; }
+};
+const abandonPending = () => { forgetPending(); markDiscarded(true); };
 const expired = "That Google sign-in expired. Start again with Continue with Google.";
 
 function message(error: unknown) {
@@ -35,8 +49,6 @@ function message(error: unknown) {
 /** Web has no pending token or prefill: both stay in the API's HttpOnly cookie. */
 type Pending = Partial<Omit<PendingGoogle, "pendingToken">>;
 
-const activeTermsVersion = () => process.env.EXPO_PUBLIC_TERMS_VERSION?.trim();
-
 function Registration({ pending, onDone, onDiscard, onCancel }: {
   pending: Pending; onDone: (login: BearerLogin) => Promise<void>; onDiscard: (error: ApiError) => void; onCancel: () => void;
 }) {
@@ -55,6 +67,11 @@ function Registration({ pending, onDone, onDiscard, onCancel }: {
     if (problem) return;
     const denial = ageDenial(dateOfBirth, role);
     if (denial) {
+      // On web only the server can clear its pending cookie, which it does when it refuses the date.
+      if (Platform.OS === "web") {
+        setBusy(true);
+        await completeGoogle({ role, dateOfBirth }).catch(() => undefined);
+      }
       onDiscard(new ApiError(403, denial, failed));
       return;
     }
@@ -90,15 +107,7 @@ function Registration({ pending, onDone, onDiscard, onCancel }: {
         </View>
         <AuthInput label="Date of birth (YYYY-MM-DD)" placeholder="YYYY-MM-DD" value={dateOfBirth} onChangeText={setDateOfBirth} disabled={busy} />
         <Text variant="caption">{birthDateHelp}</Text>
-        {!!termsVersion && <Text variant="caption">Terms of Service and Privacy Policy, version {termsVersion}.</Text>}
-        <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: accepted }} aria-checked={accepted}
-          accessibilityLabel="I accept the Terms and Privacy Policy" onPress={() => setAccepted(!accepted)}
-          style={{ minHeight: minTouchTarget, flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
-          <View style={{ width: 24, height: 24, borderWidth: 2, borderRadius: radii.control, borderColor: theme.primary, alignItems: "center", justifyContent: "center" }}>
-            {accepted && <Icon name="check" size={16} color={theme.primary} />}
-          </View>
-          <Text>I accept the Terms and Privacy Policy</Text>
-        </Pressable>
+        <TermsAcceptance version={termsVersion} accepted={accepted} onChange={setAccepted} />
         {error && <Alert variant="error">{error}</Alert>}
         <Button size="lg" loading={busy} onPress={() => void create()}>Create account</Button>
         <Button variant="ghost" disabled={busy} onPress={onCancel}>Cancel</Button>
@@ -107,18 +116,28 @@ function Registration({ pending, onDone, onDiscard, onCancel }: {
   );
 }
 
-export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise<void>, onAgeBlocked: () => void) {
+export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise<void>, onAgeBlocked: () => void, ageBlocked: boolean) {
   const [pending, setPending] = useState<Pending>();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
   const authenticated = useRef(onAuthenticated);
   authenticated.current = onAuthenticated;
 
-  const finish = useCallback(async (credential: GoogleCredential) => {
+  // Bumped when the screen goes away, so a late answer neither signs in nor stores a token.
+  const run = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; run.current++; cancelNativeGoogle(); };
+  }, []);
+
+  const finish = useCallback(async (credential: GoogleCredential, wanted: () => boolean) => {
     const result = await exchangeGoogle(credential);
+    if (!wanted()) return;
     if (!("status" in result)) return authenticated.current(result);
     const { pendingToken, ...rest } = result;
     await SecureStore.setItemAsync(pendingKey, pendingToken);
+    if (!wanted()) return forgetPending();
     setPending(rest);
   }, []);
 
@@ -126,7 +145,7 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
     // A token left by a registration this screen no longer holds is useless.
     forgetPending();
     const returned = webGoogleReturn();
-    if (returned?.registration) {
+    if (returned?.registration && !ageBlocked && !wasDiscarded()) {
       expectCookieSession();
       setPending({});
     } else if (returned?.error) {
@@ -137,18 +156,21 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
   // The pending registration and its prefill are dropped as soon as the server would refuse them.
   useEffect(() => {
     if (!pending?.expiresAt) return;
-    const timer = setTimeout(() => { forgetPending(); setPending(undefined); setNotice(expired); }, Math.min(Date.parse(pending.expiresAt) - Date.now(), 2 ** 31 - 1));
+    const timer = setTimeout(() => { abandonPending(); setPending(undefined); setNotice(expired); }, Math.min(Date.parse(pending.expiresAt) - Date.now(), 2 ** 31 - 1));
     return () => clearTimeout(timer);
   }, [pending]);
 
   function discard(error: ApiError) {
-    forgetPending();
+    abandonPending();
     setPending(undefined);
     if (error.code === "AGE_INELIGIBLE") onAgeBlocked();
     else setNotice(message(error));
   }
 
   async function start() {
+    if (ageBlocked) return;
+    const id = ++run.current;
+    const wanted = () => run.current === id;
     setNotice(undefined);
     setBusy(true);
     try {
@@ -158,18 +180,20 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
           setBusy(false);
           return;
         }
+        if (!wanted()) return;
+        markDiscarded(false);
         expectCookieSession();
         // The page is leaving for Google, so the button stays busy.
-        if (await startWebGoogle()) return;
+        if (await startWebGoogle(wanted)) return;
         setNotice(unavailable);
       } else if (!nativeGoogleReady()) {
         setNotice(unavailable);
       } else {
-        const credential = await nativeGoogleCredential();
-        if (credential) await finish(credential);
+        const credential = await nativeGoogleCredential(wanted);
+        if (credential && wanted()) await finish(credential, wanted);
       }
     } catch (error) {
-      setNotice(message(error));
+      if (wanted()) setNotice(message(error));
     }
     setBusy(false);
   }
@@ -177,7 +201,10 @@ export function useGoogleSignIn(onAuthenticated: (login: BearerLogin) => Promise
   return {
     busy, notice, start: () => void start(),
     registration: pending && <Registration pending={pending} onDiscard={discard}
-      onDone={async (login) => { forgetPending(); await onAuthenticated(login); }}
-      onCancel={() => { forgetPending(); setPending(undefined); }} />,
+      onDone={async (login) => {
+        forgetPending();
+        if (mounted.current) await onAuthenticated(login);
+      }}
+      onCancel={() => { abandonPending(); setPending(undefined); }} />,
   };
 }

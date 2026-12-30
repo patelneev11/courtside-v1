@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Linking, Platform, View } from "react-native";
+import { useCallback, useState } from "react";
+import { Linking, View } from "react-native";
 import { Badge, Button, Input, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
-import { checkIn, createRun, joinRun, leaveRun, listPartners, listRuns,
-  type CourtRun, type Crowdedness, type CourtIssue, type LiveStatus, type PublicCourt, type RunFormat, type SurfaceCondition } from "../../api/public-courts";
+import { createRun, joinRun, leaveRun, listPartners, listRuns,
+  type CourtRun, type LiveStatus, type PublicCourt, type RunFormat } from "../../api/public-courts";
 import { Progress } from "../../design/components";
 import { Card } from "../../design/glass";
 import { bookingKey } from "../booking-attempt";
@@ -29,72 +29,6 @@ function Choices<T extends string>({ label, options, value, onChange }: {
             accessibilityLabel={`${label}: ${words(option)}${selected ? ", selected" : ""}`}>{words(option)}</Button>;
         })}
       </View>
-    </View>
-  );
-}
-
-const coarse = (value: number) => Math.round(value * 100) / 100;
-
-function position() {
-  return new Promise<{ lat: number; lng: number }>((resolve, reject) => navigator.geolocation.getCurrentPosition(
-    ({ coords }) => resolve({ lat: coarse(coords.latitude), lng: coarse(coords.longitude) }), reject,
-    { enableHighAccuracy: false, timeout: 10_000 }));
-}
-
-function CheckInForm({ token, court, onSaved }: { token: string; court: PublicCourt; onSaved: (status: LiveStatus | null) => void }) {
-  const [open, setOpen] = useState(false);
-  const [openCourts, setOpenCourts] = useState("");
-  const [wait, setWait] = useState("");
-  const [condition, setCondition] = useState<SurfaceCondition>();
-  const [crowd, setCrowd] = useState<Crowdedness>();
-  const [issues, setIssues] = useState<CourtIssue[]>([]);
-  const [message, setMessage] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  // Bumped on cancel and unmount, so a location that arrives late is never sent.
-  const attempts = useRef(0);
-  useEffect(() => () => { attempts.current++; }, []);
-  // The proximity check needs device location, which the native apps don't have a module for yet.
-  if (Platform.OS !== "web") return <Text variant="caption">Check in from Courtside on the web. In-app check-ins are coming.</Text>;
-  if (!open) return <>
-    {message && <View accessibilityLiveRegion="polite"><Text>{message}</Text></View>}
-    <Button variant="secondary" onPress={() => { setOpen(true); setMessage(undefined); }}>Check in</Button>
-  </>;
-  const count = Number(openCourts), minutes = Number(wait);
-  const ready = openCourts !== "" && Number.isInteger(count) && count >= 0 && count <= court.courtCount &&
-    wait !== "" && Number.isInteger(minutes) && minutes >= 0 && !!condition && !!crowd;
-
-  async function submit() {
-    setBusy(true);
-    setMessage(undefined);
-    const attempt = ++attempts.current;
-    try {
-      const proximity = await position();
-      if (attempt !== attempts.current) return;
-      const status = await checkIn(token, court.id, { openCourts: count, waitMinutes: minutes, surfaceCondition: condition!,
-        crowdedness: crowd!, courtIssues: issues }, proximity, bookingKey());
-      onSaved(status);
-      setOpen(false);
-      setMessage("Check-in saved.");
-    } catch (error) {
-      if (attempt !== attempts.current) return;
-      setMessage(code(error) ? (error as Error).message : "We need your location once to confirm you're near the park.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <View style={{ gap: spacing.md }}>
-      <Input label={`Open courts (0 to ${court.courtCount})`} value={openCourts} onChangeText={setOpenCourts} />
-      <Input label="Wait in minutes" value={wait} onChangeText={setWait} />
-      <Choices label="Surface" options={["dry", "damp", "wet", "unplayable"] as const} value={condition} onChange={setCondition} />
-      <Choices label="Crowd" options={["empty", "light", "moderate", "busy", "full"] as const} value={crowd} onChange={setCrowd} />
-      <Choices label="Issues" options={["cracked", "nets_damaged", "nets_missing", "lights_out", "standing_water"] as const} value={issues}
-        onChange={(issue) => setIssues(issues.includes(issue) ? issues.filter((item) => item !== issue) : [...issues, issue])} />
-      <Text variant="caption">Submitting shares your location once, rounded to about 1 km, to confirm you're nearby. It isn't stored.</Text>
-      {message && <View accessibilityRole="alert"><Text>{message}</Text></View>}
-      <Button disabled={!ready || busy} onPress={submit}>Share location and submit</Button>
-      <Button variant="ghost" onPress={() => { attempts.current++; setBusy(false); setOpen(false); }}>Cancel</Button>
     </View>
   );
 }
@@ -205,16 +139,17 @@ function Partners({ token, court, players }: { token: string; court: PublicCourt
   );
 }
 
-export function CourtDetail({ token, court, live, eligible, players, onStatus, onClose }: {
+export function CourtDetail({ token, court, live, eligible, players, onClose, city }: {
+  city: string;
   token: string; court: PublicCourt; live: boolean; eligible: boolean; players: PlayerFilters;
-  onStatus: (status: LiveStatus | null) => void; onClose: () => void;
+  onClose: () => void;
 }) {
   return (
     <Card>
       <View style={{ gap: spacing.md }}>
         <Text variant="heading">{court.parkName}</Text>
         <Text>{[court.neighborhood, courtCount(court.courtCount), "Chicago Park District"].filter(Boolean).join(" · ")}</Text>
-        <Button onPress={() => void Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${court.lat},${court.lng}`)}>Get directions</Button>
+        <Button onPress={() => void Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${court.parkName}, ${city}`)}`)}>Get directions</Button>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
           {badges(court).map((badge) => <Badge key={badge} variant="neutral">{badge}</Badge>)}
         </View>
@@ -226,8 +161,9 @@ export function CourtDetail({ token, court, live, eligible, players, onStatus, o
         </View>
         {live ? <>
           <Conditions status={court.liveStatus} court={court} />
+          <Text variant="caption">Check-ins need an approximate location that Courtside can't guarantee yet.</Text>
+          {!eligible && <Text variant="caption">Sessions and hitting partners are for verified adults.</Text>}
           {eligible && <>
-            <CheckInForm token={token} court={court} onSaved={onStatus} />
             <Sessions token={token} court={court} />
             <Partners token={token} court={court} players={players} />
           </>}

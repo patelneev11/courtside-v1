@@ -21,7 +21,9 @@ export async function exchangeGoogle(credential: GoogleCredential): Promise<Bear
   if (pending?.status !== "pending_registration" || typeof pending.pendingToken !== "string" || typeof pending.prefill?.email !== "string") {
     throw new ApiError(response.status, "INVALID_SESSION", "Invalid pending registration response.");
   }
-  return pending;
+  // Without a readable expiry the pending credential is only kept briefly.
+  return Number.isFinite(Date.parse(pending.expiresAt)) ? pending
+    : { ...pending, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() };
 }
 
 /** Without a `pendingToken` this is the web flow, where the pending registration lives in a cookie. */

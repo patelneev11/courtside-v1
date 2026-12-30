@@ -17,6 +17,7 @@ import { emailError, passwordError, useAuthForm } from "./auth-form";
 type Props = {
   initialEmail: string;
   onAgeBlocked: () => void;
+  ageBlocked?: boolean;
   accountCreated: boolean;
   sessionExpired?: boolean;
   onAuthenticated: (login: BearerLogin) => Promise<void>;
@@ -52,7 +53,7 @@ function Hero({ resting, still, busy, scene }: { resting: boolean; still: boolea
   );
 }
 
-export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onAuthenticated, onAgeBlocked, onSwitch }: Props) {
+export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onAuthenticated, onAgeBlocked, ageBlocked = false, onSwitch }: Props) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [inputFocused, setInputFocused] = useState(false);
@@ -65,7 +66,7 @@ export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onA
   const scene = useRef<CourtHandle>(null);
   const emailInput = useRef<TextInput>(null);
   const passwordInput = useRef<TextInput>(null);
-  const google = useGoogleSignIn(onAuthenticated, onAgeBlocked);
+  const google = useGoogleSignIn(onAuthenticated, onAgeBlocked, ageBlocked);
   const { loading, error, fields, editField, submit } = useAuthForm((field) => {
     (field === "password" ? passwordInput : emailInput).current?.focus();
   });
@@ -107,13 +108,15 @@ export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onA
             {error ? <Alert variant="error">{error}</Alert> : accountCreated && (
               <Alert variant="success">Account created. Sign in to continue.</Alert>
             )}
-            <Pressable accessibilityRole="button" accessibilityLabel="Continue with Google" accessibilityState={{ disabled: busy, busy: google.busy }}
-              disabled={busy} onPress={google.start}
-              style={({ pressed }) => ({ minHeight: 52, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: field,
-                flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12, transform: [{ scale: pressed ? 0.985 : 1 }] })}>
-              <Image source={googleMark} style={{ width: 20, height: 20 }} />
-              <Text style={[inter(600), { fontSize: 16, lineHeight: 24, color: colors.ink }]}>{google.busy ? "Connecting to Google…" : "Continue with Google"}</Text>
-            </Pressable>
+            {!ageBlocked && (
+              <Pressable accessibilityRole="button" accessibilityLabel="Continue with Google" accessibilityState={{ disabled: busy, busy: google.busy }}
+                disabled={busy} onPress={google.start}
+                style={({ pressed }) => ({ minHeight: 52, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: field,
+                  flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12, transform: [{ scale: pressed ? 0.985 : 1 }] })}>
+                <Image source={googleMark} style={{ width: 20, height: 20 }} />
+                <Text style={[inter(600), { fontSize: 16, lineHeight: 24, color: colors.ink }]}>{google.busy ? "Connecting to Google…" : "Continue with Google"}</Text>
+              </Pressable>
+            )}
             {google.notice && <View style={{ marginTop: spacing.sm }}><Alert variant="info">{google.notice}</Alert></View>}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginVertical: 20 }}>
               <View style={{ flex: 1, height: 1, backgroundColor: colors.border, opacity: 0.4 }} />

@@ -12,6 +12,8 @@ type NativeGoogleAuth = {
   getIdToken: (serverClientId: string, nonce: string) => Promise<string | null>;
   /** iOS ASWebAuthenticationSession. */
   authorize: (url: string, callbackScheme: string) => Promise<string | null>;
+  /** Closes whichever sheet is open. */
+  cancel?: () => Promise<void>;
 };
 const nativeAuth = () =>
   (globalThis as { expo?: { modules?: { CourtsideGoogleAuth?: NativeGoogleAuth } } }).expo?.modules?.CourtsideGoogleAuth;
@@ -31,12 +33,15 @@ function random() {
   return next() + next();
 }
 
-/** Signs in with Google on a device. Resolves null when the person backs out. */
-export async function nativeGoogleCredential(): Promise<GoogleCredential | null> {
+export const cancelNativeGoogle = () => void nativeAuth()?.cancel?.().catch(() => undefined);
+
+/** Signs in with Google on a device. Resolves null when the person backs out or the screen is gone. */
+export async function nativeGoogleCredential(wanted: () => boolean): Promise<GoogleCredential | null> {
   const id = clientId(), native = nativeAuth();
   if (!id || !native) return null;
   if (Platform.OS === "android") {
     const { nonce } = await startGoogleMobile("android", "id_token");
+    if (!wanted()) return null;
     const idToken = await native.getIdToken(id, nonce);
     return idToken ? { platform: "android", mode: "id_token", idToken, nonce } : null;
   }
@@ -46,6 +51,7 @@ export async function nativeGoogleCredential(): Promise<GoogleCredential | null>
   const state = random(), codeVerifier = random();
   const query = new URLSearchParams({ client_id: id, redirect_uri: redirectUri, response_type: "code",
     scope: "openid email profile", state, nonce, code_challenge: sha256Base64Url(codeVerifier), code_challenge_method: "S256" });
+  if (!wanted()) return null;
   const callback = await native.authorize(`https://accounts.google.com/o/oauth2/v2/auth?${query}`, scheme);
   if (!callback) return null;
   const [target, search = ""] = callback.split("#")[0].split(/\?(.*)/s);
@@ -61,12 +67,12 @@ export async function nativeGoogleCredential(): Promise<GoogleCredential | null>
 }
 
 /** Web: the API runs the whole OAuth exchange and returns here with a session cookie. */
-export async function startWebGoogle() {
+export async function startWebGoogle(wanted: () => boolean) {
   const url = `${apiBase()}/api/v1/auth/google/start?returnTo=%2F`;
   // A navigation would show a server without Google as raw JSON, so ask first.
   const probe = await fetch(url, { redirect: "manual", credentials: "include" });
   if (probe.type !== "opaqueredirect" && !probe.ok) return false;
-  window.location.assign(url);
+  if (wanted()) window.location.assign(url);
   return true;
 }
 

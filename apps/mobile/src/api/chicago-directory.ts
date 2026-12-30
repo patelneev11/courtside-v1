@@ -16,8 +16,8 @@ export function parkName(raw: string) {
     .replace(/'S\b/g, "'s").replace(/\bMc([a-z])/g, (_, letter) => "Mc" + letter.toUpperCase());
 }
 
-/** Parks are public venues: about 11 m keeps neighbours apart. ADR 0012's two decimals are for a person's location. */
-const facility = (value: number) => Math.round(value * 10_000) / 10_000;
+/** ADR 0012 precision for every park coordinate: two decimals, about 1 km. */
+export const coarse = (value: number) => Math.round(value * 100) / 100;
 
 export function groupParks(rows: Row[]): PublicCourt[] {
   const parks = new Map<string, PublicCourt>();
@@ -27,7 +27,7 @@ export function groupParks(rows: Row[]): PublicCourt[] {
     const id = row.park_no ?? row.park;
     const park = parks.get(id);
     if (park) park.courtCount += 1;
-    else parks.set(id, { id, parkName: parkName(row.park), courtCount: 1, lat: facility(lat), lng: facility(lng), neighborhood: null, surface: null,
+    else parks.set(id, { id, parkName: parkName(row.park), courtCount: 1, lat: coarse(lat), lng: coarse(lng), neighborhood: null, surface: null,
       venueType: null, lit: null, lightsOffLocalTime: null, access: null, maxGroupRunPlayers: null, liveStatus: null });
   }
   return [...parks.values()].sort((a, b) => a.parkName.localeCompare(b.parkName));

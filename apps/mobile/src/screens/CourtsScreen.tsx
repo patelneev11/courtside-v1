@@ -37,7 +37,6 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
   const visible = (court: PublicCourt, text: string, chosen: CourtFilters) =>
     `${court.parkName} ${court.neighborhood ?? ""}`.toLowerCase().includes(text) && matchesCourt(court, chosen);
   const matches = courts.data?.filter((court) => visible(court, query, filters)) ?? [];
-  // A check-in can move the open park out of the filters; it stays open until the player changes them.
   const selected = courts.data?.find((court) => court.id === selectedId);
 
   function narrow(text: string, chosen: CourtFilters) {
@@ -69,9 +68,8 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
         <Input label="Near Elo (±150)" value={players.elo} onChangeText={(elo) => onPlayers({ ...players, elo })} />
         <Text variant="caption">Pick a park to see its players.</Text>
       </View>}
-      {selected && <CourtDetail key={selected.id} token={token} court={selected} live={live} eligible={eligible}
-        players={players} onClose={() => setSelectedId(undefined)}
-        onStatus={(liveStatus) => courts.replace(courts.data!.map((court) => court.id === selected.id ? { ...court, liveStatus } : court))} />}
+      {selected && <CourtDetail city={city.city} key={selected.id} token={token} court={selected} live={live} eligible={eligible}
+        players={players} onClose={() => setSelectedId(undefined)} />}
       {!matches.length && <>
         <Text>No courts match that search.</Text>
         <Button variant="secondary" onPress={() => { setSearch(""); setFilters({}); }}>Clear search and filters</Button>

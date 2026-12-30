@@ -3,6 +3,7 @@ import ExpoModulesCore
 
 public class CourtsideGoogleAuthModule: Module {
   private var session: ASWebAuthenticationSession?
+  private var waiting: Promise?
   private let presenter = Presenter()
 
   public func definition() -> ModuleDefinition {
@@ -12,6 +13,7 @@ public class CourtsideGoogleAuthModule: Module {
     AsyncFunction("authorize") { (url: URL, callbackScheme: String, promise: Promise) in
       let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] callback, error in
         self?.session = nil
+        self?.waiting = nil
         if let callback {
           promise.resolve(callback.absoluteString)
         } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
@@ -22,10 +24,20 @@ public class CourtsideGoogleAuthModule: Module {
       }
       session.presentationContextProvider = self.presenter
       self.session = session
+      self.waiting = promise
       if !session.start() {
         self.session = nil
+        self.waiting = nil
         promise.reject("ERR_GOOGLE_AUTH", "Google sign-in could not open")
       }
+    }.runOnQueue(.main)
+
+    // A cancelled session never calls back, so its promise is settled here.
+    AsyncFunction("cancel") {
+      self.session?.cancel()
+      self.session = nil
+      self.waiting?.resolve(nil)
+      self.waiting = nil
     }.runOnQueue(.main)
   }
 }

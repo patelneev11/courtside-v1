@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
@@ -8,6 +8,8 @@ import { Card } from "../design/glass";
 import { Widget } from "../design/motion";
 import { groupParks, parkName } from "../api/chicago-directory";
 import { ChallengeScreen } from "../screens/ChallengeScreen";
+import { listCourts } from "../api/public-courts";
+import { CityMap } from "../screens/courts/CityMap";
 import { CourtsScreen } from "../screens/CourtsScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { HudOverlay, swingPath, videoRect } from "../screens/HudOverlay";
@@ -82,10 +84,10 @@ it("groups city court rows into parks", () => {
   expect(parkName("HAMILTON (ALEXANDER)")).toBe("Alexander Hamilton");
   expect(["ASHE (ARTHUR) BEACH", "BELL (GEORGE,JR.)", "MCKINLEY (WILLIAM)"].map(parkName)).toEqual(["Arthur Ashe Beach", "George Bell Jr.", "William McKinley"]);
   expect(groupParks(rows).map((item) => [item.parkName, item.courtCount])).toEqual([["Abraham Lincoln", 1], ["Alexander Hamilton", 2]]);
-  // Neighbouring parks stay apart, at about 11 m precision.
+  // Coordinates are coarsened to two decimals.
   const near = groupParks([{ park: "A", park_no: "1", x_coord: "-87.654321", y_coord: "41.891234" },
     { park: "B", park_no: "2", x_coord: "-87.651111", y_coord: "41.893456" }]);
-  expect(near.map((park) => [park.lat, park.lng])).toEqual([[41.8912, -87.6543], [41.8935, -87.6511]]);
+  expect(near.map((park) => [park.lat, park.lng])).toEqual([[41.89, -87.65], [41.89, -87.65]]);
 });
 
 it("falls back to the city directory and hides live features the server does not have", async () => {
@@ -203,43 +205,25 @@ it.each([
   expect(JSON.parse(String(create[1]!.body))).toMatchObject({ startsAt, endsAt });
 });
 
-it("never sends a location that arrives after Cancel", async () => {
-  let arrive: (position: unknown) => void = () => {};
-  vi.stubGlobal("navigator", { geolocation: { getCurrentPosition: (done: typeof arrive) => { arrive = done; } } });
-  routes((url) => url.pathname.endsWith("/cities") ? page([{ citySlug: "chicago", city: "Chicago", cityStatus: "active" }])
-    : url.pathname.includes("/public-courts/") ? page() : page([park]));
+it("never asks the device for a location and offers no check-in", async () => {
+  const getCurrentPosition = vi.fn();
+  vi.stubGlobal("navigator", { geolocation: { getCurrentPosition } });
+  liveRoutes();
   view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: /^Test Park, 4 courts/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
-  fireEvent.change(screen.getByLabelText("Open courts (0 to 4)", { exact: false }), { target: { value: "0" } });
-  fireEvent.change(screen.getByLabelText("Wait in minutes", { exact: false }), { target: { value: "30" } });
-  fireEvent.click(screen.getByRole("button", { name: "Surface: Wet" }));
-  fireEvent.click(screen.getByRole("button", { name: "Crowd: Full" }));
-  fireEvent.click(screen.getByRole("button", { name: "Share location and submit" }));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await act(async () => arrive({ coords: { latitude: 41.9, longitude: -87.6 } }));
-  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/check-ins"))).toBe(false);
+  expect(screen.getByText(/Check-ins need an approximate location/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Check in" })).toBeNull();
+  expect(getCurrentPosition).not.toHaveBeenCalled();
 });
 
-it("updates the map and keeps the park's report after a check-in", async () => {
-  vi.stubGlobal("navigator", { geolocation: { getCurrentPosition: (done: (position: unknown) => void) => done({ coords: { latitude: 41.9, longitude: -87.6 } }) } });
-  routes((url) => url.pathname.endsWith("/check-ins") ? Response.json({ liveStatus: {
-      openCourts: 0, waitMinutes: 30, surfaceCondition: "wet", courtIssues: [], crowdedness: "full", checkInCountLast60m: 1,
-      lastCheckInAt: "2030-01-01T00:00:00Z", isStale: false } })
-    : url.pathname.endsWith("/cities") ? page([{ citySlug: "chicago", city: "Chicago", cityStatus: "active" }])
-      : url.pathname.includes("/public-courts/") ? page() : page([park]));
-  view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Test Park, 4 courts/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
-  fireEvent.change(screen.getByLabelText("Open courts (0 to 4)", { exact: false }), { target: { value: "0" } });
-  fireEvent.change(screen.getByLabelText("Wait in minutes", { exact: false }), { target: { value: "30" } });
-  fireEvent.click(screen.getByRole("button", { name: "Surface: Wet" }));
-  fireEvent.click(screen.getByRole("button", { name: "Crowd: Full" }));
-  fireEvent.click(screen.getByRole("button", { name: "Share location and submit" }));
-  expect(await screen.findByRole("button", { name: "Map pin, Test Park, 4 courts, Reported full" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  fireEvent.click(screen.getByRole("button", { name: /^Test Park, 4 courts, .*Reported full$/ }));
-  expect(screen.getByText("0 of 4 courts open · 30 min wait")).toBeTruthy();
+it("coarsens live park coordinates and still pins parks that share a point", async () => {
+  liveRoutes({ lat: 41.912345, lng: -87.651234 });
+  const [court] = await listCourts("t", "chicago", true);
+  expect([court!.lat, court!.lng]).toEqual([41.91, -87.65]);
+  const twins = [court!, { ...court!, id: "twin", parkName: "Twin Park" }];
+  view(<CityMap courts={twins} onSelect={() => undefined} />);
+  const [first, second] = screen.getAllByRole("button", { name: /^Map pin/ }).map((pin) => [pin.style.left, pin.style.top]);
+  expect(first).not.toEqual(second);
 });
 
 it("reads every page for Home and leaves past matches and future sessions out", async () => {

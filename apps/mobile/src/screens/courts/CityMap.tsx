@@ -59,8 +59,12 @@ export function CityMap({ courts, selected, onSelect }: {
                 <Label style={[inter(700), { fontSize: 10, lineHeight: 14, color: colors.sub, textTransform: "uppercase" }]}>{name}</Label>
               </View>
             ))}
-            {courts.map((court) => {
+            {courts.map((court, index) => {
               const { x, y } = project(court.lat, court.lng);
+              // Parks that round to the same coarse point are fanned out so each keeps its own pin.
+              const earlier = courts.slice(0, index).filter((other) => other.lat === court.lat && other.lng === court.lng).length;
+              const spread = earlier ? minTouchTarget / 2 : 0, angle = earlier * (Math.PI / 3);
+              const left = x * mapWidth + spread * Math.cos(angle), top = y * mapHeight + spread * Math.sin(angle);
               const state = availability(court);
               const active = court.id === selected?.id;
               const size = active ? 20 : level ? 16 : 11;
@@ -68,7 +72,7 @@ export function CityMap({ courts, selected, onSelect }: {
                 <Pressable key={court.id} accessibilityRole="button" accessibilityState={{ selected: active }}
                   accessibilityLabel={["Map pin", court.parkName, courtCount(court.courtCount), state.label].filter(Boolean).join(", ")}
                   onPress={() => onSelect(court.id)}
-                  style={{ position: "absolute", left: x * mapWidth - minTouchTarget / 2, top: y * mapHeight - minTouchTarget / 2,
+                  style={{ position: "absolute", left: left - minTouchTarget / 2, top: top - minTouchTarget / 2,
                     width: minTouchTarget, height: minTouchTarget,
                     alignItems: "center", justifyContent: "center", zIndex: active ? 2 : 1 }}>
                   <View style={{ width: size, height: size, borderRadius: size / 2, borderWidth: active ? 4 : 2,

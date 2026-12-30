@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
@@ -12,7 +12,7 @@ vi.mock("react-native", async (original) => ({ ...await original<typeof import("
 vi.mock("expo-secure-store", () => ({ setItemAsync: vi.fn(), getItemAsync: vi.fn(), deleteItemAsync: vi.fn(async () => undefined) }));
 
 const fetchMock = vi.fn();
-const getIdToken = vi.fn(), authorize = vi.fn();
+const getIdToken = vi.fn(), authorize = vi.fn(), cancel = vi.fn(async () => undefined);
 const account = { id: "u", name: "Sam", email: "sam@example.com", emailVerified: null, roles: ["player"], image: null,
   isMinor: false, createdAt: "2030-01-01T00:00:00Z", updatedAt: "2030-01-01T00:00:00Z" };
 const session = { account, expiresAt: "2030-01-01T00:00:00Z" };
@@ -27,7 +27,7 @@ const original = Platform.OS;
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
-  vi.stubGlobal("expo", { uuidv4: () => "uuid", modules: { CourtsideGoogleAuth: { getIdToken, authorize } } });
+  vi.stubGlobal("expo", { uuidv4: () => "uuid", modules: { CourtsideGoogleAuth: { getIdToken, authorize, cancel } } });
   vi.stubEnv("EXPO_PUBLIC_API_URL", "https://sandbox.example.com");
   vi.stubEnv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "web.apps.googleusercontent.com");
   vi.stubEnv("EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID", "123-abc.apps.googleusercontent.com");
@@ -44,11 +44,11 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-function view() {
+function view(isAgeBlocked = false) {
   const authenticated = vi.fn(async () => undefined), ageBlocked = vi.fn();
-  render(<ThemeProvider mode="light"><SignInScreen initialEmail="" accountCreated={false} onAuthenticated={authenticated}
-    onAgeBlocked={ageBlocked} onSwitch={vi.fn()} /></ThemeProvider>);
-  return { authenticated, ageBlocked };
+  const { unmount } = render(<ThemeProvider mode="light"><SignInScreen initialEmail="" accountCreated={false} onAuthenticated={authenticated}
+    onAgeBlocked={ageBlocked} ageBlocked={isAgeBlocked} onSwitch={vi.fn()} /></ThemeProvider>);
+  return { authenticated, ageBlocked, unmount };
 }
 const press = () => fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
 
@@ -229,4 +229,63 @@ it("explains an error the web callback returns with", async () => {
   view();
   expect(await screen.findByText(/then link Google from your account settings/)).toBeTruthy();
   expect(window.location.pathname).toBe("/");
+});
+
+it.each([false, true])("ignores a Google answer that arrives after sign-in is left (pending: %s)", async (isPending) => {
+  Platform.OS = "android";
+  getIdToken.mockResolvedValue("idt");
+  const exchange = Promise.withResolvers<Response>();
+  fetchMock.mockResolvedValueOnce(started()).mockReturnValueOnce(exchange.promise);
+  const { authenticated, unmount } = view();
+  press();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  unmount();
+  expect(cancel).toHaveBeenCalled();
+  await act(async () => exchange.resolve(isPending ? Response.json(pending, { status: 202 }) : Response.json(login)));
+  expect(authenticated).not.toHaveBeenCalled();
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+});
+
+it("expires a pending registration that states no expiry", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    onAndroid(Response.json({ ...pending, expiresAt: undefined }, { status: 202 }));
+    expect(await screen.findByText("Finish creating your account")).toBeTruthy();
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+    expect(screen.queryByText("Finish creating your account")).toBeNull();
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("courtside.google.pending");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("sends a web age denial to the server, which clears its pending cookie", async () => {
+  window.history.replaceState(null, "", "/auth/google/complete");
+  const { ageBlocked } = view();
+  const dateOfBirth = `${new Date().getUTCFullYear() - 5}-01-01`;
+  await fillRegistration(dateOfBirth);
+  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" })).mockResolvedValueOnce(failure("AGE_INELIGIBLE", 403));
+  create();
+  await waitFor(() => expect(ageBlocked).toHaveBeenCalled());
+  expect(url(1)).toContain("/api/v1/auth/google/complete");
+  expect(sent(1)).toMatchObject({ dateOfBirth, transport: "cookie" });
+});
+
+it("does not reopen a cancelled web registration", async () => {
+  window.history.replaceState(null, "", "/auth/google/complete");
+  const first = view();
+  expect(await screen.findByText("Finish creating your account")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  first.unmount();
+  window.history.replaceState(null, "", "/auth/google/complete");
+  view();
+  expect(screen.queryByText("Finish creating your account")).toBeNull();
+});
+
+it("hides Google sign-in and any pending registration while age-blocked", () => {
+  window.history.replaceState(null, "", "/auth/google/complete");
+  view(true);
+  expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+  expect(screen.queryByText("Finish creating your account")).toBeNull();
 });

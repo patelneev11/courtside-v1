@@ -24,15 +24,16 @@ export async function fetchConsentNotice(staleVersion?: string): Promise<Consent
   }
 }
 
-const containers: Record<string, { extension: string; container: "mp4" | "webm" }> = {
-  "video/mp4": { extension: "mp4", container: "mp4" },
-  "video/quicktime": { extension: "mov", container: "mp4" },
-  "video/webm": { extension: "webm", container: "webm" },
-};
+// A Map, so inherited names such as "constructor" are never accepted as a type.
+const containers = new Map<string, { extension: string; container: "mp4" | "webm" }>([
+  ["video/mp4", { extension: "mp4", container: "mp4" }],
+  ["video/quicktime", { extension: "mov", container: "mp4" }],
+  ["video/webm", { extension: "webm", container: "webm" }],
+]);
 
 /** Declared type, file name, size, container bytes and duration must all agree with the policy. */
 export async function clipAllowed(clip: PickedClip, policy: ClipPolicy) {
-  const expected = containers[clip.type];
+  const expected = containers.get(clip.type);
   if (!expected || !policy.contentTypes.includes(clip.type) || !(clip.size > 0 && clip.size <= policy.maxBytes) ||
     !clip.name.toLowerCase().endsWith(`.${expected.extension}`)) return false;
   const facts = await inspectClip(clip.read, clip.size);
@@ -42,7 +43,7 @@ export async function clipAllowed(clip: PickedClip, policy: ClipPolicy) {
 export function clipPolicy(): ClipPolicy | null {
   // Configuration can narrow the accepted formats, never widen them.
   const contentTypes = String(process.env.EXPO_PUBLIC_AI_COACH_CLIP_CONTENT_TYPES ?? "").split(",").map((type: string) => type.trim())
-    .filter((type) => type in containers);
+    .filter((type) => containers.has(type));
   const maxBytes = Number(process.env.EXPO_PUBLIC_AI_COACH_MAX_CLIP_BYTES);
   const maxDurationMs = Number(process.env.EXPO_PUBLIC_AI_COACH_MAX_CLIP_DURATION_MS);
   if (!contentTypes.length || !(maxBytes > 0 && Number.isFinite(maxBytes)) || !(maxDurationMs > 0 && Number.isFinite(maxDurationMs))) return null;

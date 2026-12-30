@@ -40,7 +40,6 @@ type ApiOptions = {
   authSecret: string;
   googleOAuth?: GoogleOAuth | null;
   googleTermsVersion?: string;
-  requireGoogleTermsPersistence?: boolean;
   googleOAuthCredentialKey?: string;
   googleOAuthSandbox?: boolean;
   rateLimit?: AuthRateLimitOptions;
@@ -88,7 +87,6 @@ export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
   googleOAuth = createGoogleOAuth(origin),
   googleTermsVersion = process.env.GOOGLE_OAUTH_TERMS_VERSION?.trim(),
-  requireGoogleTermsPersistence = process.env.GOOGLE_OAUTH_REQUIRE_TERMS_PERSISTENCE === "true",
   googleOAuthCredentialKey = process.env.GOOGLE_OAUTH_CREDENTIAL_KEY,
   googleOAuthSandbox = false,
   activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
@@ -194,7 +192,7 @@ export function createApiServer({
   const google = googleRoutes({
     store, webOrigin, authSecret, oauth: googleOAuth, readJson, isTrustedOrigin, requireCsrf,
     requireSession: (request) => requireSession(request, adapter), termsVersion: googleTermsVersion,
-    requireTermsPersistence: requireGoogleTermsPersistence, configuredCredentialKey: googleOAuthCredentialKey,
+    configuredCredentialKey: googleOAuthCredentialKey,
     sandbox: googleOAuthSandbox,
     issueSession, sessionCookie: cookie, sessionMaxAge, bootstrapCookie, json,
   });

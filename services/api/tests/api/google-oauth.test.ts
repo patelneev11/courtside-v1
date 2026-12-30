@@ -11,6 +11,7 @@ import { ApiError } from "../../src/schemas/auth.js";
 const origin = "https://courtside.example.test";
 const expoOrigin = "http://localhost:8081";
 const authSecret = randomBytes(32).toString("base64url");
+const oauthCredentialKey = randomBytes(32).toString("base64url");
 const redirectUri = "com.example.courtside:/oauth";
 const nativeRedirectUri = "com.googleusercontent.apps.native-client:/oauth";
 const webConfig = {
@@ -46,7 +47,7 @@ async function fixture(configured = true, options: {
     redirectUri: options.redirectUri ?? `${options.origin ?? origin}/api/v1/auth/google/callback` } };
   server = createApiServer({
     store, origin: options.origin ?? origin, authSecret, allowedOrigins: options.allowedOrigins,
-    googleTermsVersion: options.termsVersion ?? complete.termsVersion,
+    googleTermsVersion: options.termsVersion ?? complete.termsVersion, googleOAuthCredentialKey: oauthCredentialKey,
     googleOAuth: configured ? { config: oauthConfig, exchangeCode, verifyIdToken } : null,
     rateLimit: options.perIp === undefined ? undefined : { perIp: options.perIp, perEmail: 5, windowMs: 60_000 },
   });
@@ -128,17 +129,20 @@ async function web(fixtures: Awaited<ReturnType<typeof fixture>>, returnTo = "/m
 }
 
 describe("Google OAuth", () => {
-  it("rejects short or trivial production credential keys and accepts a dedicated random key", () => {
-    const options = { store: new MemoryAuthStore(), origin, authSecret: "short",
+  it("requires a dedicated random credential key outside sandbox mode", () => {
+    const options = { store: new MemoryAuthStore(), origin, authSecret, googleOAuthCredentialKey: undefined,
       googleOAuth: { config: { web: webConfig, mobile: mobileConfig }, exchangeCode: vi.fn(), verifyIdToken: vi.fn() } };
-    expect(() => createApiServer(options)).toThrow("randomly generated");
-    expect(() => createApiServer({ ...options, authSecret: "a".repeat(64) })).toThrow("randomly generated");
-    const hexSecret = ["489cb562", "01e0a724", "d7e83160", "9b3ad6c8", "2a9755bb", "12424c7e", "e9c36b88", "d5e03a71"].join("");
-    expect(hexSecret).toMatch(/^[0-9a-e]{64}$/);
-    expect(new Set(hexSecret).size).toBe(15);
-    expect(() => createApiServer({ ...options, authSecret: hexSecret })).not.toThrow();
+    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "" })).toThrow("32-byte random key");
     expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "not-a-key" })).toThrow("32-byte random key");
-    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: randomBytes(32).toString("base64url") })).not.toThrow();
+    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "A".repeat(43) })).toThrow("32-byte random key");
+    vi.stubEnv("GOOGLE_OAUTH_CREDENTIAL_KEY", undefined);
+    try {
+      expect(() => createApiServer(options)).toThrow("requires a randomly generated GOOGLE_OAUTH_CREDENTIAL_KEY");
+      expect(() => createApiServer({ ...options, googleOAuthSandbox: true })).not.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: oauthCredentialKey })).not.toThrow();
   });
 
   it("fails closed when OAuth is unconfigured and does not complete without a pending token", async () => {

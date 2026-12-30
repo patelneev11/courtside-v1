@@ -60,9 +60,11 @@ on the same Web origin so the browser sends the host-only transaction cookie
 (`__Host-courtside-google-oauth`). The transaction cookie is authenticated and
 encrypted; it expires within 10 minutes and the state is single-use. The
 2,048-character limit also has a sealed-cookie byte cap; large multibyte paths
-that exceed it receive `400 VALIDATION_ERROR`. Outside sandbox mode, generate
-a random `AUTH_SECRET` with at least 32 bytes, or set a dedicated
-`GOOGLE_OAUTH_CREDENTIAL_KEY` (32 random bytes encoded as unpadded base64url).
+that exceed it receive `400 VALIDATION_ERROR`. A dedicated, randomly generated
+`GOOGLE_OAUTH_CREDENTIAL_KEY` (32 bytes encoded as unpadded base64url) is
+required when Google OAuth is enabled. Falling back to `AUTH_SECRET` is
+allowed only in explicit sandbox/test mode; a loopback PostgreSQL API
+still requires the dedicated key.
 The callback redirects on that origin, which must match `AUTH_URL`'s origin or
 an entry in `CORS_ORIGINS`.
 After valid state, a denied Google consent request redirects to
@@ -107,11 +109,11 @@ New users must submit their role, date of birth, `termsVersion`, and `acceptedTe
 `POST /api/v1/auth/google/complete` before an account or session is created.
 Set `GOOGLE_OAUTH_TERMS_VERSION` to the currently published Terms/Privacy
 version. Completion rejects missing or mismatched versions with
-`400 VALIDATION_ERROR`. Acceptance is recorded in memory and in PostgreSQL
-when the companion migration's `terms_version` and `accepted_terms_at` columns
-are present; older schemas continue to validate the active version. Set
-`GOOGLE_OAUTH_REQUIRE_TERMS_PERSISTENCE=true` to refuse PostgreSQL registration
-until both columns are available. A partially applied schema always fails closed.
+`400 VALIDATION_ERROR`. Acceptance is recorded in memory and in PostgreSQL.
+Apply migration `0007_google_oauth` before enabling Google registration or
+sign-in on PostgreSQL. If `terms_version`, `accepted_terms_at` or
+`sessions.oauth_account_id` is missing, registration and Google session
+issuance return `503 SERVICE_UNAVAILABLE` without creating an account or session.
 The browser redirects to `/auth/google/complete` with
 `__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
 `X-CSRF-Token` from `GET /api/v1/auth/csrf` and its matching cookie. Mobile

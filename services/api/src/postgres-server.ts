@@ -132,7 +132,6 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     postgresCoachRunner: coachRunner,
     coachConnect,
     sandboxClipUpload: localSandbox,
-    googleOAuthSandbox: localSandbox,
     coach: termsFor ? { termsFor } : undefined,
     booking: {
       store: bookStore,

@@ -150,7 +150,6 @@ type Options = {
   requireCsrf(request: IncomingMessage, token: string | undefined): void;
   requireSession(request: IncomingMessage): Promise<UserSession>;
   termsVersion?: string;
-  requireTermsPersistence: boolean;
   configuredCredentialKey?: string;
   sandbox: boolean;
   issueSession(request: IncomingMessage, account: AccountRecord, transport: Transport, googleSubject: string): Promise<{
@@ -164,17 +163,18 @@ type Options = {
 
 export function googleRoutes({
   store, webOrigin, authSecret, oauth, readJson, isTrustedOrigin, requireCsrf, requireSession, termsVersion,
-  requireTermsPersistence, configuredCredentialKey, sandbox,
+  configuredCredentialKey, sandbox,
   issueSession, sessionCookie, sessionMaxAge, bootstrapCookie, json,
 }: Options) {
+  if (oauth && !sandbox && configuredCredentialKey === undefined) {
+    throw new Error("Google OAuth requires a randomly generated GOOGLE_OAUTH_CREDENTIAL_KEY outside sandbox mode.");
+  }
   if (oauth && configuredCredentialKey !== undefined && (!/^[A-Za-z0-9_-]{43}$/.test(configuredCredentialKey)
-    || Buffer.from(configuredCredentialKey, "base64url").toString("base64url") !== configuredCredentialKey)) {
+    || Buffer.from(configuredCredentialKey, "base64url").toString("base64url") !== configuredCredentialKey
+    || new Set(configuredCredentialKey).size < 10)) {
     throw new Error("GOOGLE_OAUTH_CREDENTIAL_KEY must be a base64url-encoded 32-byte random key.");
   }
   const credentialSecret = configuredCredentialKey ?? authSecret;
-  if (oauth && !sandbox && (Buffer.byteLength(credentialSecret) < 32 || new Set(credentialSecret).size < 10)) {
-    throw new Error("Google OAuth requires a randomly generated GOOGLE_OAUTH_CREDENTIAL_KEY or AUTH_SECRET.");
-  }
   const credentialKey = createHash("sha256").update("courtside-google-oauth\0").update(credentialSecret).digest();
 
   function redirectToWeb(response: ServerResponse, path: string) {
@@ -278,7 +278,7 @@ export function googleRoutes({
       name: input.name?.trim() || pending.name, email: pending.email, image: pending.image, passwordHash: null,
       emailVerified: now, ageScreenedAt: now, isMinor, role: input.role,
       google: registration,
-      terms: { version: input.termsVersion, acceptedAt: now, requirePersistence: requireTermsPersistence },
+      terms: { version: input.termsVersion, acceptedAt: now },
     });
     const { session, sessionToken } = await issueSession(request, account, transport, pending.sub);
     if (transport === "cookie") response.setHeader("Set-Cookie", [

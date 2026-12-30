@@ -38,7 +38,12 @@ function serializeProfile<T extends { createdAt: Date; updatedAt: Date }>(row: T
 
 export class PostgresAuthStore implements AuthStore {
   private nextGoogleCleanup = 0;
-  constructor(private readonly authPool: Pool, private readonly appPool: Pool, private readonly servicePool: Pool) {
+  constructor(
+    private readonly authPool: Pool,
+    private readonly appPool: Pool,
+    private readonly servicePool: Pool,
+    private readonly googleOAuthSandbox = false,
+  ) {
     if (!servicePool) throw new Error("A PostgreSQL service pool (SERVICE_DATABASE_URL) is required.");
   }
 
@@ -63,20 +68,30 @@ export class PostgresAuthStore implements AuthStore {
     ]);
   }
 
+  private async googleSchema(client: PoolClient) {
+    const { rows: [schema] } = await client.query<{ terms: boolean; provenance: boolean }>(
+      `SELECT (SELECT count(*) = 2 FROM pg_attribute WHERE attrelid = 'app.users'::regclass
+               AND attname IN ('terms_version', 'accepted_terms_at') AND NOT attisdropped) AS terms,
+              EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'app.sessions'::regclass
+                      AND attname = 'oauth_account_id' AND NOT attisdropped) AS provenance`,
+    );
+    return schema;
+  }
+
   async register(input: Registration) {
     try {
       return await this.transaction(async (client) => {
         if (input.google && !await this.recordGoogleUse(
           client, "courtside:google:used-registration", input.google.pendingHash, input.google.expiresAt,
         )) throw new ApiError("PENDING_TOKEN_INVALID");
-        const termsColumns = input.terms ? (await client.query(
-          `SELECT 1 FROM pg_attribute WHERE attrelid = 'app.users'::regclass
-           AND attname IN ('terms_version', 'accepted_terms_at') AND NOT attisdropped`,
-        )).rowCount : 0;
-        if (termsColumns === 1 || (input.terms?.requirePersistence && termsColumns !== 2)) {
-          throw new ApiError("SERVICE_UNAVAILABLE");
+        const { terms } = input;
+        if (input.google && !terms) throw new ApiError("SERVICE_UNAVAILABLE");
+        if (terms) {
+          const schema = await this.googleSchema(client);
+          if (!schema.terms || (input.google && !this.googleOAuthSandbox && !schema.provenance)) {
+            throw new ApiError("SERVICE_UNAVAILABLE");
+          }
         }
-        const terms = termsColumns === 2 ? input.terms : undefined;
         const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
           `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at, email_verified, image
              ${terms ? ", terms_version, accepted_terms_at" : ""})
@@ -457,16 +472,16 @@ export class PostgresAuthStore implements AuthStore {
     return this.transaction(async (client) => {
       let oauthAccountId: string | undefined;
       if (googleSubject !== undefined) {
+        const schema = await this.googleSchema(client);
+        if (!this.googleOAuthSandbox && (!schema.terms || !schema.provenance)) {
+          throw new ApiError("SERVICE_UNAVAILABLE");
+        }
         const { rows: [link] } = await client.query<{ id: string }>(
           "SELECT id FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1 AND user_id = $2 FOR KEY SHARE",
           [googleSubject, userId],
         );
         if (!link) throw new ApiError("UNAUTHENTICATED");
-        const provenance = await client.query(
-          `SELECT 1 FROM pg_attribute WHERE attrelid = 'app.sessions'::regclass
-           AND attname = 'oauth_account_id' AND NOT attisdropped`,
-        );
-        if (provenance.rowCount) oauthAccountId = link.id;
+        if (schema.provenance) oauthAccountId = link.id;
       }
       if (replacedToken !== undefined) await this.removeSession(client, replacedToken);
       const hash = hashSessionToken(sessionToken);

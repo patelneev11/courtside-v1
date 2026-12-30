@@ -25,7 +25,7 @@ export type Registration = {
   emailVerified?: Date | null;
   image?: string | null;
   google?: { subject: string; pendingHash: string; expiresAt: Date };
-  terms?: { version: string; acceptedAt: Date; requirePersistence?: boolean };
+  terms?: { version: string; acceptedAt: Date };
   role: SignupRole;
   isMinor: boolean;
   ageScreenedAt?: Date | null;

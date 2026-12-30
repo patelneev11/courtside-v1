@@ -131,7 +131,7 @@ export function createPostgresApiServer(config: PostgresServerConfig) {
     phaseReceipts,
     publicCourts: {
       store: new PostgresPublicCourtStore(app, service),
-      receipts: phaseReceipts,
+      receipts: new PostgresPhaseReceipts(service, app),
       competition: postgresPublicCourtCompetition(app, config.authSecret),
     },
     postgresCoach: coachStore,

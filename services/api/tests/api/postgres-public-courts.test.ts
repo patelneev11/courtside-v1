@@ -139,7 +139,7 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(forced.rows.map(({ relname }) => relname).sort()).toEqual(tables.sort());
   });
 
-  it.skipIf(!TEST_COMPETE_SETUP_DATABASE_URL)("commits creator writes under the actor's RLS even if the separate receipt cannot commit", async () => {
+  it.skipIf(!TEST_COMPETE_SETUP_DATABASE_URL)("rolls back actor-scoped creator writes when their receipt cannot commit", async () => {
     const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL });
     const actor = await player();
     const key = randomUUID();
@@ -164,7 +164,13 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
         CREATE TRIGGER test_park_creator_role BEFORE INSERT ON app.public_court_checkins
           FOR EACH ROW WHEN (NEW.player_id = '${actor.id}') EXECUTE FUNCTION app.test_park_creator_role();
         CREATE FUNCTION app.test_reject_park_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN RAISE EXCEPTION 'test public court receipt commit failure'; END;
+        BEGIN
+          IF NOT pg_has_role(current_user, 'courtside_app', 'USAGE')
+            OR current_setting('app.current_user_id', true) IS DISTINCT FROM NEW.user_id::text THEN
+            RAISE EXCEPTION 'wrong public court receipt role';
+          END IF;
+          RAISE EXCEPTION 'test public court receipt commit failure';
+        END;
         $$;
         CREATE CONSTRAINT TRIGGER test_reject_park_receipt AFTER UPDATE ON app.idempotency_keys
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.user_id = '${actor.id}')
@@ -172,8 +178,8 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
       expect((await request(`${path}/runs`, actor, "POST", runInput, key)).status).toBe(500);
       expect((await request(`${path}/check-ins`, actor, "POST", checkInInput, key)).status).toBe(500);
       expect((await setup.query("SELECT 1 FROM app.idempotency_keys WHERE user_id = $1", [actor.id])).rowCount).toBe(0);
-      expect((await setup.query("SELECT 1 FROM app.public_court_sessions WHERE host_id = $1", [actor.id])).rowCount).toBe(1);
-      expect((await setup.query("SELECT 1 FROM app.public_court_checkins WHERE player_id = $1", [actor.id])).rowCount).toBe(1);
+      expect((await setup.query("SELECT 1 FROM app.public_court_sessions WHERE host_id = $1", [actor.id])).rowCount).toBe(0);
+      expect((await setup.query("SELECT 1 FROM app.public_court_checkins WHERE player_id = $1", [actor.id])).rowCount).toBe(0);
     } finally {
       try {
         await setup.query(`DROP TRIGGER IF EXISTS test_reject_park_receipt ON app.idempotency_keys;

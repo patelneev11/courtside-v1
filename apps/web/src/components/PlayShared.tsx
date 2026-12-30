@@ -12,11 +12,9 @@ export function PlayTabs({ label, tabs, value, onChange, idPrefix }: {
   const generatedId = useId();
   const id = idPrefix ?? generatedId;
   const [visited, setVisited] = useState([value]);
+  if (!visited.includes(value)) setVisited([...visited, value]);
   return <>
-    <Tabs idPrefix={id} items={tabs} value={value} accessibilityLabel={label} onChange={(next) => {
-      setVisited((previous) => previous.includes(next) ? previous : [...previous, next]);
-      onChange(next);
-    }} />
+    <Tabs idPrefix={id} items={tabs} value={value} accessibilityLabel={label} onChange={onChange} />
     {tabs.map((tab) => <section key={tab.id} id={`${id}-panel-${tab.id}`} role="tabpanel"
       aria-labelledby={`${id}-tab-${tab.id}`} tabIndex={0} hidden={tab.id !== value}>
       {(tab.id === value || visited.includes(tab.id)) && <div className="cs-stack">{tab.content}</div>}

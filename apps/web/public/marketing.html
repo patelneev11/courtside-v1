@@ -232,10 +232,6 @@ svg { display:block; max-width:100% }
 .button { display:inline-flex; align-items:center; justify-content:center; gap:10px; min-width:44px; min-height:48px; padding:10px 17px; border:1px solid transparent; border-radius:8px; font-size:14px; font-weight:750 }
 .button.primary { background:var(--clay); color:var(--on-clay) }
 .button.outline { background:transparent; border-color:var(--border) }
-.nav-actions>.sign-in { padding-inline:9px; white-space:nowrap }
-@media (min-width:761px) and (max-width:900px) {
-  .nav-actions>.primary { display:none }
-}
 .kinetic { translate:var(--mx,0) var(--my,0); transition:translate var(--slow) var(--emphasize),transform var(--normal) var(--spring),box-shadow var(--normal) var(--standard) }
 .kinetic:active { transform:scale(.97) }
 @media (hover:hover) and (pointer:fine) {
@@ -398,28 +394,6 @@ svg { display:block; max-width:100% }
 .enhanced .reveal:not(.seen) { opacity:0; transform:translate3d(0,20px,0) }
 .enhanced .reveal { transition:opacity var(--expressive) var(--emphasize) var(--delay,0ms), transform var(--expressive) var(--emphasize) var(--delay,0ms) }
 .enhanced .reveal:focus-within { opacity:1; transform:none; transition:none }
-.hero { background-image:radial-gradient(ellipse at 76% 20%, color-mix(in srgb, var(--pine) 12%, transparent), transparent 71%) }
-.closing { background-image:radial-gradient(ellipse at 50% 100%, color-mix(in srgb, var(--clay) 12%, transparent), transparent 74%) }
-:is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature) {
-  transition-property:opacity,transform,translate,box-shadow;
-  transition-duration:var(--fast);
-  transition-timing-function:var(--standard);
-}
-.enhanced .reveal:is(.comp-card,.ch-card,.studio,.coach-console) {
-  transition: opacity var(--expressive) var(--emphasize) var(--delay,0ms), transform var(--expressive) var(--emphasize) var(--delay,0ms),
-    translate var(--fast) var(--standard), box-shadow var(--fast) var(--standard);
-}
-:is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature):focus-within {
-  box-shadow:0 0 0 1px color-mix(in srgb, var(--clay) 70%, transparent);
-}
-@media (hover:hover) and (pointer:fine) {
-  :is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature):hover {
-    box-shadow:0 0 0 1px color-mix(in srgb, var(--clay) 70%, transparent), 0 8px 24px color-mix(in srgb, var(--ink) 14%, transparent);
-  }
-}
-@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
-  :is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature):not(.lift):hover { translate:0 -5px }
-}
 @media(max-width:1050px) {
   .wrap { width:calc(100% - 56px) }
   .hero-art { min-height:470px }
@@ -431,7 +405,7 @@ svg { display:block; max-width:100% }
   html { scroll-padding-top:80px }
   .wrap { width:calc(100% - 36px) }
   .header-inner { min-height:64px }
-  .navigation,.nav-actions>.primary { display:none }
+  .navigation,.nav-actions>.button { display:none }
   .hero { padding:38px 0 18px }
   .hero-grid,.book-grid,.comp-grid,.studio,.coach-grid { grid-template-columns:1fr }
   .hero-grid { gap:25px }
@@ -535,15 +509,93 @@ svg { display:block; max-width:100% }
   .ch-card,.plan,.coach-plan,.wrapped { padding:15px }
   .wrapped h3 { font-size:24px }
 }
-:is(.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.book-feature) {
-  background-image:linear-gradient(145deg, color-mix(in srgb, var(--ink) 5%, transparent), transparent 55%);
-}
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
   .kinetic,.lift,[role=tab],.clip { translate:none !important; transform:none !important; scale:none !important }
   .enhanced .reveal:not(.seen) { opacity:1; transform:none }
   .court-stroke,.arc-front,.sparkline path { stroke-dashoffset:0 }
   .seen .meter span { transform:none }
+}
+
+.hero {
+  background-image:radial-gradient(ellipse at 86% 12%,color-mix(in srgb,var(--pine) 14%,transparent),transparent 58%),
+    radial-gradient(ellipse at 19% 72%,color-mix(in srgb,var(--clay) 12%,transparent),transparent 57%);
+}
+[data-theme=night] .hero {
+  background-image:radial-gradient(ellipse at 86% 12%,color-mix(in srgb,var(--pine) 31%,transparent),transparent 62%),
+    radial-gradient(ellipse at 19% 72%,color-mix(in srgb,var(--clay) 15%,transparent),transparent 57%);
+}
+.closing,.competition {
+  background-image:radial-gradient(ellipse at 85% 0%,color-mix(in srgb,var(--clay) 15%,transparent),transparent 66%);
+}
+:is(.book-feature,.listing,.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.wrapped,.court-match) {
+  background-image:linear-gradient(133deg,color-mix(in srgb,var(--pine) 7%,transparent),transparent 53%),
+    linear-gradient(310deg,color-mix(in srgb,var(--clay) 8%,transparent),transparent 48%);
+  transition:opacity var(--expressive) var(--emphasize) var(--delay,0ms),
+    transform var(--expressive) var(--emphasize),translate var(--slow) var(--emphasize),box-shadow var(--slow) var(--standard);
+}
+:is(.book-feature,.listing,.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.wrapped,.court-match):focus-within {
+  box-shadow:inset 0 0 0 1px var(--clay),0 5px 16px color-mix(in srgb,var(--pine) 18%,transparent);
+}
+@media(hover:hover) and (pointer:fine) {
+  :is(.book-feature,.listing,.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.wrapped,.court-match):hover {
+    box-shadow:inset 0 0 0 1px var(--clay),0 10px 23px color-mix(in srgb,var(--pine) 23%,transparent);
+  }
+}
+@media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  :is(.book-feature,.listing,.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.wrapped,.court-match):hover {
+    translate:0 -3px;
+  }
+  :is(.book-feature,.listing,.comp-card,.ch-card,.studio,.coach-console,.plan,.coach-plan,.wrapped,.court-match).lift:hover {
+    transform:none;
+  }
+}
+.nav-actions>.site-signin { display:inline-flex; white-space:nowrap }
+@media (min-width:761px) and (max-width:990px) {
+  .site-signin { padding-inline:10px }
+}
+@media (min-width:761px) and (max-width:820px) {
+  .header-inner { gap:8px }
+  .navigation a { padding-inline:5px }
+  .nav-actions { gap:6px }
+}
+.signin-preview {
+  width:min(430px,calc(100% - 36px)); padding:24px; border:1px solid var(--line); border-radius:16px;
+  color:var(--ink); background:var(--bg);
+}
+.signin-preview::backdrop { background:#11131599 }
+.signin-preview p { margin:10px 0 20px }
+.court-match {
+  margin-top:26px; padding:25px; border:1px solid var(--line); border-radius:16px; background-color:var(--bg);
+}
+.court-match-head { display:flex; justify-content:space-between; align-items:start; gap:15px; margin-bottom:18px }
+.court-match .kicker { margin-bottom:9px }
+.court-match h3 { margin-bottom:6px; font-size:clamp(26px,4vw,44px); font-weight:800; line-height:1.05; letter-spacing:-.06em }
+.court-match .court-tag {
+  display:inline-flex; align-items:center; padding:4px 8px; border:1px solid var(--line); border-radius:5px;
+  font-size:11px; font-weight:750; white-space:nowrap;
+}
+.court-match-form { display:flex; flex-wrap:wrap; align-items:end; gap:10px }
+.court-match-field { display:grid; gap:4px; font-size:13px; font-weight:750 }
+.court-match-form :is(select,input) {
+  min-height:48px; padding:7px 10px; border:1px solid var(--border); border-radius:8px;
+  color:var(--ink); background:var(--bg); font:inherit;
+}
+.court-match-form input { width:94px }
+.court-match-form :is(select,input):focus-visible { outline:2px solid currentColor; outline-offset:3px }
+.court-match-status { margin:12px 0; font-size:13px; color:var(--sub) }
+.court-match-list { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+.court-match-list .listing { display:grid; align-content:start; gap:6px; border-radius:8px; min-height:0; padding:12px }
+.court-match-list h4 { margin:0; font-size:16px; font-weight:800 }
+.court-match-meta,.court-match-tags { display:flex; flex-wrap:wrap; align-items:center; gap:5px }
+.court-match-meta { justify-content:space-between }
+.court-match .capacity { font-size:13px; color:var(--punch) }
+.court-match .sample-note { margin-top:12px; font-size:13px }
+@media(max-width:760px) {
+  .court-match { padding:15px }
+  .court-match-head { flex-wrap:wrap }
+  .court-match-list { grid-template-columns:1fr }
+  .court-match-field:first-child { flex-basis:100% }
 }
 </style>
 </head>
@@ -585,11 +637,16 @@ svg { display:block; max-width:100% }
         <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" hidden><path d="M21 13.4A9 9 0 0 1 10.6 3 9 9 0 1 0 21 13.4Z"/></svg>
         <span>Day</span>
       </button>
-      <a class="button outline kinetic sign-in" href="/sign-in">Sign in</a>
+      <a class="button outline site-signin" href="/sign-in">Sign in</a>
       <a class="button primary kinetic" href="#book">Get on court <i data-icon="arrowRight"></i></a>
     </div>
   </div>
 </header>
+<dialog class="signin-preview" id="signin-preview" aria-labelledby="signin-title">
+  <h2 id="signin-title">Sign in to Courtside</h2>
+  <p class="muted">This standalone preview is not connected to sign-in. Use the Courtside app to sign in.</p>
+  <form method="dialog"><button type="submit" class="button outline">Close</button></form>
+</dialog>
 <main id="main">
   <section class="hero">
     <div class="wrap">
@@ -651,6 +708,49 @@ svg { display:block; max-width:100% }
         <p class="muted">Find an open court, book a lesson with a local coach, or join a class with a code from your coach.</p>
       </div>
       <div id="booking-demo" class="demo reveal" style="--delay:80ms"></div>
+      <article id="public-courts" class="court-match" aria-labelledby="court-match-title">
+        <div class="court-match-head">
+          <div><p class="label kicker">Chicago / Public park courts</p><h3 id="court-match-title">Public Courts &amp; matchmaking</h3>
+            <p class="muted">Find a hit with players who share your playstyle and are close to your UTR or Courtside Elo. Check the surface, court conditions and available spots before you go.</p></div>
+          <span class="court-tag">Sample sessions</span>
+        </div>
+        <form class="court-match-form" id="court-match-form" aria-label="Find matching public court sessions">
+          <label class="court-match-field">Playstyle
+            <select name="style">
+              <option value="">Any playstyle</option>
+              <option value="all-court">All-court</option>
+              <option value="baseliner">Aggressive baseliner</option>
+              <option value="counterpuncher">Counterpuncher</option>
+            </select>
+          </label>
+          <label class="court-match-field">Your UTR <input type="number" name="utr" min="1" max="16.5" step="any" inputmode="decimal" placeholder="Optional"></label>
+          <label class="court-match-field">Your Elo <input type="number" name="elo" min="1" step="1" inputmode="numeric" placeholder="Optional"></label>
+          <button type="submit" class="button primary">Find matches</button>
+          <button type="reset" class="button outline">Reset</button>
+        </form>
+        <p class="court-match-status" id="court-match-status" role="status">Showing 3 sample sessions.</p>
+        <ul class="court-match-list" id="court-match-list">
+          <li class="listing" data-style="all-court" data-utr="4,6" data-elo="1200,1450">
+            <div class="court-match-meta"><h4>Waveland Tennis Courts</h4><strong class="capacity num">2/4 Open</strong></div>
+            <div class="court-match-tags"><span class="court-tag">Public park</span><span class="court-tag">Outdoor hard</span></div>
+            <p>All-court doubles · <span class="num">UTR 4–6</span> · <span class="num">Elo 1,200–1,450</span></p>
+            <p class="muted">Sample condition report: Dry · nets taut</p>
+          </li>
+          <li class="listing" data-style="baseliner" data-utr="6,8" data-elo="1450,1700">
+            <div class="court-match-meta"><h4>Oz Park Tennis Courts</h4><strong class="capacity num">4/4 Full</strong></div>
+            <div class="court-match-tags"><span class="court-tag">Public park</span><span class="court-tag">Outdoor hard</span></div>
+            <p>Aggressive baseliner doubles · <span class="num">UTR 6–8</span> · <span class="num">Elo 1,450–1,700</span></p>
+            <p class="muted">Sample condition report: Dry · clear lines</p>
+          </li>
+          <li class="listing" data-style="counterpuncher" data-utr="3,5" data-elo="1050,1280">
+            <div class="court-match-meta"><h4>Oz Park Tennis Courts</h4><strong class="capacity num">1/2 Open</strong></div>
+            <div class="court-match-tags"><span class="court-tag">Public park</span><span class="court-tag">Outdoor hard</span></div>
+            <p>Counterpuncher singles · <span class="num">UTR 3–5</span> · <span class="num">Elo 1,050–1,280</span></p>
+            <p class="muted">Sample condition report: Slightly damp</p>
+          </li>
+        </ul>
+        <p class="sample-note muted">Preview only. Counts are filled spots / session limit. Sessions and condition reports are illustrative; this does not reserve a court or contact players.</p>
+      </article>
     </div>
   </section>
   <section id="play" class="section competition">
@@ -1110,6 +1210,44 @@ svg { display:block; max-width:100% }
       control.style.removeProperty("--my");
     });
   });
+})();
+</script>
+<script>
+(() => {
+  const signIn = document.querySelector(".site-signin");
+  if (location.protocol === "file:") {
+    signIn.addEventListener("click", event => {
+      event.preventDefault();
+      document.getElementById("signin-preview").showModal();
+    });
+  }
+
+  const form = document.getElementById("court-match-form");
+  const status = document.getElementById("court-match-status");
+  const cards = [...document.querySelectorAll("#court-match-list > li")];
+  function inRange(value, range) {
+    if (value === "") return true;
+    const [low, high] = range.split(",").map(Number);
+    return Number(value) >= low && Number(value) <= high;
+  }
+  function showMatches(style = "", utr = "", elo = "") {
+    let count = 0;
+    cards.forEach(card => {
+      const shown = (!style || card.dataset.style === style)
+        && inRange(utr, card.dataset.utr) && inRange(elo, card.dataset.elo);
+      card.hidden = !shown;
+      if (shown) count++;
+    });
+    status.textContent = count
+      ? `Showing ${count} sample session${count === 1 ? "" : "s"}.`
+      : "No sample sessions match these filters. Try a different playstyle or clear a rating.";
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const ratings = new FormData(form);
+    showMatches(ratings.get("style"), ratings.get("utr"), ratings.get("elo"));
+  });
+  form.addEventListener("reset", () => showMatches());
 })();
 </script>
 </body>

@@ -709,7 +709,7 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       expect(feedback.hud.frames.length).toBeGreaterThan(0);
       expect(feedback.hud.markers.length).toBeGreaterThan(0);
       const { rows: [storedClip] } = await app1.pools[2].query(
-        "SELECT upload_completed_at FROM app.clips WHERE id = $1", [clipId],
+        "SELECT upload_completed_at FROM app.clip_upload_metadata($1)", [clipId],
       );
       expect(storedClip.upload_completed_at).toBeInstanceOf(Date);
       const { rows: frames } = await app1.pools[2].query(

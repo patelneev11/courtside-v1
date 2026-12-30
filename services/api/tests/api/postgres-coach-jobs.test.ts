@@ -212,6 +212,36 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     usage: { inputTokens: 1, outputTokens: 1, modelCostMicroUsd: 2, videoCostMicroUsd: 1 },
   });
 
+  it.each([500, 499])("persists the measured CV HUD only when its duration %i matches the clip", async (durationMs) => {
+    const now = noon(3);
+    const { owner, jobId } = await admitted(now);
+    const unavailable = { measurementStatus: "unavailable", value: null } as const;
+    const hud: NonNullable<ClipAnalysisResult["hud"]> = {
+      schemaVersion: "cv_v1", durationMs,
+      videoMetadata: { durationMs, fps: 30, width: 640, height: 480, frameCount: 1, supportsByteRanges: true },
+      poseFrames: [{ frameIndex: 0, timestampMs: 0, landmarks: [{ name: "right_wrist", x: 0.25, y: 0.5, confidence: 0.9 }] }],
+      frames: [{ offsetMs: 0, points: [{ landmark: "right_wrist", x: 0.25, y: 0.5 }], angles: [], racketHeadSpeedMps: null }],
+      markers: [], strokePhases: [],
+      biomechanics: {
+        hipRotationDeg: unavailable, shoulderRotationDeg: unavailable, kneeBendDeg: unavailable, elbowExtensionDeg: unavailable,
+        contactPointHeightM: unavailable, tossOffsetM: unavailable, racketHeadSpeedMps: unavailable, kineticChainTiming: unavailable,
+      },
+    };
+    expect((await jobs.claim(jobId, "cv", now, 1000)).kind).toBe("claimed");
+    await jobs.finish(jobId, "cv", { status: "succeeded", result: { ...success, strokes: [], hud } }, now);
+    const { rows } = await service.query(
+      `SELECT timestamp_ms, landmarks FROM app.clip_analysis_frames
+        WHERE analysis_id = (SELECT id FROM app.clip_analyses WHERE job_id = $1)`, [jobId],
+    );
+    if (durationMs === 500) {
+      expect(await coach.feedback(owner, jobId)).toMatchObject({ hud });
+      expect(rows).toEqual([{ timestamp_ms: 0, landmarks: [{ joint: "right_wrist", x: 0.25, y: 0.5 }] }]);
+    } else {
+      expect(await job(jobId)).toMatchObject({ status: "failed", failure_code: "invalid_result" });
+      expect(rows).toEqual([]);
+    }
+  });
+
   /** Runs the reference worker over a job admitted now, so global caps must not interfere. */
   async function work(analyze: (owner: string) => ClipProvider["analyze"]) {
     const now = Date.now();

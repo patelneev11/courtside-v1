@@ -167,8 +167,9 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
     return transaction(this.servicePool, async (db) => {
       await db.query("SELECT 1 FROM app.ai_coach_jobs WHERE id = $1 FOR UPDATE", [jobId]);
       const { rows: [row] } = await db.query<Row & { usable: boolean }>(
-        `SELECT j.*, k.size_bytes, k.duration_ms, COALESCE(k.upload_completed_at, k.updated_at) AS uploaded_at, ${usable("$2")} AS usable
+        `SELECT j.*, k.size_bytes, k.duration_ms, COALESCE(m.upload_completed_at, k.updated_at) AS uploaded_at, ${usable("$2")} AS usable
           FROM app.ai_coach_jobs j LEFT JOIN app.clips k ON k.id = j.clip_id
+          LEFT JOIN LATERAL app.clip_upload_metadata(k.id) m ON true
           WHERE j.id = $1 AND j.kind = 'clip_analysis'`, [jobId, this.scopedPolicy],
       );
       return work(db, row, !!row && !row.deleted_at && row.usable);
@@ -290,7 +291,7 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
         await end(db, jobId, outcome.status, outcome.reason === "consent_withdrawn" ? "CONSENT_REVOKED" : outcome.reason, now);
       } else {
         const duration = row.duration_ms;
-        if (!duration || outcome.result.strokes.some((stroke) =>
+        if (!duration || (outcome.result.hud && outcome.result.hud.durationMs !== duration) || outcome.result.strokes.some((stroke) =>
           stroke.phases.some(({ atMs }) => atMs >= duration) ||
           stroke.swingPath.some(({ atMs, x, y }, i, points) =>
             atMs >= duration || (i > 0 && atMs <= points[i - 1].atMs) || x < 0 || x > 1 || y < 0 || y > 1),

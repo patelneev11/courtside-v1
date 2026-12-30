@@ -1,5 +1,6 @@
 import { admissionTermsSchema, clipHudSchema, clipUploadRequestSchema, createClipJobInputSchema } from "@courtside/ai-coach";
 import { z } from "zod";
+import { legacyClipHudSchema } from "./ai-coach-hud.js";
 import { admissionErrors, secondsToNextUtcMonth, type CoachOptions } from "./ai-coach-routes.js";
 import type { IssueClipPlayback } from "./clip-playback.js";
 import type { ClipVideoStorage } from "./db/clip-video-storage.js";
@@ -13,7 +14,7 @@ import { ApiError } from "./schemas/auth.js";
 const storedFeedback = z.object({
   summary: z.string().min(1).max(2000),
   recommendations: z.array(z.string().min(1).max(400)).max(8),
-  hud: clipHudSchema,
+  hud: z.union([clipHudSchema, legacyClipHudSchema.strict()]),
 });
 
 export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, limitWithdrawal: (actor: string) => number,

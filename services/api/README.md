@@ -62,7 +62,7 @@ signed webhook tests when `STRIPE_WEBHOOK_SECRET` is set), sandbox Coach routes
 `/coaches/me/payouts`), an in-process test-mode Stripe stub for paid league
 enrollments (override with `STRIPE_SECRET_KEY=sk_test_...` to hit Stripe test
 mode directly), and the standalone PostgreSQL AI Coach publisher/worker/purge
-runner backed by the deterministic mock provider.
+runner backed by the local pose analyzer or the configured CV worker.
 
 ## Phase 3 competition
 

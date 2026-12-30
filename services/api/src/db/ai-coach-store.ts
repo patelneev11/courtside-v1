@@ -66,7 +66,7 @@ class FencedJobs extends InMemoryJobStore {
     if (!(await this.isEligible(id)) || !this.isActive(id)) return super.finish(id, owner, withdrawn, now);
     if (outcome.status === "succeeded") {
       const duration = this.durationFor(id);
-      if (duration === undefined || outcome.result.strokes.some((stroke) =>
+      if (duration === undefined || (outcome.result.hud && outcome.result.hud.durationMs !== duration) || outcome.result.strokes.some((stroke) =>
         stroke.phases.some(({ atMs }) => atMs >= duration) ||
         stroke.swingPath.some(({ atMs, x, y }, i, points) =>
           atMs >= duration || (i > 0 && atMs <= points[i - 1].atMs) || x < 0 || x > 1 || y < 0 || y > 1),

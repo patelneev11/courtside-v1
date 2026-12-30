@@ -42,7 +42,13 @@ it("never starts pose analysis for a clip whose video is missing or deleted", as
 });
 
 it("passes the adapter's stored bytes to the analyzer and does not mask analyzer errors", async () => {
-  execFile.mockImplementation((_bin, _args, _options, done) => done(null, '{"error":"no_pose_detected"}'));
+  let analyzed: Buffer | undefined;
+  execFile.mockImplementation((_bin, args, _options, done) => {
+    void readFile(args[args.indexOf("--video") + 1]!).then((bytes) => {
+      analyzed = bytes;
+      done(null, '{"error":"no_pose_detected"}');
+    }, (error: Error) => done(error, ""));
+  });
   await storage.writeUpload(input.clip.uploadId, videoFixture, { contentType: "video/mp4" });
   await expect(createLocalCvProvider(storage).analyze(input))
     .rejects.toMatchObject({ message: "no_pose_detected", retryable: false });
@@ -51,5 +57,6 @@ it("passes the adapter's stored bytes to the analyzer and does not mask analyzer
   expect(bin).toBe("python3");
   expect(args[0]).toMatch(/pose_analyzer\.py$/);
   expect(args.slice(-2)).toEqual(["--clip-duration-ms", "4000"]);
-  expect(await readFile(args[args.indexOf("--video") + 1]!)).toEqual(videoFixture);
+  expect(analyzed).toEqual(videoFixture);
+  await expect(readFile(args[args.indexOf("--video") + 1]!)).rejects.toMatchObject({ code: "ENOENT" });
 });

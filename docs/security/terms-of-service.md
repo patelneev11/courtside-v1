@@ -25,5 +25,5 @@ We will post updated Terms with their version and seek renewed acceptance when r
 ## Launch preconditions (internal; do not publish)
 
 - Publish the approved Terms and Privacy Policy together under `2026-12-v1`. Set `GOOGLE_OAUTH_TERMS_VERSION=2026-12-v1` per [PR #81](https://github.com/patelneev11/courtside-v1/pull/81). The client sends `acceptedTerms: true` and this exact `termsVersion` under the [PR #82 OpenAPI contract](https://github.com/patelneev11/courtside-v1/pull/82); reject missing or stale versions.
-- Apply [PR #84](https://github.com/patelneev11/courtside-v1/pull/84)'s `terms_version` and `accepted_terms_at` columns and set `GOOGLE_OAUTH_REQUIRE_TERMS_PERSISTENCE=true` before enabling Google registration. Verify version and timestamp are recorded before account/session issuance.
+- Apply [PR #84](https://github.com/patelneev11/courtside-v1/pull/84)'s `0007_google_oauth` migration before enabling Google registration or sign-in on PostgreSQL. Outside sandbox/test mode, PR #81 fails closed if the required migration columns are missing. Verify that registration records `terms_version` and `accepted_terms_at` before issuing a session.
 - Auth owner follow-up and password-signup launch blocker: enforce the same versioned acceptance, persistence and rejection of missing or stale versions on password signup. This draft does not change signup behavior.

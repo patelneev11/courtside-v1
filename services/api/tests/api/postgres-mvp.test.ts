@@ -828,14 +828,14 @@ describe.skipIf(!configured)("Standalone Postgres 16 MVP verification (migration
       const { rows: [jobRow] } = await service.query<{ purged_at: Date | null }>(
         "SELECT purged_at FROM app.ai_coach_jobs WHERE id = $1", [jobId],
       );
-      const { rows: [clipRow] } = await service.query<{ purged_at: Date | null; storage_key: string | null }>(
-        "SELECT purged_at, storage_key FROM app.clips WHERE id = $1", [clipId],
+      const { rows: [clipRow] } = await service.query<{ purged_at: Date | null }>(
+        "SELECT purged_at FROM app.clips WHERE id = $1", [clipId],
       );
       const { rows: analyses } = await service.query("SELECT id FROM app.clip_analyses WHERE job_id = $1", [jobId]);
       const { rows: frames } = await service.query("SELECT id FROM app.clip_analysis_frames WHERE clip_id = $1", [clipId]);
       expect(jobRow.purged_at).not.toBeNull();
       expect(clipRow.purged_at).not.toBeNull();
-      expect(clipRow.storage_key).toBeNull();
+      expect((await service.query("SELECT storage_key FROM app.clip_upload_metadata($1)", [clipId])).rows).toEqual([]);
       expect(analyses).toHaveLength(0);
       expect(frames).toHaveLength(0);
 

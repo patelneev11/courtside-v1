@@ -14,11 +14,11 @@ type Job = {
   finished_at: Date | null; failure_code: string | null;
 };
 type Clip = {
-  id: string; status: string; size_bytes: string; duration_ms: number | null;
+  id: string; status: string; size_bytes: string | null; duration_ms: number | null;
   expires_at: Date | null; revoked_at: Date | null; policy_version: string | null;
 };
 
-const pendingGrant = `c.id = $1 AND c.storage_key = $2 AND c.status = 'uploading'
+const pendingGrant = `c.id = $1 AND m.storage_key = $2 AND c.status = 'uploading'
   AND c.expires_at > clock_timestamp()
   AND v.id = c.consent_id AND v.revoked_at IS NULL AND v.policy_version = $3
   AND EXISTS (SELECT 1 FROM app.consent_records h WHERE h.user_id = c.user_id
@@ -117,7 +117,8 @@ export class PostgresCoachStore {
     const params = this.grantParams(grantUrl);
     if (!params) return false;
     const { rowCount } = await this.service.query(
-      `SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id WHERE ${pendingGrant}`, params,
+      `SELECT 1 FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+        CROSS JOIN app.clip_upload_metadata($1) m WHERE ${pendingGrant}`, params,
     );
     return Boolean(rowCount);
   }
@@ -130,7 +131,8 @@ export class PostgresCoachStore {
     if (!params) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
     await phaseTransaction(this.servicePool, async (db) => {
       const { rows: [pending] } = await db.query<{ size_bytes: string; content_type: string }>(
-        `SELECT c.size_bytes, c.content_type FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+        `SELECT m.size_bytes, m.content_type FROM app.clips c JOIN app.consent_records v ON v.id = c.consent_id
+          CROSS JOIN app.clip_upload_metadata($1) m
           WHERE ${pendingGrant} FOR UPDATE OF c`, params,
       );
       if (!pending) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
@@ -142,7 +144,8 @@ export class PostgresCoachStore {
         const { rowCount } = await db.query(
           `UPDATE app.clips c SET status = 'ready', duration_ms = $4, size_bytes = $5,
             expires_at = NULL, upload_completed_at = clock_timestamp()
-            FROM app.consent_records v WHERE ${pendingGrant}`, [...params, measured.durationMs, measured.sizeBytes],
+            FROM app.consent_records v CROSS JOIN app.clip_upload_metadata($1) m
+            WHERE ${pendingGrant}`, [...params, measured.durationMs, measured.sizeBytes],
         );
         if (!rowCount) throw new ApiError("CLIP_UPLOAD_NOT_FOUND");
       } catch (error) {
@@ -154,8 +157,9 @@ export class PostgresCoachStore {
 
   async ownedClip(owner: string, clip: string, consent: string) {
     const { rows: [row] } = await this.service.query<Clip>(
-      `SELECT c.id, c.status, c.size_bytes, c.duration_ms, c.expires_at, r.revoked_at, r.policy_version
+      `SELECT c.id, c.status, m.size_bytes, m.duration_ms, c.expires_at, r.revoked_at, r.policy_version
         FROM app.clips c LEFT JOIN app.consent_records r ON r.id = c.consent_id
+        LEFT JOIN LATERAL app.clip_upload_metadata(c.id) m ON true
         WHERE c.id = $1 AND c.user_id = $2 AND c.status <> 'deleted' AND c.consent_id = $3`, [clip, owner, consent],
     );
     if (!row) {

@@ -167,7 +167,8 @@ export class PostgresCoachJobStore implements CoachWorkerStore {
     return transaction(this.servicePool, async (db) => {
       await db.query("SELECT 1 FROM app.ai_coach_jobs WHERE id = $1 FOR UPDATE", [jobId]);
       const { rows: [row] } = await db.query<Row & { usable: boolean }>(
-        `SELECT j.*, k.size_bytes, k.duration_ms, COALESCE(m.upload_completed_at, k.updated_at) AS uploaded_at, ${usable("$2")} AS usable
+        `SELECT j.*, m.size_bytes, m.duration_ms, COALESCE(m.upload_completed_at, k.updated_at) AS uploaded_at,
+            (m.size_bytes IS NOT NULL AND ${usable("$2")}) AS usable
           FROM app.ai_coach_jobs j LEFT JOIN app.clips k ON k.id = j.clip_id
           LEFT JOIN LATERAL app.clip_upload_metadata(k.id) m ON true
           WHERE j.id = $1 AND j.kind = 'clip_analysis'`, [jobId, this.scopedPolicy],

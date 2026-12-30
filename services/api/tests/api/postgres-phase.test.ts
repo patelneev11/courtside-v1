@@ -97,7 +97,8 @@ it.skipIf(!configured)("restarts with durable private sessions, social interacti
       VALUES ($1, $2, $3, 'Practice your footwork', '[]', $4)`, [jobId, ids.clipId, owner.id, hud]);
     const { rows: [{ id: pendingClip }] } = await service.query<{ id: string }>(
       `INSERT INTO app.clips (user_id, consent_id, storage_key, content_type, size_bytes, duration_ms, status, expires_at)
-        SELECT user_id, consent_id, $2, content_type, size_bytes, duration_ms, 'ready', expires_at FROM app.clips WHERE id = $1
+        SELECT c.user_id, c.consent_id, $2, m.content_type, m.size_bytes, m.duration_ms, 'ready', c.expires_at
+        FROM app.clips c CROSS JOIN app.clip_upload_metadata($1) m WHERE c.id = $1
         RETURNING id`, [ids.clipId, randomUUID()],
     );
     await service.query(`INSERT INTO app.ai_coach_jobs (id, user_id, kind, clip_id, idempotency_key, deadline_at)

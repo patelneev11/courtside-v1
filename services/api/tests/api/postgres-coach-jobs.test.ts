@@ -344,6 +344,22 @@ describe.skipIf(!configured)("Postgres AI Coach stores with migration 0004", () 
     expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 7 }]);
   });
 
+  it("settles an in-flight call after its clip is purged and metadata is no longer visible", async () => {
+    const now = noon(4);
+    const { owner, jobId } = await admitted(now);
+    const claim = await jobs.claim(jobId, "a", now, 1000);
+    expect(claim).toMatchObject({ kind: "claimed", job: { clip: { sizeBytes: 50, durationMs: 500 } } });
+    if (claim.kind !== "claimed") throw new Error("Job was not claimed");
+    const { uploadId } = claim.job.clip;
+    await jobs.startAttempt(jobId, "a", now);
+    await coach.drop(owner, uploadId, "clip");
+    await service.query("SELECT app.purge_clip($1)", [uploadId]);
+    expect((await service.query("SELECT size_bytes FROM app.clip_upload_metadata($1)", [uploadId])).rows).toEqual([]);
+
+    expect(await jobs.settleCall(jobId, "a", 1, 7, now)).toBe(false);
+    expect(await ledger(jobId)).toEqual([{ attempt: 1, cost: 7 }]);
+  });
+
   it("charges an in-flight call that returns no usage after consent withdrawal", async () => {
     const { jobId } = await work((owner) => async (input) => {
       await coach.revoke(owner);

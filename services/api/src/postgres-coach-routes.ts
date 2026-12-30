@@ -76,7 +76,7 @@ export function postgresCoachRoutes(store: PostgresCoachStore, mutate: Mutate, l
         if (clip.expires_at && +clip.expires_at <= Date.now()) throw new ApiError("CLIP_UPLOAD_EXPIRED");
         if (clip.status !== "ready") throw new ApiError("CLIP_UPLOAD_INCOMPLETE");
         if (!clip.duration_ms || clip.duration_ms < 3 || clip.duration_ms > limits.maxClipDurationMs ||
-          Number(clip.size_bytes) > limits.maxClipBytes) throw new ApiError("CLIP_INVALID");
+          clip.size_bytes === null || Number(clip.size_bytes) > limits.maxClipBytes) throw new ApiError("CLIP_INVALID");
         const now = Date.now();
         const result = await store.admit(ctx.actor.id, uploadId, admission, now);
         if ("reason" in result) {

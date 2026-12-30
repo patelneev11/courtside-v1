@@ -66,11 +66,18 @@ export class PostgresAuthStore implements AuthStore {
         if (input.google && !await this.recordGoogleUse(
           client, "courtside:google:used-registration", input.google.pendingHash, input.google.expiresAt,
         )) throw new ApiError("PENDING_TOKEN_INVALID");
+        const terms = input.terms && (await client.query(
+          `SELECT 1 FROM pg_attribute WHERE attrelid = 'app.users'::regclass
+           AND attname IN ('terms_version', 'accepted_terms_at') AND NOT attisdropped`,
+        )).rowCount === 2 ? input.terms : undefined;
         const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
-          `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at, email_verified, image)
-           VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE $6 END, $7, $8) RETURNING ${accountColumns}`,
+          `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at, email_verified, image
+             ${terms ? ", terms_version, accepted_terms_at" : ""})
+           VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE $6 END, $7, $8${terms ? ", $9, $10" : ""})
+           RETURNING ${accountColumns}`,
           [input.email, input.name, input.passwordHash, input.isMinor, input.ageScreenedAt === undefined,
-            input.ageScreenedAt, input.emailVerified ?? null, input.image ?? null],
+            input.ageScreenedAt, input.emailVerified ?? null, input.image ?? null,
+            ...(terms ? [terms.version, terms.acceptedAt] : [])],
         );
         await client.query("INSERT INTO app.user_roles (user_id, role) VALUES ($1, $2)", [user.id, input.role]);
         if (input.google) {
@@ -155,6 +162,21 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
+  async attachGoogleSubject(userId: string, subject: string) {
+    return this.transaction(async (client) => {
+      const inserted = await client.query(
+        `INSERT INTO app.accounts (user_id, type, provider, provider_account_id) VALUES ($1, 'oauth', 'google', $2)
+         ON CONFLICT (provider, provider_account_id) DO NOTHING`, [userId, subject],
+      );
+      if (inserted.rowCount) return true;
+      const existing = await client.query(
+        "SELECT 1 FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1 AND user_id = $2",
+        [subject, userId],
+      );
+      return Boolean(existing.rowCount);
+    });
+  }
+
   async createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date) {
     await this.transaction((client) => this.recordGoogleUse(client, binding, nonceHash, expires));
   }
@@ -198,7 +220,10 @@ export class PostgresAuthStore implements AuthStore {
 
   async unlinkAccount(provider: string, accountId: string) {
     await this.transaction(async (client) => {
-      await client.query("DELETE FROM app.accounts WHERE provider = $1 AND provider_account_id = $2", [provider, accountId]);
+      const { rows: [removed] } = await client.query<{ user_id: string }>(
+        "DELETE FROM app.accounts WHERE provider = $1 AND provider_account_id = $2 RETURNING user_id", [provider, accountId],
+      );
+      if (provider === "google" && removed) await client.query("DELETE FROM app.sessions WHERE user_id = $1", [removed.user_id]);
     });
   }
 
@@ -391,8 +416,15 @@ export class PostgresAuthStore implements AuthStore {
     });
   }
 
-  async createSession({ sessionToken, userId, expires }: AdapterSession) {
+  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string) {
     return this.transaction(async (client) => {
+      if (googleSubject !== undefined) {
+        const link = await client.query(
+          "SELECT 1 FROM app.accounts WHERE provider = 'google' AND provider_account_id = $1 AND user_id = $2 FOR KEY SHARE",
+          [googleSubject, userId],
+        );
+        if (!link.rowCount) throw new ApiError("UNAUTHENTICATED");
+      }
       const { rows: [row] } = await client.query<StoredSession>(
         `INSERT INTO app.sessions (session_token, user_id, expires) VALUES ($1, $2, $3) RETURNING ${sessionColumns}`,
         [hashSessionToken(sessionToken), userId, expires],

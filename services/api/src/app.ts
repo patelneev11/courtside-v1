@@ -39,6 +39,7 @@ type ApiOptions = {
   allowedOrigins?: string[];
   authSecret: string;
   googleOAuth?: GoogleOAuth | null;
+  googleTermsVersion?: string;
   rateLimit?: AuthRateLimitOptions;
   trustProxy?: boolean;
   activity?: ActivityStore; phaseReceipts?: PhaseReceipts; coach?: CoachOptions; activityRateLimit?: { perActor: number; windowMs: number };
@@ -83,6 +84,7 @@ async function readJson(request: IncomingMessage) {
 export function createApiServer({
   store, compete, origin, allowedOrigins, authSecret, rateLimit, trustProxy = false, booking,
   googleOAuth = createGoogleOAuth(origin),
+  googleTermsVersion = process.env.GOOGLE_OAUTH_TERMS_VERSION?.trim(),
   activity = new MemoryActivityStore(), phaseReceipts, coach, postgresCoach, postgresCoachRunner, coachConnect,
   sandboxClipUpload = false,
   activityRateLimit = { perActor: 30, windowMs: 60_000 },
@@ -106,7 +108,7 @@ export function createApiServer({
   const limitGoogle = {
     start: createAuthRateLimiter(rateLimit), callback: createAuthRateLimiter(rateLimit),
     mobileStart: createAuthRateLimiter(rateLimit), mobile: createAuthRateLimiter(rateLimit),
-    complete: createAuthRateLimiter(rateLimit),
+    link: createAuthRateLimiter(rateLimit), complete: createAuthRateLimiter(rateLimit),
   };
   const limitClipUpload = createAuthRateLimiter(rateLimit);
   const bookingService = booking && new BookingService(booking.store, store, booking.stripe, booking.paymentsEnabled);
@@ -171,11 +173,11 @@ export function createApiServer({
     return account;
   }
 
-  async function issueSession(account: AccountRecord, transport: "cookie" | "bearer") {
+  async function issueSession(account: AccountRecord, transport: "cookie" | "bearer", googleSubject?: string) {
     const sessionToken = randomBytes(32).toString("base64url");
-    const { expires } = await adapter.createSession({
+    const { expires } = await store.createSession({
       sessionToken, userId: account.id, expires: new Date(Date.now() + sessionMaxAge * 1000),
-    });
+    }, googleSubject);
     const session = { account: publicAccount(account), expiresAt: expires,
       csrfToken: transport === "cookie" ? sessionCsrfToken(sessionToken) : null };
     return { session, sessionToken };
@@ -183,6 +185,7 @@ export function createApiServer({
 
   const google = googleRoutes({
     store, webOrigin, authSecret, oauth: googleOAuth, readJson, isTrustedOrigin, requireCsrf,
+    requireSession: (request) => requireSession(request, adapter), termsVersion: googleTermsVersion,
     issueSession, sessionCookie: cookie, sessionMaxAge, bootstrapCookie, json,
   });
 

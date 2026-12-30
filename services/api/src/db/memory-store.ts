@@ -13,6 +13,7 @@ import {
 export class MemoryAuthStore implements AuthStore {
   private users = new Map<string, UserRecord>();
   private sessions = new Map<string, Pick<AdapterSession, "userId" | "expires">>();
+  private googleSessionSubjects = new Map<string, string>();
   private accounts = new Map<string, AdapterAccount>();
   private verificationTokens = new Map<string, VerificationToken>();
   private googleStates = new Map<string, number>();
@@ -39,6 +40,7 @@ export class MemoryAuthStore implements AuthStore {
       image: input.image ?? null, passwordHash: input.passwordHash,
       isMinor: input.isMinor, ageScreenedAt: input.ageScreenedAt === undefined ? now : input.ageScreenedAt,
       createdAt: now, updatedAt: now,
+      ...(input.terms && { termsVersion: input.terms.version, acceptedTermsAt: input.terms.acceptedAt }),
     });
     this.roles.set(user.id, [input.role]);
     if (google && googleKey) {
@@ -98,6 +100,14 @@ export class MemoryAuthStore implements AuthStore {
     this.accounts.set(JSON.stringify([account.provider, account.providerAccountId]), account);
   }
 
+  async attachGoogleSubject(userId: string, subject: string) {
+    const key = JSON.stringify(["google", subject]);
+    const existing = this.accounts.get(key);
+    if (existing) return existing.userId === userId;
+    this.accounts.set(key, { userId, type: "oauth", provider: "google", providerAccountId: subject });
+    return true;
+  }
+
   async createGoogleMobileNonce(binding: string, nonceHash: string, expires: Date) {
     this.recordGoogleMobileUse(binding, nonceHash, expires);
   }
@@ -143,6 +153,14 @@ export class MemoryAuthStore implements AuthStore {
 
   async unlinkAccount(provider: string, accountId: string) {
     this.accounts.delete(JSON.stringify([provider, accountId]));
+    if (provider === "google") {
+      for (const [hash, subject] of this.googleSessionSubjects) {
+        if (subject === accountId) {
+          this.sessions.delete(hash);
+          this.googleSessionSubjects.delete(hash);
+        }
+      }
+    }
   }
 
   async getAccount(userId: string) {
@@ -245,8 +263,13 @@ export class MemoryAuthStore implements AuthStore {
       this.entitlementRecords.get(id));
   }
 
-  async createSession({ sessionToken, userId, expires }: AdapterSession) {
-    this.sessions.set(hashSessionToken(sessionToken), { userId, expires });
+  async createSession({ sessionToken, userId, expires }: AdapterSession, googleSubject?: string) {
+    const hash = hashSessionToken(sessionToken);
+    if (googleSubject !== undefined) {
+      if (this.accounts.get(JSON.stringify(["google", googleSubject]))?.userId !== userId) throw new ApiError("UNAUTHENTICATED");
+      this.googleSessionSubjects.set(hash, googleSubject);
+    }
+    this.sessions.set(hash, { userId, expires });
     return { sessionToken, userId, expires };
   }
 
@@ -266,7 +289,9 @@ export class MemoryAuthStore implements AuthStore {
   }
 
   async deleteSession(token: string) {
-    this.sessions.delete(hashSessionToken(token));
+    const hash = hashSessionToken(token);
+    this.sessions.delete(hash);
+    this.googleSessionSubjects.delete(hash);
   }
 
   async createVerificationToken(token: VerificationToken) {

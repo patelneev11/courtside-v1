@@ -1,11 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import type { AccountRecord, AuthStore } from "../db/types.js";
+import type { AccountRecord, AuthStore, UserSession } from "../db/types.js";
 import { cookieToken } from "../middleware/auth.js";
 import { ApiError, email, signupIsMinor } from "../schemas/auth.js";
 import type { GoogleCodeExchange, GoogleOAuth } from "./google-provider.js";
-import { loginCsrfCookieName, matchesCsrfToken, openLoginCsrfToken } from "./session.js";
+import { loginCsrfCookieName, matchesCsrfToken, openLoginCsrfToken, sessionCsrfToken } from "./session.js";
 
 const stateCookie = "__Host-courtside-google-oauth";
 const pendingCookie = "__Host-courtside-google-pending";
@@ -16,12 +16,16 @@ const nonce = z.string().min(1).max(256);
 const name = z.string().trim().min(1).max(100).refine((value) => !value.includes("\0"));
 const code = z.string().min(1).max(2048);
 const platform = z.enum(["ios", "android"]);
-const mobileStartInput = z.strictObject({ platform, mode: z.enum(["id_token", "pkce"]) });
+const intent = z.enum(["signin", "link"]).default("signin");
+const mobileStartInput = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("id_token"), platform, intent }),
+  z.strictObject({ mode: z.literal("pkce"), platform: z.literal("ios"), intent }),
+]);
 const redirectUri = z.url();
 const mobileInput = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("id_token"), platform, idToken: z.string().min(1).max(4096), nonce }),
   z.strictObject({
-    mode: z.literal("pkce"), platform, code, codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+    mode: z.literal("pkce"), platform: z.literal("ios"), code, codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
     redirectUri: z.string().refine((value) => !/[\s\p{Cc}]/u.test(value) && redirectUri.safeParse(value).success),
     nonce,
   }),
@@ -37,6 +41,7 @@ const completionInput = z.discriminatedUnion("transport", [
 ]);
 const statePayload = z.object({
   state: z.string(), nonce: z.string(), codeVerifier: z.string(), returnTo: z.string(), exp: z.int(),
+  linkUserId: z.string().optional(),
 });
 const profilePayload = z.object({
   sub: z.string().regex(/^[!-~]{1,255}$/), email, name: name.nullable(), image: z.string().nullable(),
@@ -51,9 +56,11 @@ const claimsPayload = z.object({
 });
 type Profile = z.infer<typeof profilePayload>;
 type Transport = z.infer<typeof completionInput>["transport"];
-type Route = "start" | "callback" | "mobileStart" | "mobile" | "complete";
+type Route = "start" | "callback" | "mobileStart" | "mobile" | "link" | "complete";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const mobileBinding = ({ platform, mode }: z.infer<typeof mobileStartInput>) => `courtside:google:mobile:${platform}:${mode}`;
+type MobileFlow = Pick<z.infer<typeof mobileStartInput>, "platform" | "mode">;
+const mobileBinding = ({ platform, mode }: MobileFlow, linkUserId?: string) =>
+  `courtside:google:mobile:${platform}:${mode}:${linkUserId === undefined ? "signin" : `link:${linkUserId}`}`;
 
 export function googleRoute(method: string | undefined, path: string): Route | undefined {
   if (method === "GET") {
@@ -63,13 +70,14 @@ export function googleRoute(method: string | undefined, path: string): Route | u
   if (method === "POST") {
     if (path === "/api/v1/auth/google/mobile/start") return "mobileStart";
     if (path === "/api/v1/auth/google/mobile") return "mobile";
+    if (path === "/api/v1/auth/google/link") return "link";
     if (path === "/api/v1/auth/google/complete") return "complete";
   }
 }
 
-function safeReturnTo(params: URLSearchParams, origin: string) {
+function safeReturnTo(params: URLSearchParams, origin: string, defaultPath: string) {
   const values = params.getAll("returnTo");
-  if (!values.length) return "/";
+  if (!values.length) return defaultPath;
   const [returnTo] = values;
   const isUnsafe = (value: string) => !value.startsWith("/") || value.startsWith("//") || /[\\\p{Cc}]/u.test(value);
   if (values.length !== 1 || returnTo.length > 2048 || isUnsafe(returnTo)) throw new ApiError("VALIDATION_ERROR");
@@ -139,7 +147,9 @@ type Options = {
   readJson(request: IncomingMessage): Promise<unknown>;
   isTrustedOrigin(origin: string | undefined): boolean;
   requireCsrf(request: IncomingMessage, token: string | undefined): void;
-  issueSession(account: AccountRecord, transport: Transport): Promise<{
+  requireSession(request: IncomingMessage): Promise<UserSession>;
+  termsVersion?: string;
+  issueSession(account: AccountRecord, transport: Transport, googleSubject: string): Promise<{
     session: unknown; sessionToken: string;
   }>;
   sessionCookie(token: string, maxAge: number): string;
@@ -149,13 +159,27 @@ type Options = {
 };
 
 export function googleRoutes({
-  store, webOrigin, authSecret, oauth, readJson, isTrustedOrigin, requireCsrf,
+  store, webOrigin, authSecret, oauth, readJson, isTrustedOrigin, requireCsrf, requireSession, termsVersion,
   issueSession, sessionCookie, sessionMaxAge, bootstrapCookie, json,
 }: Options) {
   const credentialKey = createHash("sha256").update("courtside-google-oauth\0").update(authSecret).digest();
 
   function redirectToWeb(response: ServerResponse, path: string) {
     return redirect(response, new URL(path, webOrigin).href);
+  }
+
+  async function linkUser(request: IncomingMessage, cookieOnly = false) {
+    if (cookieOnly && request.headers.authorization !== undefined) throw new ApiError("UNAUTHENTICATED");
+    const { user, session } = await requireSession(request);
+    if (!cookieOnly && request.headers.authorization === undefined) requireCsrf(request, sessionCsrfToken(session.sessionToken));
+    return user.id;
+  }
+
+  function mobileAudience(provider: GoogleOAuth, { mode, platform }: MobileFlow) {
+    const ios = provider.config.mobile.ios;
+    const audience = mode === "pkce" ? ios?.redirectUris.length && ios.clientId : provider.config.mobile.idTokenAudiences[platform];
+    if (!audience) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
+    return audience;
   }
 
   async function identity(
@@ -210,6 +234,7 @@ export function googleRoutes({
     const parsed = completionInput.safeParse(await readJson(request));
     if (!parsed.success) throw new ApiError("VALIDATION_ERROR");
     const input = parsed.data;
+    if (input.termsVersion !== termsVersion) throw new ApiError("VALIDATION_ERROR");
     const { transport } = input;
     if (transport === "cookie") {
       requireCsrf(request, openLoginCsrfToken(cookieToken(request, loginCsrfCookieName), authSecret));
@@ -237,8 +262,9 @@ export function googleRoutes({
       name: input.name?.trim() || pending.name, email: pending.email, image: pending.image, passwordHash: null,
       emailVerified: now, ageScreenedAt: now, isMinor, role: input.role,
       google: registration,
+      terms: { version: input.termsVersion, acceptedAt: now },
     });
-    const { session, sessionToken } = await issueSession(account, transport);
+    const { session, sessionToken } = await issueSession(account, transport, pending.sub);
     if (transport === "cookie") response.setHeader("Set-Cookie", [
       flowCookie(pendingCookie, "", 0), sessionCookie(sessionToken, sessionMaxAge), bootstrapCookie("", 0),
     ]);
@@ -259,11 +285,15 @@ export function googleRoutes({
     if ((route === "start" || route === "callback") && !web) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
     limit();
     if (route === "start" && web) {
-      const returnTo = safeReturnTo(params, webOrigin);
+      const intents = params.getAll("intent");
+      const parsed = intent.safeParse(intents[0]);
+      if (intents.length > 1 || !parsed.success) throw new ApiError("VALIDATION_ERROR");
+      const linkUserId = parsed.data === "link" ? await linkUser(request, true) : undefined;
+      const returnTo = safeReturnTo(params, webOrigin, linkUserId ? "/settings/account?linked=google" : "/");
       const state = randomToken();
       const nonce = randomToken();
       const codeVerifier = randomToken();
-      const value = seal("state", { state, nonce, codeVerifier, returnTo, exp: Date.now() + credentialMaxAge * 1000 }, credentialKey);
+      const value = seal("state", { state, nonce, codeVerifier, returnTo, linkUserId, exp: Date.now() + credentialMaxAge * 1000 }, credentialKey);
       if (value.length > 4000) throw new ApiError("VALIDATION_ERROR");
       response.setHeader("Set-Cookie", flowCookie(stateCookie, value, credentialMaxAge));
       const authorization = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -282,6 +312,7 @@ export function googleRoutes({
         || !await store.consumeGoogleState(digest(flow.state), new Date(flow.exp))) {
         throw new ApiError("OAUTH_STATE_INVALID");
       }
+      if (flow.linkUserId && flow.linkUserId !== await linkUser(request, true)) throw new ApiError("UNAUTHENTICATED");
       const codes = params.getAll("code");
       const errors = params.getAll("error");
       if (codes.length === 0 && errors.length === 1 && errors[0] === "access_denied") {
@@ -292,10 +323,14 @@ export function googleRoutes({
       }
       const { profile } = await identity(oauth, { code: codes[0], codeVerifier: flow.codeVerifier, redirectUri: web.redirectUri },
         web.clientId, flow.nonce);
+      if (flow.linkUserId) {
+        const attached = await store.attachGoogleSubject(flow.linkUserId, profile.sub);
+        return redirectToWeb(response, attached ? flow.returnTo : "/settings/account?error=GOOGLE_ALREADY_LINKED");
+      }
       const account = await resolve(profile);
       if (account === false) return redirectToWeb(response, "/sign-in?error=ACCOUNT_LINK_REQUIRED");
       if (account) {
-        const { sessionToken } = await issueSession(account, "cookie");
+        const { sessionToken } = await issueSession(account, "cookie", profile.sub);
         response.appendHeader("Set-Cookie", sessionCookie(sessionToken, sessionMaxAge));
         return redirectToWeb(response, flow.returnTo);
       }
@@ -303,23 +338,25 @@ export function googleRoutes({
       return redirectToWeb(response, "/auth/google/complete");
     }
 
-    if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("VALIDATION_ERROR");
     if (route === "mobileStart") {
       const parsed = mobileStartInput.safeParse(await readJson(request));
       if (!parsed.success) throw new ApiError("VALIDATION_ERROR");
-      if (!oauth.config.mobile[parsed.data.platform]) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
+      const linkUserId = parsed.data.intent === "link" ? await linkUser(request) : undefined;
+      if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("VALIDATION_ERROR");
+      mobileAudience(oauth, parsed.data);
       const nonce = randomToken();
       const expiresAt = new Date(Date.now() + credentialMaxAge * 1000);
-      await store.createGoogleMobileNonce(mobileBinding(parsed.data), digest(nonce), expiresAt);
+      await store.createGoogleMobileNonce(mobileBinding(parsed.data, linkUserId), digest(nonce), expiresAt);
       return json(response, 200, { nonce, expiresAt });
     }
+    const linkUserId = route === "link" ? await linkUser(request) : undefined;
+    if (request.headers.origin !== undefined && !isTrustedOrigin(request.headers.origin)) throw new ApiError("VALIDATION_ERROR");
     const parsed = mobileInput.safeParse(await readJson(request));
     if (!parsed.success) throw new ApiError("VALIDATION_ERROR");
     const input = parsed.data;
-    const client = oauth.config.mobile[input.platform];
-    if (!client) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
-    if (input.mode === "pkce" && !client.redirectUris.includes(input.redirectUri)) throw new ApiError("VALIDATION_ERROR");
-    const binding = mobileBinding(input);
+    const audience = mobileAudience(oauth, input);
+    if (input.mode === "pkce" && !oauth.config.mobile.ios?.redirectUris.includes(input.redirectUri)) throw new ApiError("VALIDATION_ERROR");
+    const binding = mobileBinding(input, linkUserId);
     const nonceHash = digest(input.nonce);
     if (!await store.checkGoogleMobileNonce(binding, nonceHash, input.mode === "pkce" ? digest(input.code) : undefined)) {
       throw new ApiError("GOOGLE_TOKEN_INVALID");
@@ -327,7 +364,7 @@ export function googleRoutes({
     const exchange = input.mode === "pkce"
       ? { code: input.code, codeVerifier: input.codeVerifier, redirectUri: input.redirectUri, platform: input.platform }
       : input.idToken;
-    const { profile, claims } = await identity(oauth, exchange, client.clientId, input.nonce);
+    const { profile, claims } = await identity(oauth, exchange, audience, input.nonce);
     const now = Math.floor(Date.now() / 1000);
     const tokenExpiry = new Date(claims.exp * 1000);
     if (claims.iat === undefined || claims.iat > now || claims.iat < now - credentialMaxAge || claims.iat >= claims.exp
@@ -338,10 +375,14 @@ export function googleRoutes({
     if (!await store.consumeGoogleMobileNonce(binding, nonceHash, tokenHash, tokenExpiry)) {
       throw new ApiError("GOOGLE_TOKEN_INVALID");
     }
+    if (linkUserId) {
+      if (!await store.attachGoogleSubject(linkUserId, profile.sub)) throw new ApiError("GOOGLE_ALREADY_LINKED");
+      return response.writeHead(204).end();
+    }
     const account = await resolve(profile);
     if (account === false) throw new ApiError("ACCOUNT_LINK_REQUIRED");
     if (account) {
-      const { session, sessionToken } = await issueSession(account, "bearer");
+      const { session, sessionToken } = await issueSession(account, "bearer", profile.sub);
       return json(response, 200, { transport: "bearer", session, accessToken: sessionToken });
     }
     const { email, name, image } = profile;

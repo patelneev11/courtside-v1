@@ -52,7 +52,8 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     const revokedHash = createHash("sha256").update(`revoked:${suffix}`).digest("hex");
     const google = { subject: suffix, pendingHash, expiresAt: expiry };
     try {
-      const input = { ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, google };
+      const input = { ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, google,
+        terms: { version: "v1", acceptedAt: now } };
       await store.revokeGoogleRegistration(revokedHash, expiry);
       await expect(store.register({ ...input, google: { ...google, pendingHash: revokedHash } }))
         .rejects.toMatchObject({ code: "PENDING_TOKEN_INVALID" });
@@ -65,6 +66,14 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       expect(await store.getUserByAccount("google", suffix)).toMatchObject({ email: googleEmail, emailVerified: now });
       expect(await store.getUserByEmail(googleEmail)).toMatchObject({ passwordHash: null, isMinor: true, ageScreenedAt: now });
       expect(await store.getUserByEmail(googleEmail)).not.toHaveProperty("dateOfBirth");
+      const { rows: [acceptance] } = await auth.query(
+        `SELECT to_jsonb(u) ->> 'terms_version' AS version,
+                (to_jsonb(u) ->> 'accepted_terms_at')::timestamptz AS "acceptedAt",
+                to_jsonb(u) ?& ARRAY['terms_version', 'accepted_terms_at'] AS supported
+         FROM app.users u WHERE email = $1`, [googleEmail],
+      );
+      expect(acceptance).toEqual(acceptance.supported
+        ? { supported: true, ...input.terms } : { supported: false, version: null, acceptedAt: null });
       const account = await store.getUserByAccount("google", suffix);
       expect(await store.getPlayerProfile(account!.id)).toBeNull();
       await expect(store.register({ ...registration, email: googleOtherEmail, google: { ...google, pendingHash: `${pendingHash}2` } }))
@@ -74,6 +83,34 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
         .filter(Boolean)).toHaveLength(1);
     } finally {
       await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[state, pendingHash, revokedHash]]);
+    }
+  });
+
+  it("does not move a Google link between accounts and revokes sessions on unlink without schema changes", async () => {
+    const subject = `link-${suffix}`;
+    const input = { name: null, role: "player", isMinor: false, passwordHash: null } as const;
+    const addresses = [`first-${googleOtherEmail}`, `second-${googleOtherEmail}`];
+    try {
+      const accounts = await Promise.all(addresses.map((email) => store.register({ ...input, email })));
+      const attached = await Promise.all(accounts.map(({ id }) => store.attachGoogleSubject(id, subject)));
+      expect(attached.filter(Boolean)).toHaveLength(1);
+      const [winner, other] = attached[0] ? accounts : [...accounts].reverse();
+      expect(await store.attachGoogleSubject(winner.id, subject)).toBe(true);
+      expect(await store.attachGoogleSubject(other.id, subject)).toBe(false);
+      expect(await store.getUserByAccount("google", subject)).toMatchObject({ id: winner.id });
+      const expires = new Date(Date.now() + 60_000);
+      const token = () => randomBytes(32).toString("base64url");
+      const googleSession = await store.createSession({ userId: winner.id, expires, sessionToken: token() }, subject);
+      const oldSession = await store.createSession({ userId: winner.id, expires, sessionToken: token() });
+      const unrelated = await store.createSession({ userId: other.id, expires, sessionToken: token() });
+      await store.unlinkAccount("google", subject);
+      expect(await store.getSessionAndUser(googleSession.sessionToken)).toBeNull();
+      expect(await store.getSessionAndUser(oldSession.sessionToken)).toBeNull();
+      expect(await store.getSessionAndUser(unrelated.sessionToken)).not.toBeNull();
+      await expect(store.createSession({ ...googleSession, sessionToken: token() }, subject))
+        .rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+    } finally {
+      await auth.query("DELETE FROM app.users WHERE email = ANY($1)", [addresses]);
     }
   });
 

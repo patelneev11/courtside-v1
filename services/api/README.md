@@ -64,23 +64,44 @@ which must match `AUTH_URL`'s origin or an entry in `CORS_ORIGINS`.
 After valid state, a denied Google consent request redirects to
 `/sign-in?error=OAUTH_CANCELLED`.
 
-`POST /api/v1/auth/google/mobile/start` accepts `{ platform, mode }` and returns
-`{ nonce, expiresAt }`. It binds the single-use nonce to the platform and mode
+`POST /api/v1/auth/google/mobile/start` accepts `{ platform, mode, intent? }`
+and returns `{ nonce, expiresAt }`. It binds the single-use nonce to the platform, mode and intent
 for at most 10 minutes. After obtaining a Google ID token or PKCE code using
 that nonce, call `POST /api/v1/auth/google/mobile` with the same `platform`
 (`ios` or `android`), `mode`, and `nonce`, plus `idToken` for `id_token`,
-or `code`, `codeVerifier` and `redirectUri` for `pkce`. Configure
-`GOOGLE_IOS_CLIENT_ID` and `GOOGLE_IOS_REDIRECT_URIS`, or
-`GOOGLE_ANDROID_CLIENT_ID` and `GOOGLE_ANDROID_REDIRECT_URIS`. The audience
-must match the declared platform's client ID; PKCE checks the exact URI
-against that platform's comma-separated allowlist before contacting Google.
+or `code`, `codeVerifier` and `redirectUri` for iOS-only `pkce`. Android
+Credential Manager uses `id_token` with `GOOGLE_CLIENT_ID` as its audience,
+paired in Google Cloud with the Android package and signing certificate.
+iOS ID tokens use `GOOGLE_IOS_CLIENT_ID` by default (or `GOOGLE_CLIENT_ID` if
+the iOS client ID is absent). If the iOS SDK uses the Web client as
+`serverClientID` alongside an iOS PKCE client, set
+`GOOGLE_IOS_ID_TOKEN_AUDIENCE` to `GOOGLE_CLIENT_ID`'s value. ID-token requests
+have no redirect URI. iOS PKCE uses `GOOGLE_IOS_CLIENT_ID` and checks the
+exact URI against the comma-separated `GOOGLE_IOS_REDIRECT_URIS` allowlist.
 A temporary Google provider outage returns `503 GOOGLE_OAUTH_UNAVAILABLE`.
 
 Only a previously linked Google subject can sign in to an existing account.
 A matching email address alone never links, even if verified. The browser redirects to
 `/sign-in?error=ACCOUNT_LINK_REQUIRED` and mobile receives `409 ACCOUNT_LINK_REQUIRED`.
+Sign in to the existing Courtside account first. With a browser session, call
+`GET /api/v1/auth/google/start?intent=link`; the callback requires a cookie
+session for the original account and defaults to `/settings/account?linked=google`.
+For native linking, start a fresh transaction with `intent: "link"`, then
+submit the same exchange payload to `POST /api/v1/auth/google/link` with an
+active session for that account. Cookie requests to either native link step
+need an allowlisted Origin and the session's CSRF token. Linking does not start
+a new session and never moves a subject owned by another account
+(`GOOGLE_ALREADY_LINKED`). Unlinking revokes Google-issued sessions; PostgreSQL
+revokes all sessions for the affected account because its session table does
+not track provenance.
+
 New users must submit their role, date of birth, `termsVersion`, and `acceptedTerms: true` to
 `POST /api/v1/auth/google/complete` before an account or session is created.
+Set `GOOGLE_OAUTH_TERMS_VERSION` to the currently published Terms/Privacy
+version. Completion rejects missing or mismatched versions with
+`400 VALIDATION_ERROR`. Acceptance is recorded in memory and in PostgreSQL
+when the companion migration's `terms_version` and `accepted_terms_at` columns
+are present; older schemas continue to validate the active version.
 The browser redirects to `/auth/google/complete` with
 `__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
 `X-CSRF-Token` from `GET /api/v1/auth/csrf` and its matching cookie. Mobile

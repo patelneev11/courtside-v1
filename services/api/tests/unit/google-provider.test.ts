@@ -17,12 +17,14 @@ function signedToken(header = { alg: "RS256", kid }, claims = payload) {
 }
 
 describe("Google provider", () => {
-  it("requires both credentials and defaults to the canonical web callback and client ID", () => {
+  it("requires both web credentials but only the web client ID for Android ID tokens", () => {
     expect(createGoogleOAuth(origin, {})).toBeUndefined();
-    expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_SECRET: "  " })).toBeUndefined();
+    expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_SECRET: "  " })?.config).toMatchObject({
+      web: undefined, mobile: { idTokenAudiences: { ios: env.GOOGLE_CLIENT_ID, android: env.GOOGLE_CLIENT_ID } },
+    });
     expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_ID: "" })).toBeUndefined();
     expect(createGoogleOAuth(origin, env)?.config).toMatchObject({
-      web: { clientId: env.GOOGLE_CLIENT_ID, redirectUri: `${origin}/api/v1/auth/google/callback` }, mobile: {},
+      web: { clientId: env.GOOGLE_CLIENT_ID, redirectUri: `${origin}/api/v1/auth/google/callback` },
     });
     expect(createGoogleOAuth(origin, { ...env,
       GOOGLE_OAUTH_REDIRECT_URI: "https://web.example.test/api/v1/auth/google/callback",
@@ -34,9 +36,15 @@ describe("Google provider", () => {
       web: { redirectUri: "https://web.example.test/api/v1/auth/google/callback" },
       mobile: {
         ios: { clientId: "native-ios", redirectUris: ["com.example.ios:/oauth", "com.example.ios:/oauth2"] },
-        android: { clientId: "native-android", redirectUris: ["com.example.android:/oauth"] },
+        idTokenAudiences: { ios: "native-ios", android: env.GOOGLE_CLIENT_ID },
       },
     });
+    expect(createGoogleOAuth(origin, { ...env, GOOGLE_IOS_CLIENT_ID: "native-ios",
+      GOOGLE_IOS_ID_TOKEN_AUDIENCE: env.GOOGLE_CLIENT_ID })?.config.mobile).toMatchObject({
+      ios: { clientId: "native-ios" }, idTokenAudiences: { ios: env.GOOGLE_CLIENT_ID, android: env.GOOGLE_CLIENT_ID },
+    });
+    expect(() => createGoogleOAuth(origin, { ...env, GOOGLE_IOS_ID_TOKEN_AUDIENCE: "unrelated-client" }))
+      .toThrow("GOOGLE_IOS_ID_TOKEN_AUDIENCE");
   });
 
   it("only returns claims signed by a known Google RSA key and caches fetched keys", async () => {

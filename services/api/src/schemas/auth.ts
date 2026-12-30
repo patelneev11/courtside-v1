@@ -61,6 +61,7 @@ const errors = {
   GOOGLE_TOKEN_INVALID: [400, "Invalid Google credentials"],
   GOOGLE_EMAIL_UNVERIFIED: [400, "Google email must be verified"],
   ACCOUNT_LINK_REQUIRED: [409, "Google sign-in cannot automatically link this account"],
+  GOOGLE_ALREADY_LINKED: [409, "This Google account is already linked to another account"],
   PENDING_TOKEN_INVALID: [400, "Invalid or expired Google registration token"],
   RATE_LIMITED: [429, "Too many attempts"],
   SESSION_NOT_FOUND: [404, "Activity session not found"],

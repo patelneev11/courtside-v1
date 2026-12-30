@@ -2,13 +2,12 @@ import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "../schemas/auth.js";
 
-export type GooglePlatform = "ios" | "android";
-export type GoogleCodeExchange = { code: string; codeVerifier: string; redirectUri: string; platform?: GooglePlatform };
+export type GoogleCodeExchange = { code: string; codeVerifier: string; redirectUri: string; platform?: "ios" };
 type WebConfig = { clientId: string; clientSecret: string; redirectUri: string };
 type MobileConfig = { clientId: string; redirectUris: string[] };
 type GoogleConfig = {
   web?: WebConfig;
-  mobile: Partial<Record<GooglePlatform, MobileConfig>>;
+  mobile: { ios?: MobileConfig; idTokenAudiences: Partial<Record<"ios" | "android", string>> };
 };
 export type GoogleOAuth = {
   config: GoogleConfig;
@@ -28,21 +27,24 @@ const splitList = (value: string | undefined) => value?.split(",").map((item) =>
 export function createGoogleOAuth(
   origin: string, env = process.env, fetcher: (url: string, init?: RequestInit) => Promise<Response> = fetch,
 ): GoogleOAuth | undefined {
-  const clientId = env.GOOGLE_CLIENT_ID?.trim();
+  const clientId = env.GOOGLE_CLIENT_ID?.trim() || undefined;
   const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim();
+  const iosClientId = env.GOOGLE_IOS_CLIENT_ID?.trim() || undefined;
+  const iosAudience = env.GOOGLE_IOS_ID_TOKEN_AUDIENCE?.trim() || iosClientId || clientId;
+  if (iosAudience && iosAudience !== iosClientId && iosAudience !== clientId) {
+    throw new Error("GOOGLE_IOS_ID_TOKEN_AUDIENCE must match GOOGLE_IOS_CLIENT_ID or GOOGLE_CLIENT_ID.");
+  }
   const config: GoogleConfig = {
     web: clientId && clientSecret ? {
       clientId, clientSecret,
       redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || new URL("/api/v1/auth/google/callback", origin).href,
     } : undefined,
-    mobile: {},
+    mobile: {
+      ios: iosClientId ? { clientId: iosClientId, redirectUris: splitList(env.GOOGLE_IOS_REDIRECT_URIS) } : undefined,
+      idTokenAudiences: { ios: iosAudience, android: clientId },
+    },
   };
-  for (const platform of ["ios", "android"] as const) {
-    const prefix = `GOOGLE_${platform.toUpperCase()}`;
-    const clientId = env[`${prefix}_CLIENT_ID`]?.trim();
-    if (clientId) config.mobile[platform] = { clientId, redirectUris: splitList(env[`${prefix}_REDIRECT_URIS`]) };
-  }
-  if (!config.web && !Object.keys(config.mobile).length) return;
+  if (!iosClientId && !clientId) return;
   let keys = new Map<string, KeyObject>();
   let fetchedAt = 0;
   let loading: Promise<void> | undefined;

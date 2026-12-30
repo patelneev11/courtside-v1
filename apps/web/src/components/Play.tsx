@@ -3,7 +3,7 @@
 import { Badge, Button, Text } from "@courtside/ui/web";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api, type SinglesMatch } from "@/lib/api";
 import { useAccount } from "./AppShell";
 import { collect, optionalProfile, Panel, useResource } from "./Phase2";
@@ -19,8 +19,10 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const requestedTab = useSearchParams().get("tab");
   const tab = requestedTab === "challenges" || requestedTab === "gauntlet" || requestedTab === "leaderboards" ?
     requestedTab : "leagues";
-  const [matchId, setMatchId] = useState<string>();
-  const opener = useRef<HTMLElement | null>(null);
+  const [match, setMatch] = useState<{ id: string; tab: typeof tab }>();
+  const matchId = match?.tab === tab ? match.id : undefined;
+  if (match && !matchId) setMatch(undefined);
+  const opener = useRef<{ element: HTMLElement; tab: typeof tab } | null>(null);
   const refreshOnReturn = useRef(false);
   const viewerId = account?.id ?? "";
   const [handoff, setHandoff] = useState<SafetyHandoff>();
@@ -35,11 +37,17 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   const profile = useResource(() => optionalProfile(api.player),
     matchesCode === "AGE_INELIGIBLE" && account?.roles.includes("player") && !account.isMinor ? viewerId : null);
   const restricted = !!account?.isMinor || competitionRefused(matchesCode);
+  const refreshMatches = useEffectEvent(matches.retry);
   useEffect(() => {
-    if (!matchId && opener.current) {
-      if (opener.current.isConnected) opener.current.focus();
+    if (matchId) return;
+    if (opener.current?.tab === tab) {
+      if (opener.current.element.isConnected) opener.current.element.focus();
       else document.getElementById(`play-tab-${tab}`)?.focus();
-      opener.current = null;
+    }
+    opener.current = null;
+    if (refreshOnReturn.current) {
+      refreshOnReturn.current = false;
+      refreshMatches();
     }
   }, [matchId, tab]);
 
@@ -51,19 +59,12 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
   }
 
   function openMatch(id: string) {
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setMatchId(id);
-  }
-  function back() {
-    setMatchId(undefined);
-    if (refreshOnReturn.current) {
-      matches.retry();
-      refreshOnReturn.current = false;
-    }
+    opener.current = document.activeElement instanceof HTMLElement ? { element: document.activeElement, tab } : null;
+    setMatch({ id, tab });
   }
   function hideFixture(next: SafetyHandoff) {
     setHandoff(next);
-    setMatchId(undefined);
+    setMatch(undefined);
     opener.current = null;
     refreshOnReturn.current = false;
     matches.retry();
@@ -83,7 +84,7 @@ export function Play({ initialLeagueId }: { initialLeagueId?: string }) {
     <Text variant="display">Play</Text>
     <PlayNotice resource={overview} loading="Loading Play…" error="We couldn’t load Play." />
     {handoff && <ReportHandoff key={handoff.target.id} handoff={handoff} onDone={() => setHandoff(undefined)} />}
-    {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={back} onHidden={hideFixture}
+    {matchId && <PlayMatchDetail key={matchId} id={matchId} onBack={() => setMatch(undefined)} onHidden={hideFixture}
       onUpdated={() => { refreshOnReturn.current = true; }} />}
     <div className={matchId ? undefined : "cs-stack cs-play-hub"} hidden={!!matchId}>
       {restricted ? <aside aria-label="Your next action"><Panel>

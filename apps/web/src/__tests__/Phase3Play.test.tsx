@@ -164,6 +164,20 @@ it("tracks the active tab in the URL and responds to navigation without remounti
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "City" }).value).toBe("Chicago");
 });
 
+it("closes an open match when navigation selects another Play tab", async () => {
+  window.history.replaceState(null, "", "/play?tab=leagues");
+  await openMatch(fixture);
+  expect(screen.queryByRole("tab", { name: "Leagues" })).toBeNull();
+
+  act(() => window.history.replaceState(null, "", "/play?tab=challenges"));
+  expect(screen.getByRole("tab", { name: "Challenges", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Back to Play" })).toBeNull();
+
+  act(() => window.history.replaceState(null, "", "/play?tab=leagues"));
+  expect(screen.getByRole("tab", { name: "Leagues", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Back to Play" })).toBeNull();
+});
+
 it("keeps tabs visible during loading and can recover a failed matches read", async () => {
   let finish!: (response: Response) => void;
   const matches = vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))

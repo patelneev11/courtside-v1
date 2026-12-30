@@ -2,8 +2,15 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { PublicCourts } from "@/components/PublicCourts";
+import snapshot from "@/lib/chicago-public-courts.json";
 
 afterEach(cleanup);
+
+it("includes only unique tennis facility coordinates in the official snapshot", () => {
+  expect(snapshot).toHaveLength(127);
+  expect(new Set(snapshot.map(({ latitude, longitude }) => `${latitude},${longitude}`)).size).toBe(snapshot.length);
+  expect(snapshot.every(({ name }) => /tennis/i.test(name))).toBe(true);
+});
 
 it("finds real Chicago park courts and does not present live activity as available", async () => {
   render(<PublicCourts />);

@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
@@ -78,30 +80,59 @@ jobs:
             find "${roots[@]}" -type f -name '*.sql' -print0 | LC_ALL=C sort -z > "$manifest"
             mapfile -d '' -t migrations < "$manifest"
           fi
-          if (( ${#migrations[@]} == 0 )); then
-            echo "No SQL migrations found; skipping migration dry run."
-            exit 0
+          upgrades=()
+          rollbacks=()
+          for migration in "${migrations[@]}"; do
+            if [[ "$migration" == *.down.sql ]]; then
+              rollbacks+=("$migration")
+            else
+              upgrades+=("$migration")
+            fi
+          done
+          if (( ${#upgrades[@]} == 0 )); then
+            echo "::error::No up-migration SQL files found."
+            exit 1
           fi
           if ! command -v psql >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y postgresql-client
           fi
-          run_migration() {
-            echo "Running $1"
-            psql 'postgresql://postgres:postgres@127.0.0.1:5432/courtside_test' -X -v ON_ERROR_STOP=1 -f "$1"
+          run_sql() {
+            psql 'postgresql://postgres:postgres@127.0.0.1:5432/courtside_test' -X -v ON_ERROR_STOP=1 "$@"
           }
-          rollbacks=()
-          for migration in "${migrations[@]}"; do
+          run_migration() {
+            local migration=$1
             if ! grep -q '[^[:space:]]' "$migration"; then
               echo "Migration is empty: $migration"
               exit 1
             fi
-            if [[ "$migration" == *.down.sql ]]; then
-              rollbacks+=("$migration")
-            else
-              run_migration "$migration"
-            fi
+            echo "Running $migration"
+            run_sql -f "$migration"
+          }
+          for migration in "${upgrades[@]}"; do
+            run_migration "$migration"
           done
+          run_sql <<'SQL'
+          DO $$
+          DECLARE
+            table_count bigint;
+            unprotected text;
+          BEGIN
+            SELECT count(*), string_agg(quote_ident(c.relname), ', ' ORDER BY c.relname)
+              FILTER (WHERE NOT (c.relrowsecurity AND c.relforcerowsecurity))
+            INTO table_count, unprotected
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'app' AND c.relkind = 'r';
+            IF table_count = 0 THEN
+              RAISE EXCEPTION 'No ordinary tables found in schema app';
+            END IF;
+            IF unprotected IS NOT NULL THEN
+              RAISE EXCEPTION 'RLS must be enabled and forced on app tables: %', unprotected;
+            END IF;
+            RAISE NOTICE 'RLS is enabled and forced on all % ordinary app tables', table_count;
+          END;
+          $$;
+          SQL
           for ((i=${#rollbacks[@]}-1; i>=0; i--)); do
             run_migration "${rollbacks[i]}"
           done
@@ -113,25 +144,40 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan incoming commits with Gitleaks
+      - name: Scan commit history and checked-out files with Gitleaks
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
-             ! git -C "$GITHUB_WORKSPACE" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "::error::Cannot resolve the base commit for secret scanning."
+          range="-1 HEAD"
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+            if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+               ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              echo "::error::Cannot resolve the base commit for secret scanning."
+              exit 1
+            fi
+            range="$BASE_SHA..HEAD"
+            if [[ "$(git rev-list --count "$range")" == 0 ]]; then
+              echo "::error::Secret scan commit range is empty."
+              exit 1
+            fi
+          fi
+          scan=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXX")
+          trap 'rm -rf "$scan"' EXIT
+          mkdir "$scan/tree"
+          # Scan the checked-out index without exposing Git metadata or repo scanner settings.
+          git checkout-index --all --prefix="$scan/tree/"
+          if [[ -e "$scan/tree/.gitleaksignore" || -L "$scan/tree/.gitleaksignore" ]]; then
+            echo "::error::Repository-supplied .gitleaksignore is not permitted."
             exit 1
           fi
-          range="$BASE_SHA..HEAD"
-          if [[ "$(git -C "$GITHUB_WORKSPACE" rev-list --count "$range")" == 0 ]]; then
-            echo "::error::Secret scan commit range is empty."
-            exit 1
-          fi
+          cd "$scan"
           version=8.28.0
           asset="gitleaks_${version}_linux_x64.tar.gz"
-          cd "$RUNNER_TEMP"
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${asset}" -o "$asset"
           printf '%s  %s\n' a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb "$asset" | sha256sum -c -
           tar -xzf "$asset" gitleaks
-          ./gitleaks git --redact=100 --no-banner --log-opts "$range" "$GITHUB_WORKSPACE"
+          printf '[extend]\nuseDefault = true\n' > trusted.toml
+          flags=(--config "$scan/trusted.toml" --ignore-gitleaks-allow --redact=100 --no-banner)
+          ./gitleaks git "${flags[@]}" --log-opts "--diff-merges=first-parent $range" "$GITHUB_WORKSPACE/.git"
+          ./gitleaks dir "${flags[@]}" "$scan/tree"

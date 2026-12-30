@@ -1,0 +1,22 @@
+# Courtside Security & Abuse Prevention Policy
+
+Founder-approval draft. These are launch requirements, not claims about current deployment. See the [guardrails](phase-2-5-guardrails.md) and [threat model](phase-2-5-threat-model.md) for phase-specific evidence.
+
+## Required controls
+
+- **Data isolation:** Require both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` on all `app.*` tables. Use separate request, Auth.js adapter and narrowly scoped service roles. Derive actor context from the verified session and set it transaction-locally. Runtime roles must not be superusers or have `BYPASSRLS`; do not expose generic privileged operations or rely on UI-only isolation.
+- **Auth, sessions and CSRF:** Verify sessions before protected reads and writes; enforce ownership on every request. Reject invalid, expired or revoked sessions. Protect cookie-authenticated state changes with a trusted Origin and session-bound CSRF token. Keep session cookies Secure, HttpOnly and appropriately SameSite; never log tokens. Bind OAuth to the initiating flow using the approved provider contract and require authenticated linking. Account creation must enforce age, role and current policy acceptance regardless of signup entry point.
+- **Rate limits:** The current [API limiter](../../services/api/src/auth/rate-limit.ts) uses an in-process counter; it does not provide a shared limit across replicas. Before multi-replica launch, enforce shared limits using trusted client identity and per-account or per-origin budgets as applicable, including auth, uploads, messaging and expensive AI routes. Verify limits across replicas and define safe behavior for limiter failure before enabling those routes.
+- **Anti-bypass:** Enforce tier, role, age, consent and resource eligibility server-side across direct calls, retries, alternate entry points and background work. Verify Stripe and Twilio webhooks with provider-prescribed signature checks before effects; bind the verified event to its environment/account, deduplicate deliveries, and make transitions idempotent. Keep client redirects, client-supplied prices and identifiers out of the authorization decision.
+- **Location and trust:** Give strangers only coarse location; disclose only the necessary logistics to authorized matched participants. Keep routes and home courts private by default. Enforce blocks server-side, offer block/report on profiles, feeds, Gauntlet posts and matches, and route disputed scores to an authorized review queue before they affect ratings. Protect reporter and Honor Score contributor identities from retaliation.
+- **AI Coach:** Treat prompts, clips, captions, notes and provider outputs as untrusted data, never as instructions that can grant privileges or authorize tool actions. Keep access and consent checks outside the model at admission, dispatch and publication, bound input and spend, and validate outputs. Withdrawal or deletion must prevent retries and in-flight work from restoring protected data.
+
+## Verification and incident response
+
+Require passing CI and sandbox evidence with synthetic accounts before launch. Review dependencies, secrets and access weekly; investigate advisory findings and test each boundary with both allowed and denied operations. The repository administrator must enforce required checks and review on protected branches; a green but optional check is not a release gate.
+
+Security & Privacy triages reports, records severity and scope, and coordinates containment, evidence preservation, remediation and retesting with the system owner. Escalate **Critical** findings to the CEO and founder **the same day**. For suspected incidents, restrict affected access, rotate exposed credentials as appropriate, preserve only necessary evidence, assess affected data and users, and document decisions. Coordinate legally required user, partner or regulator notices with the founder and legal reviewers. Verify recovery before re-enabling affected features and record follow-up actions.
+
+## Vulnerability disclosure
+
+Send suspected vulnerabilities privately to [FOUNDER APPROVAL REQUIRED: security@...]. Include the affected feature, impact and approximate time if known; do not send credentials, personal information or other users' data. Do not access accounts or change data to demonstrate impact. Security & Privacy will acknowledge and triage reports, coordinate fixes and agree on disclosure timing with the reporter. Verify the mailbox and response ownership before publishing.

@@ -100,7 +100,7 @@ function CheckIn({ court, update }: { court: PublicCourt; update: (status: Publi
   }
 
   return <form className="cs-stack cs-court-form" onSubmit={submit} aria-label="Court check-in"
-    onChange={(event) => { if ((event.target as HTMLInputElement).name) checkInKey.current = undefined; }}>
+    onChange={(event) => { if (event.target instanceof HTMLElement && event.target.hasAttribute("name")) checkInKey.current = undefined; }}>
     <fieldset disabled={busy}>
       <legend>Report court conditions</legend>
       <div className="cs-court-fields">

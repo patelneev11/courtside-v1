@@ -36,7 +36,7 @@ resource "aws_lb_target_group" "http" {
   target_type = "ip"
 
   health_check {
-    path = each.key == "api" ? "/api/v1/health" : "/"
+    path = each.key == "api" ? "/api/v1/health" : "/sign-in"
   }
 }
 

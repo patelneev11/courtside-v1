@@ -501,6 +501,7 @@ describe("authenticated mobile shell and profile", () => {
       : Response.json({ items: [], nextCursor: null }));
     render(<App />);
     await screen.findByRole("tablist", { name: "Main navigation" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Book" })));
     const skip = screen.getByRole("link", { name: "Skip to content" });
     expect(getComputedStyle(skip).position).toBe("absolute");
     expect(getComputedStyle(skip).opacity).toBe("0");

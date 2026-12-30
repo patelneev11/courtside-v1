@@ -40,7 +40,31 @@ export function PublicCourtsMap({ locations }: { locations: readonly Location[] 
       link.href = `https://www.chicagoparkdistrict.com/parks-facilities/${slug}`;
       link.textContent = name;
       const marker = leaflet.marker([latitude, longitude], { icon, title: name }).bindPopup(link).addTo(pins);
-      marker.getElement()?.setAttribute("aria-label", name);
+      const pin = marker.getElement();
+      let keyboardOpened = false;
+      pin?.setAttribute("aria-label", name);
+      pin?.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        keyboardOpened = true;
+        marker.openPopup();
+      });
+      const closeOnEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        marker.closePopup();
+      };
+      marker.on("popupopen", ({ popup }) => {
+        popup.getElement()?.addEventListener("keydown", closeOnEscape);
+        if (keyboardOpened) link.focus({ preventScroll: true });
+      });
+      marker.on("popupclose", ({ popup }) => {
+        popup.getElement()?.removeEventListener("keydown", closeOnEscape);
+        if (keyboardOpened && pin?.isConnected) pin.focus({ preventScroll: true });
+        keyboardOpened = false;
+      });
     }
     if (locations.length) view.fitBounds(pins.getBounds(), { padding: [24, 24], maxZoom: 15, animate: false });
     return () => { pins.remove(); };

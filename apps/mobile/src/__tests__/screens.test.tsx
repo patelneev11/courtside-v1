@@ -775,7 +775,7 @@ describe("authenticated mobile shell and profile", () => {
     expect(role(/^Left$/).getAttribute("aria-checked")).toBe("false");
     fireEvent.click(role(/^3\.5$/));
     fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
-    fireEvent.click(save);
+    await act(async () => { fireEvent.click(save); });
     expect(await screen.findByText("We couldn't save. Try again.")).toBeTruthy();
     fetchMock.mockResolvedValueOnce(Response.json(playerProfile, { status: 201 }));
     fireEvent.click(save);

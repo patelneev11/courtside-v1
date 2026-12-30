@@ -272,3 +272,28 @@ it("protects preference reads and validates and CSRF-protects replacements", asy
   expect(await (await request(target, "PUT", actor, input)).json()).toEqual(input);
   expect(store.setMatchmakingPreferences).toHaveBeenCalledExactlyOnceWith(actor.id, input);
 });
+
+it.each([
+  ["GET", "/public-courts/cities", 60, 200, false],
+  ["GET", "/public-courts", 60, 200, false],
+  ["GET", path, 60, 200, false],
+  ["GET", `${path}/runs`, 60, 200, true],
+  ["GET", `${path}/matchmaking`, 60, 200, true],
+  ["GET", "/public-courts/me/matchmaking-preferences", 60, 200, true],
+  ["PUT", "/public-courts/me/matchmaking-preferences", 20, 200, true],
+  ["POST", `${path}/runs`, 5, 201, true],
+  ["DELETE", joinPath, 20, 204, true],
+] as const)("rate-limits %s %s after %i requests", async (method, target, max, status, authenticated) => {
+  const actor = authenticated ? await player() : {};
+  const input = method === "PUT" ? { optedIn: false, interestedCourtIds: [], sharePlaystyle: false, shareRating: "none" }
+    : method === "POST" ? { ...timeInput(), format: "singles", maxPlayers: 2 } : undefined;
+  const key = randomUUID();
+  for (let i = 0; i < max; i++) {
+    expect((await request(target, method, actor, input, i === 0 ? key : undefined)).status).toBe(status);
+  }
+  if (method === "POST") expect((await request(target, method, actor, input, key)).status).toBe(status);
+  const limited = await request(target, method, actor, input);
+  await error(limited, 429, "RATE_LIMITED");
+  expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+  if (authenticated) expect((await request(target, method, await player(), input)).status).toBe(status);
+});

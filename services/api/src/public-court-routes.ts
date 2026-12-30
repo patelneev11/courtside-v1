@@ -1,8 +1,8 @@
 import type { PhaseReceipts } from "./db/activity-store.js";
-import type { PublicCourtCompetition, PublicCourtRun, PublicCourtStore } from "./db/public-court-store.js";
+import type { PublicCourtCompetition, PublicCourtStore } from "./db/public-court-store.js";
 import { requireRole } from "./middleware/auth.js";
 import { created, mutations, noContent, ok, paginator, parse, query, type Context } from "./phase-http.js";
-import { checkInBudget, joinBudget } from "./public-court-limits.js";
+import { checkInBudget, joinBudget, leaveBudget, preferenceWriteBudget, readBudget, runCreationBudget } from "./public-court-limits.js";
 import { ApiError } from "./schemas/auth.js";
 import { entityId } from "./schemas/book.js";
 import { checkInInput, courtQuery, matchmakingPreferences, matchmakingQuery, publicCourtPageQuery, runInput } from "./schemas/public-courts.js";
@@ -26,11 +26,22 @@ function requireAdultPlayer(actor: Context["actor"]) {
   if (actor.isMinor || actor.ageScreenedAt === null) throw new ApiError("AGE_INELIGIBLE");
 }
 
-export function publicCourtRoutes({ store, receipts, competition }: PublicCourtOptions, secret: string) {
+export function publicCourtRoutes({ store, receipts, competition }: PublicCourtOptions, secret: string,
+  clientIp: (request: Context["request"]) => string) {
   const paginate = paginator(secret);
   const limitCheckIn = checkInBudget();
   const limitJoin = joinBudget();
+  const limitRunCreation = runCreationBudget();
+  const limitPreferenceWrite = preferenceWriteBudget();
+  const limitLeave = leaveBudget();
+  const limitRead = readBudget();
   const mutate = mutations(receipts, (actorId) => limitJoin(actorId, Date.now()));
+
+  function enforceLimit(response: Context["response"], retryAfter: number) {
+    if (!retryAfter) return;
+    response.setHeader("Retry-After", retryAfter);
+    throw new ApiError("RATE_LIMITED");
+  }
 
   async function facility(id: string, now: number) {
     const court = await store.getCourt(id, now);
@@ -42,6 +53,8 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
     if (ctx.url.pathname === "/api/v1/public-courts/me/matchmaking-preferences" && (method === "GET" || method === "PUT")) {
       const actor = await authenticate();
       requireAdultPlayer(actor);
+      const now = Date.now();
+      enforceLimit(ctx.response, method === "GET" ? limitRead(`preferences:${actor.id}`, now) : limitPreferenceWrite(actor.id, now));
       return ok(method === "GET" ? await store.getMatchmakingPreferences(actor.id)
         : await store.setMatchmakingPreferences(actor.id, parse(matchmakingPreferences, await ctx.readJson())));
     }
@@ -50,6 +63,8 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
     const [, rawCourtId, resource, rawRunId] = match;
     const now = Date.now();
     if (method === "GET" && !resource) {
+      const route = rawCourtId === "cities" ? "cities" : rawCourtId ? "court" : "directory";
+      enforceLimit(ctx.response, limitRead(`${route}:${clientIp(ctx.request)}`, now));
       if (rawCourtId === "cities") {
         const page = parse(publicCourtPageQuery, query(ctx.url));
         return ok(paginate(await store.listCities(), (city) => [0, city.citySlug], 1, ["public-court-cities"], page));
@@ -74,29 +89,29 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
     const writeContext = { ...ctx, actor };
     const courtId = parse(entityId, rawCourtId).toLowerCase();
     if (leaving) {
-      await store.leaveRun(courtId, parse(entityId, rawRunId), actor.id);
+      const runId = parse(entityId, rawRunId);
+      enforceLimit(ctx.response, limitLeave(actor.id, now));
+      await store.leaveRun(courtId, runId, actor.id);
       return noContent;
     }
     requireAdultPlayer(actor);
 
     if (joining) {
       const runId = parse(entityId, rawRunId);
-      let replayRun: PublicCourtRun | undefined;
       return mutate(writeContext, null, async () => ok(await store.joinRun(courtId, runId, actor.id)), {
         limited: true,
-        referenceOnly: true,
         authorize: async (replay) => {
           if (replay) {
             const snapshot = await store.getRun(courtId, runId, actor.id);
             if (!snapshot) throw new ApiError("PUBLIC_COURT_RUN_NOT_FOUND");
             if (snapshot.isClosed) throw new ApiError("PUBLIC_COURT_RUN_CLOSED");
-            replayRun = snapshot.run;
+            if (replay.body === undefined) throw new ApiError("IDEMPOTENCY_CONFLICT");
           }
         },
-        restore: async () => ok(replayRun),
       });
     }
 
+    if (listingRuns || matchmaking) enforceLimit(ctx.response, limitRead(`${resource}:${actor.id}`, now));
     const court = await facility(courtId, now);
     if (checkingIn) {
       const { proximity, proximityConsent, ...observation } = parse(checkInInput, await ctx.readJson());
@@ -115,7 +130,7 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
           throw new ApiError("VALIDATION_ERROR");
         }
         return created(await store.createRun(courtId, actor.id, input));
-      });
+      }, { limited: true, rateLimit: (actorId) => limitRunCreation(actorId, Date.now()) });
     }
     if (listingRuns) {
       const page = parse(publicCourtPageQuery, query(ctx.url));
@@ -128,7 +143,7 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
     const page = await competition.findPartners({ courtId, actorId: actor.id, ...(runId && { runId }), ...(cursor && { cursor }), limit });
     return ok({
       items: page.items.map(({ playerId, displayName, playstyle, courtsideRating, selfReportedUtr }) =>
-        ({ playerId, displayName, playstyle, courtsideRating, selfReportedUtr })),
+        ({ playerId, displayName, ...(playstyle !== null && { playstyle }), courtsideRating, selfReportedUtr })),
       nextCursor: page.nextCursor,
     });
   };

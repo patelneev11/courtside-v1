@@ -5,6 +5,14 @@ const CHECK_INS_PER_PLAYER = 10;
 const CHECK_IN_PLAYER_WINDOW_MS = 60 * MINUTE_MS;
 const JOINS_PER_PLAYER = 20;
 const JOIN_PLAYER_WINDOW_MS = 60 * MINUTE_MS;
+const RUN_CREATIONS_PER_PLAYER = 5;
+const RUN_CREATION_PLAYER_WINDOW_MS = 60 * MINUTE_MS;
+const PREFERENCE_WRITES_PER_PLAYER = 20;
+const PREFERENCE_WRITE_PLAYER_WINDOW_MS = 60 * MINUTE_MS;
+const LEAVES_PER_PLAYER = 20;
+const LEAVE_PLAYER_WINDOW_MS = 60 * MINUTE_MS;
+const READS_PER_ROUTE = 60;
+const READ_WINDOW_MS = MINUTE_MS;
 
 type Quota = [key: string, count: number, windowMs: number];
 
@@ -43,3 +51,13 @@ export function joinBudget() {
     [actorId, JOINS_PER_PLAYER, JOIN_PLAYER_WINDOW_MS],
   ]);
 }
+
+function singleBudget(count: number, windowMs: number) {
+  const take = slidingBudget();
+  return (key: string, now: number) => take(now, [[key, count, windowMs]]);
+}
+
+export const runCreationBudget = () => singleBudget(RUN_CREATIONS_PER_PLAYER, RUN_CREATION_PLAYER_WINDOW_MS);
+export const preferenceWriteBudget = () => singleBudget(PREFERENCE_WRITES_PER_PLAYER, PREFERENCE_WRITE_PLAYER_WINDOW_MS);
+export const leaveBudget = () => singleBudget(LEAVES_PER_PLAYER, LEAVE_PLAYER_WINDOW_MS);
+export const readBudget = () => singleBudget(READS_PER_ROUTE, READ_WINDOW_MS);

@@ -107,11 +107,17 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     const checkInPath = `${path}/check-ins`;
     const key = randomUUID();
     const input = { ...observation, note, proximityConsent: true, proximity };
-    const posted = await json(await request(checkInPath, first, "POST", input, key), 201);
+    const submissions = await Promise.all([0, 1].map(() => request(checkInPath, first, "POST", input, key)));
+    const posted = await json(submissions.find(({ status }) => status === 201)!, 201);
     cleanups.push(() => phaseAsUser(app, first.id, (client) =>
       client.query("DELETE FROM app.public_court_checkins WHERE id = $1", [posted.checkIn.id])));
+    for (const response of submissions.filter((response) => !response.bodyUsed)) {
+      if (response.status === 201) expect(await json(response, 201)).toEqual(posted);
+      else expect(await json(response, 409)).toMatchObject({ error: { code: "IDEMPOTENCY_IN_PROGRESS" } });
+    }
     expect(await json(await request(checkInPath, first, "POST", input, key), 201)).toEqual(posted);
     expect(posted.checkIn).toEqual({ ...observation, id: expect.any(String), courtId: court.id, note, createdAt: expect.any(String) });
+    expect(posted.liveStatus).toMatchObject({ ...observation, checkInCountLast60m: 1 });
     const directory = await json(await request(path), 200);
     expect(directory.liveStatus).toEqual({
       ...observation, checkInCountLast60m: 1, isStale: false, lastCheckInAt: expect.any(String),
@@ -133,7 +139,7 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(forced.rows.map(({ relname }) => relname).sort()).toEqual(tables.sort());
   });
 
-  it.skipIf(!TEST_COMPETE_SETUP_DATABASE_URL)("rolls back both creator writes when the receipt cannot commit", async () => {
+  it.skipIf(!TEST_COMPETE_SETUP_DATABASE_URL)("commits creator writes under the actor's RLS even if the separate receipt cannot commit", async () => {
     const setup = new Pool({ connectionString: TEST_COMPETE_SETUP_DATABASE_URL });
     const actor = await player();
     const key = randomUUID();
@@ -144,6 +150,19 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
       proximityConsent: true, proximity: { lat: Number(court.lat.toFixed(2)), lng: Number(court.lng.toFixed(2)) } };
     try {
       await setup.query(`
+        CREATE FUNCTION app.test_park_creator_role() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NOT pg_has_role(current_user, 'courtside_app', 'USAGE')
+            OR current_setting('app.current_user_id', true) IS DISTINCT FROM '${actor.id}' THEN
+            RAISE EXCEPTION 'wrong public court creator role';
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER test_park_creator_role BEFORE INSERT ON app.public_court_sessions
+          FOR EACH ROW WHEN (NEW.host_id = '${actor.id}') EXECUTE FUNCTION app.test_park_creator_role();
+        CREATE TRIGGER test_park_creator_role BEFORE INSERT ON app.public_court_checkins
+          FOR EACH ROW WHEN (NEW.player_id = '${actor.id}') EXECUTE FUNCTION app.test_park_creator_role();
         CREATE FUNCTION app.test_reject_park_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'test public court receipt commit failure'; END;
         $$;
@@ -153,18 +172,30 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
       expect((await request(`${path}/runs`, actor, "POST", runInput, key)).status).toBe(500);
       expect((await request(`${path}/check-ins`, actor, "POST", checkInInput, key)).status).toBe(500);
       expect((await setup.query("SELECT 1 FROM app.idempotency_keys WHERE user_id = $1", [actor.id])).rowCount).toBe(0);
-      expect((await setup.query("SELECT 1 FROM app.public_court_sessions WHERE host_id = $1", [actor.id])).rowCount).toBe(0);
-      expect((await setup.query("SELECT 1 FROM app.public_court_checkins WHERE player_id = $1", [actor.id])).rowCount).toBe(0);
+      expect((await setup.query("SELECT 1 FROM app.public_court_sessions WHERE host_id = $1", [actor.id])).rowCount).toBe(1);
+      expect((await setup.query("SELECT 1 FROM app.public_court_checkins WHERE player_id = $1", [actor.id])).rowCount).toBe(1);
     } finally {
       try {
         await setup.query(`DROP TRIGGER IF EXISTS test_reject_park_receipt ON app.idempotency_keys;
           DROP FUNCTION IF EXISTS app.test_reject_park_receipt();
+          DROP TRIGGER IF EXISTS test_park_creator_role ON app.public_court_sessions;
+          DROP TRIGGER IF EXISTS test_park_creator_role ON app.public_court_checkins;
+          DROP FUNCTION IF EXISTS app.test_park_creator_role();
           DELETE FROM app.public_court_sessions WHERE host_id = '${actor.id}';
           DELETE FROM app.public_court_checkins WHERE player_id = '${actor.id}'`);
       } finally {
         await setup.end();
       }
     }
+  });
+
+  it("rejects a run more than six hours long by a fraction of a millisecond", async () => {
+    const host = await player();
+    const start = Math.ceil(Date.now() / 1000) * 1000 + 3_600_000;
+    const startsAt = new Date(start).toISOString();
+    const endsAt = new Date(start + 6 * 3_600_000).toISOString().replace(".000Z", ".000100Z");
+    expect(await json(await request(`${path}/runs`, host, "POST", { startsAt, endsAt, format: "singles", maxPlayers: 2 }), 400))
+      .toMatchObject({ error: { code: "VALIDATION_ERROR" } });
   });
 
   it("atomically caps concurrent joins, promotes in queue order, and hides blocked runs even on replay", async () => {
@@ -174,11 +205,19 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     const firstHour = Math.floor(Date.now() / hour + 2) * hour;
     const startsAt = new Date(firstHour + 13 * 60_000).toISOString();
     const endsAt = new Date(firstHour + 43 * 60_000).toISOString();
-    const created = await json(await request(`${path}/runs`, host, "POST", { startsAt, endsAt, format: "singles", maxPlayers: 2 }), 201);
+    const runInput = { startsAt, endsAt, format: "singles", maxPlayers: 2 };
+    const createKey = randomUUID();
+    const creations = await Promise.all([0, 1].map(() => request(`${path}/runs`, host, "POST", runInput, createKey)));
+    const created = await json(creations.find(({ status }) => status === 201)!, 201);
     expect(created).toMatchObject({ status: "open", joinedCount: 1, myStatus: "joined" });
     const runId = created.id as string;
     cleanups.push(() => phaseAsUser(app, host.id, (client) =>
       client.query("DELETE FROM app.public_court_sessions WHERE id = $1", [runId])));
+    for (const response of creations.filter((response) => !response.bodyUsed)) {
+      if (response.status === 201) expect(await json(response, 201)).toEqual(created);
+      else expect(await json(response, 409)).toMatchObject({ error: { code: "IDEMPOTENCY_IN_PROGRESS" } });
+    }
+    expect(await json(await request(`${path}/runs`, host, "POST", runInput, createKey), 201)).toEqual(created);
     const target = `${path}/runs/${runId}/join`;
     const { rows: [discovery] } = await phaseAsUser(app, others[3].id, (client) => client.query<{ ends_at: Date }>(
       "SELECT ends_at FROM app.public_court_runs_discovery WHERE session_id = $1", [runId]));
@@ -208,7 +247,7 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(waiters[1].result.waitlistPosition).toBeGreaterThan(waiters[0].result.waitlistPosition!);
     expect((await request(target, joined.actor, "DELETE")).status).toBe(204);
     expect(await json(await request(target, joined.actor, "POST", undefined, joined.key), 200))
-      .toMatchObject({ ...discoveredTimes, myStatus: "not_joined" });
+      .toEqual(joined.result);
     expect(await json(await request(`${path}/runs`, waiters[0].actor), 200)).toMatchObject({
       items: [expect.objectContaining({ id: runId, startsAt, endsAt, status: "full", myStatus: "joined", joinedCount: 2, waitlistCount: 1 })],
     });
@@ -255,7 +294,7 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     expect(await json(await request(preferences, viewer), 200)).toEqual(defaults);
     const target = `${path}/matchmaking`;
     expect(await json(await request(target, viewer), 200)).toEqual({
-      items: [{ playerId: candidate.id, displayName: "Candidate", playstyle: null }], nextCursor: null,
+      items: [{ playerId: candidate.id, displayName: "Candidate" }], nextCursor: null,
     });
     const optedOut = { ...interested, optedIn: false };
     expect(await json(await request(preferences, candidate, "PUT", optedOut), 200)).toEqual(optedOut);
@@ -289,7 +328,7 @@ describe.skipIf(!migrated)("Public Courts on PostgreSQL (migration 0006 and Chic
     }
     const remaining = candidates.find(({ id }) => !shown.has(id))!;
     expect(await json(await request(`${target}?cursor=${first.nextCursor}&limit=2`, viewer), 200)).toEqual({
-      items: [{ playerId: remaining.id, displayName: "Candidate", playstyle: null }], nextCursor: null,
+      items: [{ playerId: remaining.id, displayName: "Candidate" }], nextCursor: null,
     });
   });
 });

@@ -116,7 +116,7 @@ export function createApiServer({
     }
     : coachRoutes((id) => store.getAccount(id), mutate, limitWithdrawal, { ...coach, store: memoryCoachStore });
   const connectRoutes = coachConnectRoutes(coachConnect, mutate, booking?.store);
-  const parksRoutes = publicCourts && publicCourtRoutes(publicCourts, authSecret);
+  const parksRoutes = publicCourts && publicCourtRoutes(publicCourts, authSecret, clientIp);
   const routes = [...activityRoutes(activity, (id) => store.getAccount(id), mutate, paginator(authSecret)), ...coaching.routes];
   const cookie = (token: string, maxAge: number) =>
     `${sessionCookieName}=${token}; Path=/api/v1; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;

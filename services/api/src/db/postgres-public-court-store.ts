@@ -93,10 +93,10 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
     return (await this.appPool.query<PublicCourtCity>(`${cities} WHERE slug = $1`, [slug])).rows[0];
   }
 
-  private async liveStatuses(ids: string[]) {
+  private async liveStatuses(ids: string[], client: Pool | PoolClient) {
     const result = new Map<string, PublicCourtLiveStatus>();
     if (ids.length) {
-      const { rows } = await serviceConnection(this.servicePool).query<LiveRow>(
+      const { rows } = await client.query<LiveRow>(
         `${statuses} WHERE park_id = ANY($1::uuid[])`, [ids]);
       for (const { park_id, lastCheckInAt, ...status } of rows) {
         result.set(park_id, { ...status, lastCheckInAt: lastCheckInAt.toISOString() });
@@ -106,7 +106,7 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   }
 
   private async withStatus(rows: CourtRow[]): Promise<PublicCourt[]> {
-    const live = await this.liveStatuses(rows.map(({ id }) => id));
+    const live = await this.liveStatuses(rows.map(({ id }) => id), this.servicePool);
     return rows.map(({ verifiedAt, ...court }) =>
       ({ ...court, verifiedAt: verifiedAt.toISOString(), liveStatus: live.get(court.id) ?? null }));
   }
@@ -133,23 +133,19 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
     return (await this.withStatus(rows))[0];
   }
 
-  async createCheckIn(courtId: string, actorId: string, observation: PublicCourtObservation) {
+  createCheckIn(courtId: string, actorId: string, observation: PublicCourtObservation) {
     const { openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness, note } = observation;
-    const { rows: [row] } = await serviceConnection(this.servicePool).query<{ id: string; courtId: string; createdAt: Date }>(
-      `INSERT INTO app.public_court_checkins
-        (park_id, player_id, open_courts_estimate, wait_minutes, surface_condition, court_issues, crowdedness, notes)
-       SELECT p.id, u.id, $3, $4, $5, $6, $7, $8
-       FROM app.public_parks p JOIN app.public_court_cities c ON c.slug = p.city_slug
-       JOIN app.users u ON u.id = $2
-       WHERE p.id = $1 AND p.is_active AND c.is_active AND c.rollout_status = 'active'
-         AND $3 BETWEEN 0 AND p.court_count AND u.age_screened_at IS NOT NULL AND NOT u.is_minor
-         AND EXISTS (SELECT FROM app.user_roles r WHERE r.user_id = u.id AND r.role = 'player')
-       RETURNING id, park_id AS "courtId", checked_in_at AS "createdAt"`,
-      [courtId, actorId, openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness, note],
-    );
-    if (!row) throw new ApiError("VALIDATION_ERROR");
-    const checkIn = { ...observation, ...row, createdAt: row.createdAt.toISOString() };
-    return { checkIn, liveStatus: (await this.liveStatuses([checkIn.courtId])).get(checkIn.courtId) ?? null };
+    return phaseAsUser(this.appPool, actorId, async (client) => {
+      const { rows: [row] } = await client.query<{ id: string; courtId: string; createdAt: Date }>(
+        `INSERT INTO app.public_court_checkins
+          (park_id, player_id, open_courts_estimate, wait_minutes, surface_condition, court_issues, crowdedness, notes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, park_id AS "courtId", checked_in_at AS "createdAt"`,
+        [courtId, actorId, openCourts, waitMinutes, surfaceCondition, courtIssues, crowdedness, note],
+      );
+      const checkIn = { ...observation, ...row, createdAt: row.createdAt.toISOString() };
+      return { checkIn, liveStatus: (await this.liveStatuses([courtId], client)).get(courtId) ?? null };
+    });
   }
 
   listRuns(courtId: string, actorId: string) {
@@ -167,22 +163,23 @@ export class PostgresPublicCourtStore implements PublicCourtStore {
   }
 
   async createRun(courtId: string, actorId: string, input: PublicCourtRunInput) {
-    const client = serviceConnection(this.servicePool);
     const { format, startsAt, endsAt, maxPlayers, matchmakingCriteria: criteria } = input;
-    const { rows: [{ id }] } = await client.query<{ id: string }>(
-      `INSERT INTO app.public_court_sessions (park_id, host_id, format, starts_at, ends_at, max_players,
-        preferred_playstyle, min_elo, max_elo, min_utr, max_utr)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-      [courtId, actorId, format, startsAt, endsAt, maxPlayers, criteria?.playstyle,
-        criteria?.eloRange?.min, criteria?.eloRange?.max, criteria?.utrRange?.min, criteria?.utrRange?.max],
-    );
-    const { rows: [row] } = await client.query<RunRow>(
-      `SELECT id, park_id AS "courtId", format, max_players AS "maxPlayers",
-        starts_at AS "startsAt", ends_at AS "endsAt", status, participant_count AS "joinedCount",
-        waitlist_count AS "waitlistCount", 'joined' AS "myStatus", NULL AS "waitlistPosition",
-        preferred_playstyle, min_elo, max_elo, min_utr, max_utr
-       FROM app.public_court_sessions WHERE id = $1 AND host_id = $2`, [id, actorId]);
-    return runFromRow(requiredRun(row));
+    try {
+      return await phaseAsUser(this.appPool, actorId, async (client) => {
+        const { rows: [{ id }] } = await client.query<{ id: string }>(
+          `INSERT INTO app.public_court_sessions (park_id, host_id, format, starts_at, ends_at, max_players,
+            preferred_playstyle, min_elo, max_elo, min_utr, max_utr)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+          [courtId, actorId, format, startsAt, endsAt, maxPlayers, criteria?.playstyle,
+            criteria?.eloRange?.min, criteria?.eloRange?.max, criteria?.utrRange?.min, criteria?.utrRange?.max],
+        );
+        return runFromRow(requiredRun(await runById(client, courtId, id)));
+      });
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "23514"
+        && "constraint" in error && error.constraint === "public_court_sessions_check") throw new ApiError("VALIDATION_ERROR");
+      throw error;
+    }
   }
 
   async joinRun(courtId: string, runId: string, actorId: string) {

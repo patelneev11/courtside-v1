@@ -503,6 +503,27 @@ SELECT pg_temp.expect_rows('SELECT FROM app.idempotency_keys WHERE key = ''0006-
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_checkins WHERE notes = ''receipt fixture''', 0);
 \echo 'PASS: actor-scoped public court receipt writes roll back with the check-in'
 
+SAVEPOINT public_court_receipt_retention;
+SET LOCAL ROLE courtside_service;
+INSERT INTO app.idempotency_keys (user_id, operation, key, request_fingerprint, created_at)
+VALUES ('46000000-0000-4000-8000-000000000002',
+    'phase:POST:/api/v1/public-courts/46500000-0000-4000-8000-000000000001/runs',
+    '0006-old-run', 'run-fingerprint', now() - interval '3 days'),
+  ('46000000-0000-4000-8000-000000000002', 'phase:PUT:/api/v1/ai-coach/consent',
+    '0006-coach-consent', 'consent-fingerprint', now());
+SELECT pg_temp.expect_rows('UPDATE app.idempotency_keys SET response_status = 200, response_body = ''{}'',
+  completed_at = clock_timestamp() WHERE key = ''0006-coach-consent''', 1);
+SET LOCAL ROLE courtside_app;
+SELECT pg_temp.expect_rows('SELECT response_body FROM app.idempotency_keys WHERE key = ''0006-coach-consent''', 0);
+SELECT pg_temp.expect_rows('UPDATE app.idempotency_keys SET response_status = 201, response_body = ''{}'',
+  completed_at = created_at WHERE key = ''0006-old-run''', 1);
+SELECT pg_temp.expect_rows('SELECT FROM app.idempotency_keys WHERE key = ''0006-old-run''
+  AND completed_at >= now() AND completed_at <= clock_timestamp()', 1);
+SET LOCAL ROLE courtside_service;
+SELECT pg_temp.expect_rows('DELETE FROM app.idempotency_keys WHERE key = ''0006-old-run''', 0);
+ROLLBACK TO SAVEPOINT public_court_receipt_retention;
+\echo 'PASS: app receipt reads exclude unrelated operations and completion starts a fresh retention window'
+
 SET LOCAL ROLE courtside_app;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 INSERT INTO app.public_court_sessions (id, park_id, court_id, host_id, format, starts_at, ends_at, max_players)
@@ -697,9 +718,10 @@ INSERT INTO app.consent_records (user_id, purpose, policy_version)
 INSERT INTO app.clips (id, user_id, storage_key, content_type, size_bytes, status)
   VALUES ('46200000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000002',
     'owner/second-swing.mp4', 'video/mp4', 65536, 'ready');
-INSERT INTO app.ai_coach_jobs (id, user_id, clip_id, kind, idempotency_key, deadline_at)
+INSERT INTO app.ai_coach_jobs (id, user_id, clip_id, kind, idempotency_key, deadline_at, status, finished_at)
   VALUES ('46300000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000002',
-    '46200000-0000-4000-8000-000000000002', 'clip_analysis', '0006-playstyle', now() + interval '1 hour');
+    '46200000-0000-4000-8000-000000000002', 'clip_analysis', '0006-playstyle',
+    now() + interval '1 hour', 'succeeded', now());
 INSERT INTO app.clip_analyses (job_id, clip_id, user_id, playstyle, summary, hud)
   VALUES ('46300000-0000-4000-8000-000000000002', '46200000-0000-4000-8000-000000000002',
     '46000000-0000-4000-8000-000000000002', 'all_court', 'All-court player', '{}');
@@ -708,6 +730,22 @@ SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 UPDATE app.public_court_matchmaking_opt_ins SET playstyle = NULL;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';
 SELECT pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE playstyle = ''all_court''', 1);
+SAVEPOINT unsuccessful_playstyle_jobs;
+DO $$
+DECLARE job_status text;
+BEGIN
+  FOREACH job_status IN ARRAY ARRAY['queued', 'failed', 'expired'] LOOP
+    SET LOCAL ROLE courtside_service;
+    UPDATE app.ai_coach_jobs SET status = job_status,
+      finished_at = CASE WHEN job_status <> 'queued' THEN now() END
+    WHERE id = '46300000-0000-4000-8000-000000000002';
+    SET LOCAL ROLE courtside_app;
+    PERFORM pg_temp.expect_rows('SELECT FROM app.public_court_matchmaking WHERE playstyle IS NULL', 1);
+  END LOOP;
+END;
+$$;
+ROLLBACK TO SAVEPOINT unsuccessful_playstyle_jobs;
+\echo 'PASS: queued, failed and expired clip analysis jobs do not share playstyle'
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000002';
 UPDATE app.public_court_matchmaking_opt_ins SET share_playstyle = false;
 SET LOCAL app.current_user_id = '46000000-0000-4000-8000-000000000001';

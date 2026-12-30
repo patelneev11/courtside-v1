@@ -1,5 +1,7 @@
 BEGIN;
 
+DROP TRIGGER idempotency_keys_stamp_public_court_completion ON app.idempotency_keys;
+DROP FUNCTION app_private.stamp_public_court_receipt_completion();
 DROP POLICY idempotency_keys_app_read_own ON app.idempotency_keys;
 DROP POLICY idempotency_keys_app_reserve_run_write ON app.idempotency_keys;
 DROP POLICY idempotency_keys_app_complete_run_write ON app.idempotency_keys;

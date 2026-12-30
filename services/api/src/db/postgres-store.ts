@@ -63,6 +63,9 @@ export class PostgresAuthStore implements AuthStore {
   async register(input: Registration) {
     try {
       return await this.transaction(async (client) => {
+        if (input.google && !await this.recordGoogleUse(
+          client, "courtside:google:used-registration", input.google.pendingHash, input.google.expiresAt,
+        )) throw new ApiError("PENDING_TOKEN_INVALID");
         const { rows: [user] } = await client.query<Omit<UserRecord, "passwordHash">>(
           `INSERT INTO app.users AS u (email, name, password_hash, is_minor, age_screened_at, email_verified, image)
            VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE $6 END, $7, $8) RETURNING ${accountColumns}`,
@@ -70,12 +73,12 @@ export class PostgresAuthStore implements AuthStore {
             input.ageScreenedAt, input.emailVerified ?? null, input.image ?? null],
         );
         await client.query("INSERT INTO app.user_roles (user_id, role) VALUES ($1, $2)", [user.id, input.role]);
-        if (input.googleSubject !== undefined) {
+        if (input.google) {
           const inserted = await client.query(
             `INSERT INTO app.accounts (user_id, type, provider, provider_account_id) VALUES ($1, 'oauth', 'google', $2)
-             ON CONFLICT (provider, provider_account_id) DO NOTHING`, [user.id, input.googleSubject],
+             ON CONFLICT (provider, provider_account_id) DO NOTHING`, [user.id, input.google.subject],
           );
-          if (!inserted.rowCount) throw new ApiError("OAUTH_LINK_REQUIRED");
+          if (!inserted.rowCount) throw new EmailAlreadyExists();
         }
         return accountRecord(user, [input.role]);
       });
@@ -172,16 +175,17 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async consumeGoogleState(stateHash: string, expires: Date) {
-    return this.transaction(async (client) => {
-      const identifier = "courtside:google:used-state";
-      await client.query("DELETE FROM app.verification_tokens WHERE identifier = $1 AND expires <= now()", [identifier]);
-      const inserted = await client.query(
-        `INSERT INTO app.verification_tokens (identifier, token, expires)
-         SELECT $1, $2, $3::timestamptz WHERE $3::timestamptz > now() ON CONFLICT (identifier, token) DO NOTHING`,
-        [identifier, stateHash, expires],
-      );
-      return Boolean(inserted.rowCount);
-    });
+    return this.transaction((client) => this.recordGoogleUse(client, "courtside:google:used-state", stateHash, expires));
+  }
+
+  private async recordGoogleUse(client: PoolClient, identifier: string, hash: string, expires: Date) {
+    await client.query("DELETE FROM app.verification_tokens WHERE identifier = $1 AND expires <= now()", [identifier]);
+    const inserted = await client.query(
+      `INSERT INTO app.verification_tokens (identifier, token, expires)
+       SELECT $1, $2, $3::timestamptz WHERE $3::timestamptz > now() ON CONFLICT (identifier, token) DO NOTHING`,
+      [identifier, hash, expires],
+    );
+    return Boolean(inserted.rowCount);
   }
 
   async unlinkAccount(provider: string, accountId: string) {

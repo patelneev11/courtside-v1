@@ -45,36 +45,37 @@ with any PostgreSQL URL fails at startup). Runtime configuration:
 ### Google Sign-in
 
 Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for the Google OAuth web
-client in the API environment. With either missing, the four Google auth
-endpoints return `503 OAUTH_NOT_CONFIGURED`; password auth is unaffected.
-Register `GOOGLE_REDIRECT_URI` with Google (defaults to
+client in the API environment, not in the client bundle. With either missing,
+start, callback and mobile return `503 GOOGLE_OAUTH_NOT_CONFIGURED`; password
+auth is unaffected. Completion requires a previously issued pending credential.
+Register `GOOGLE_OAUTH_REDIRECT_URI` with Google (defaults to
 `AUTH_URL`'s origin plus `/api/v1/auth/google/callback`). The Web client starts
 at `GET /api/v1/auth/google/start` with an optional same-origin relative
-`next` path (defaults to `/home`), and Google returns to
+`returnTo` path (defaults to `/`), and Google returns to
 `GET /api/v1/auth/google/callback`.
-Callback redirects go to `GOOGLE_WEB_ORIGIN` when set, otherwise to the first
-trusted origin other than the API origin, or the API origin for same-origin
-deployments. `GOOGLE_WEB_ORIGIN` must match `AUTH_URL`'s origin or an entry in
-`CORS_ORIGINS`. When Web proxies the API, start OAuth and set
-`GOOGLE_REDIRECT_URI` on the same Web origin so the browser sends the
-host-only state and session cookies to the right host.
+When Web proxies the API, start OAuth and set `GOOGLE_OAUTH_REDIRECT_URI`
+on the same Web origin so the browser sends the host-only transaction cookie
+(`__Host-courtside-google-oauth`). The callback redirects on that origin,
+which must match `AUTH_URL`'s origin or an entry in `CORS_ORIGINS`.
 
-`POST /api/v1/auth/google/mobile` accepts a Google ID token or a PKCE code
-exchange. `GOOGLE_MOBILE_CLIENT_IDS` is an optional comma-separated ID-token
-audience allowlist (default: the web client ID). Code exchange also requires
-an exact match in the comma-separated `GOOGLE_MOBILE_REDIRECT_URIS` allowlist
-(empty by default). Mobile PKCE uses the web client if it is in the audience
-allowlist, otherwise it requires exactly one allowed native client ID.
+`POST /api/v1/auth/google/mobile` accepts `{ mode: "id_token", idToken, nonce }`
+or `{ mode: "pkce", code, codeVerifier, redirectUri, nonce? }`. Use
+`GOOGLE_MOBILE_CLIENT_IDS` to configure additional, comma-separated token
+audiences alongside the web client ID. Google checks the redirect URI as part
+of code exchange; a reverse-client-ID URI scheme selects the corresponding
+configured native client, otherwise the exchange uses the web client ID.
 
 Existing Google links are resolved by Google subject. Automatic email linking
-requires both an existing verified Courtside email and a verified address that
-Google is authoritative for (Gmail or a matching Google Workspace domain).
-Other email collisions require explicit account recovery/linking rather than
-silently creating a duplicate or changing the password account. New users must
-complete `POST /api/v1/auth/google/complete` with their role, date of birth
-and terms acceptance before an account or session is created. The Web client
-redirects new users to `/onboarding/google` and uses the onboarding cookie;
-mobile passes the token returned in the `202` response.
+requires a Google-verified email matching an already-verified Courtside email.
+An unverified matching account is not linked: the browser redirects to
+`/sign-in?error=ACCOUNT_LINK_REQUIRED` and mobile receives `409 ACCOUNT_LINK_REQUIRED`.
+New users must submit their role, date of birth, and `acceptedTerms: true` to
+`POST /api/v1/auth/google/complete` before an account or session is created.
+The browser redirects to `/auth/google/complete` with
+`__Host-courtside-google-pending`; submit with `transport: "cookie"` and the
+`X-CSRF-Token` from `GET /api/v1/auth/csrf` and its matching cookie. Mobile
+receives `202 pending_registration` and submits `transport: "bearer"` and
+the returned `pendingToken`. Successful completion returns `201 LoginResult`.
 
 ### Local PostgreSQL 16 dev startup
 

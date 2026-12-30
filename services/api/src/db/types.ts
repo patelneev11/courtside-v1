@@ -22,7 +22,7 @@ export type Registration = {
   passwordHash: string | null;
   emailVerified?: Date | null;
   image?: string | null;
-  googleSubject?: string;
+  google?: { subject: string; pendingHash: string; expiresAt: Date };
   role: SignupRole;
   isMinor: boolean;
   ageScreenedAt?: Date | null;

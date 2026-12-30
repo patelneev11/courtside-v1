@@ -23,7 +23,14 @@ describe("Google provider", () => {
     expect(createGoogleOAuth(origin, { ...env, GOOGLE_CLIENT_ID: "" })).toBeUndefined();
     expect(createGoogleOAuth(origin, env)?.config).toMatchObject({
       clientId: env.GOOGLE_CLIENT_ID, redirectUri: `${origin}/api/v1/auth/google/callback`,
-      mobileClientIds: [env.GOOGLE_CLIENT_ID], mobileRedirectUris: [],
+      mobileClientIds: [env.GOOGLE_CLIENT_ID],
+    });
+    expect(createGoogleOAuth(origin, { ...env,
+      GOOGLE_OAUTH_REDIRECT_URI: "https://web.example.test/api/v1/auth/google/callback",
+      GOOGLE_MOBILE_CLIENT_IDS: " native-ios, native-android ",
+    })?.config).toMatchObject({
+      redirectUri: "https://web.example.test/api/v1/auth/google/callback",
+      mobileClientIds: [env.GOOGLE_CLIENT_ID, "native-ios", "native-android"],
     });
   });
 
@@ -35,10 +42,10 @@ describe("Google provider", () => {
     expect(await provider.verifyIdToken(valid)).toEqual(payload);
     const [header, , signature] = valid.split(".");
     await expect(provider.verifyIdToken(`${header}.${encode({ ...payload, sub: "different" })}.${signature}`))
-      .rejects.toMatchObject({ code: "OAUTH_TOKEN_INVALID" });
-    await expect(provider.verifyIdToken(signedToken({ alg: "HS256", kid }))).rejects.toMatchObject({ code: "OAUTH_TOKEN_INVALID" });
+      .rejects.toMatchObject({ code: "GOOGLE_TOKEN_INVALID" });
+    await expect(provider.verifyIdToken(signedToken({ alg: "HS256", kid }))).rejects.toMatchObject({ code: "GOOGLE_TOKEN_INVALID" });
     await expect(provider.verifyIdToken(signedToken({ alg: "RS256", kid: "unknown" })))
-      .rejects.toMatchObject({ code: "OAUTH_TOKEN_INVALID" });
+      .rejects.toMatchObject({ code: "GOOGLE_TOKEN_INVALID" });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith("https://www.googleapis.com/oauth2/v3/certs",
       expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) }));
@@ -61,8 +68,8 @@ describe("Google provider", () => {
     expect(native.get("client_id")).toBe("native-app");
     expect(native.has("client_secret")).toBe(false);
     fetcher.mockResolvedValueOnce(new Response(null, { status: 400 }));
-    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "OAUTH_TOKEN_INVALID" });
+    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "GOOGLE_TOKEN_INVALID" });
     fetcher.mockRejectedValueOnce(new Error("network down"));
-    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "OAUTH_PROVIDER_UNAVAILABLE" });
+    await expect(provider.exchangeCode(input)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
   });
 });

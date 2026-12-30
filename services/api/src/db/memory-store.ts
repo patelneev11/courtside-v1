@@ -16,6 +16,7 @@ export class MemoryAuthStore implements AuthStore {
   private accounts = new Map<string, AdapterAccount>();
   private verificationTokens = new Map<string, VerificationToken>();
   private googleStates = new Map<string, number>();
+  private googleRegistrations = new Map<string, number>();
   private roles = new Map<string, Role[]>();
   private playerProfiles = new Map<string, PlayerProfile>();
   private coachProfiles = new Map<string, CoachProfile>();
@@ -26,8 +27,13 @@ export class MemoryAuthStore implements AuthStore {
 
   async register(input: Registration) {
     const now = new Date();
-    const googleKey = input.googleSubject === undefined ? undefined : JSON.stringify(["google", input.googleSubject]);
-    if (googleKey && this.accounts.has(googleKey)) throw new ApiError("OAUTH_LINK_REQUIRED");
+    const google = input.google;
+    const googleKey = google && JSON.stringify(["google", google.subject]);
+    if (google) {
+      for (const [key, end] of this.googleRegistrations) if (end <= now.getTime()) this.googleRegistrations.delete(key);
+      if (google.expiresAt <= now || this.googleRegistrations.has(google.pendingHash)) throw new ApiError("PENDING_TOKEN_INVALID");
+    }
+    if (googleKey && this.accounts.has(googleKey)) throw new EmailAlreadyExists();
     const user = this.insertUser({
       id: randomUUID(), name: input.name, email: input.email, emailVerified: input.emailVerified ?? null,
       image: input.image ?? null, passwordHash: input.passwordHash,
@@ -35,9 +41,10 @@ export class MemoryAuthStore implements AuthStore {
       createdAt: now, updatedAt: now,
     });
     this.roles.set(user.id, [input.role]);
-    if (googleKey) this.accounts.set(googleKey, {
-      userId: user.id, type: "oauth", provider: "google", providerAccountId: input.googleSubject!,
-    });
+    if (google && googleKey) {
+      this.accounts.set(googleKey, { userId: user.id, type: "oauth", provider: "google", providerAccountId: google.subject });
+      this.googleRegistrations.set(google.pendingHash, google.expiresAt.getTime());
+    }
     return accountRecord(user, [input.role]);
   }
 

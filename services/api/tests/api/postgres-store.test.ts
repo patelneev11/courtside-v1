@@ -46,24 +46,31 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
   it("persists Google registration atomically and consumes state once across concurrent requests", async () => {
     const registration = { role: "player", name: null, passwordHash: null, isMinor: true } as const;
     const now = new Date();
-    await store.register({ ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, googleSubject: suffix });
-    expect(await store.getUserByAccount("google", suffix)).toMatchObject({ email: googleEmail, emailVerified: now });
-    expect(await store.getUserByEmail(googleEmail)).toMatchObject({ passwordHash: null, isMinor: true, ageScreenedAt: now });
-    await expect(store.register({ ...registration, email: googleOtherEmail, googleSubject: suffix }))
-      .rejects.toMatchObject({ code: "OAUTH_LINK_REQUIRED" });
-    expect(await store.getUserByEmail(googleOtherEmail)).toBeNull();
-    const verified = await store.register({ ...registration, email: googleOtherEmail, emailVerified: now });
-    const subjects = [`${suffix}-first`, `${suffix}-second`];
-    const linked = await Promise.all(subjects.map((sub) => store.linkGoogleAccount(verified.id, googleOtherEmail, sub)));
-    expect(linked.filter(Boolean)).toHaveLength(1);
-    expect(await store.getUserByAccount("google", subjects[linked.indexOf(true)])).toMatchObject({ id: verified.id });
     const expiry = new Date(Date.now() + 60_000);
     const state = createHash("sha256").update(suffix).digest("hex");
+    const pendingHash = createHash("sha256").update(`pending:${suffix}`).digest("hex");
+    const google = { subject: suffix, pendingHash, expiresAt: expiry };
     try {
+      const input = { ...registration, email: googleEmail, emailVerified: now, ageScreenedAt: now, google };
+      const registrations = await Promise.allSettled([store.register(input), store.register(input)]);
+      expect(registrations).toEqual(expect.arrayContaining([
+        { status: "fulfilled", value: expect.objectContaining({ email: googleEmail }) },
+        { status: "rejected", reason: expect.objectContaining({ code: "PENDING_TOKEN_INVALID" }) },
+      ]));
+      expect(await store.getUserByAccount("google", suffix)).toMatchObject({ email: googleEmail, emailVerified: now });
+      expect(await store.getUserByEmail(googleEmail)).toMatchObject({ passwordHash: null, isMinor: true, ageScreenedAt: now });
+      await expect(store.register({ ...registration, email: googleOtherEmail, google: { ...google, pendingHash: `${pendingHash}2` } }))
+        .rejects.toBeInstanceOf(EmailAlreadyExists);
+      expect(await store.getUserByEmail(googleOtherEmail)).toBeNull();
+      const verified = await store.register({ ...registration, email: googleOtherEmail, emailVerified: now });
+      const subjects = [`${suffix}-first`, `${suffix}-second`];
+      const linked = await Promise.all(subjects.map((sub) => store.linkGoogleAccount(verified.id, googleOtherEmail, sub)));
+      expect(linked.filter(Boolean)).toHaveLength(1);
+      expect(await store.getUserByAccount("google", subjects[linked.indexOf(true)])).toMatchObject({ id: verified.id });
       expect((await Promise.all([store.consumeGoogleState(state, expiry), store.consumeGoogleState(state, expiry)]))
         .filter(Boolean)).toHaveLength(1);
     } finally {
-      await auth.query("DELETE FROM app.verification_tokens WHERE token = $1", [state]);
+      await auth.query("DELETE FROM app.verification_tokens WHERE token = ANY($1)", [[state, pendingHash]]);
     }
   });
 

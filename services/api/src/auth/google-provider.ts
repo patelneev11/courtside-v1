@@ -8,7 +8,6 @@ type GoogleConfig = {
   clientSecret: string;
   redirectUri: string;
   mobileClientIds: string[];
-  mobileRedirectUris: string[];
 };
 export type GoogleOAuth = {
   config: GoogleConfig;
@@ -34,9 +33,8 @@ export function createGoogleOAuth(
   const mobileClientIds = splitList(env.GOOGLE_MOBILE_CLIENT_IDS);
   const config = {
     clientId, clientSecret,
-    redirectUri: env.GOOGLE_REDIRECT_URI?.trim() || new URL("/api/v1/auth/google/callback", origin).href,
-    mobileClientIds: mobileClientIds.length ? mobileClientIds : [clientId],
-    mobileRedirectUris: splitList(env.GOOGLE_MOBILE_REDIRECT_URIS),
+    redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || new URL("/api/v1/auth/google/callback", origin).href,
+    mobileClientIds: [...new Set([clientId, ...mobileClientIds])],
   };
   let keys = new Map<string, KeyObject>();
   let fetchedAt = 0;
@@ -45,12 +43,12 @@ export function createGoogleOAuth(
   async function fetchJson(url: string, init?: RequestInit) {
     try {
       const response = await fetcher(url, { ...init, redirect: "error", signal: AbortSignal.timeout(5000) });
-      if (response.status === 400 && init?.method === "POST") throw new ApiError("OAUTH_TOKEN_INVALID");
-      if (!response.ok) throw new ApiError("OAUTH_PROVIDER_UNAVAILABLE");
+      if (response.status === 400 && init?.method === "POST") throw new ApiError("GOOGLE_TOKEN_INVALID");
+      if (!response.ok) throw new ApiError("SERVICE_UNAVAILABLE");
       return await response.json() as unknown;
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      throw new ApiError("OAUTH_PROVIDER_UNAVAILABLE");
+      throw new ApiError("SERVICE_UNAVAILABLE");
     }
   }
 
@@ -58,10 +56,10 @@ export function createGoogleOAuth(
     try {
       const parsed = jwks.parse(await fetchJson("https://www.googleapis.com/oauth2/v3/certs"));
       keys = new Map(parsed.keys.map(({ kid, kty, n, e }) => [kid, createPublicKey({ key: { kty, n, e }, format: "jwk" })]));
-      if (!keys.size) throw new ApiError("OAUTH_PROVIDER_UNAVAILABLE");
+      if (!keys.size) throw new ApiError("SERVICE_UNAVAILABLE");
       fetchedAt = Date.now();
     } catch {
-      throw new ApiError("OAUTH_PROVIDER_UNAVAILABLE");
+      throw new ApiError("SERVICE_UNAVAILABLE");
     }
   }
 
@@ -74,18 +72,18 @@ export function createGoogleOAuth(
       });
       if (exchangeClientId === clientId) body.set("client_secret", clientSecret);
       const result = tokenResponse.safeParse(await fetchJson("https://oauth2.googleapis.com/token", { method: "POST", body }));
-      if (!result.success) throw new ApiError("OAUTH_TOKEN_INVALID");
+      if (!result.success) throw new ApiError("GOOGLE_TOKEN_INVALID");
       return result.data.id_token;
     },
     async verifyIdToken(token) {
       const segments = token.length <= 8192 ? jwtParts.exec(token) : null;
-      if (!segments) throw new ApiError("OAUTH_TOKEN_INVALID");
+      if (!segments) throw new ApiError("GOOGLE_TOKEN_INVALID");
       const [, header, payload, signature] = segments;
       let kid: string;
       try {
         ({ kid } = jwtHeader.parse(JSON.parse(Buffer.from(header, "base64url").toString("utf8"))));
       } catch {
-        throw new ApiError("OAUTH_TOKEN_INVALID");
+        throw new ApiError("GOOGLE_TOKEN_INVALID");
       }
       const age = Date.now() - fetchedAt;
       if (!keys.size || age >= 300_000 || (!keys.has(kid) && age >= 30_000)) {
@@ -94,12 +92,12 @@ export function createGoogleOAuth(
       }
       const key = keys.get(kid);
       if (!key || !verify("RSA-SHA256", Buffer.from(`${header}.${payload}`), key, Buffer.from(signature, "base64url"))) {
-        throw new ApiError("OAUTH_TOKEN_INVALID");
+        throw new ApiError("GOOGLE_TOKEN_INVALID");
       }
       try {
         return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown;
       } catch {
-        throw new ApiError("OAUTH_TOKEN_INVALID");
+        throw new ApiError("GOOGLE_TOKEN_INVALID");
       }
     },
   };

@@ -264,25 +264,18 @@ paths:
         Generates cryptographically random state, nonce and PKCE code_verifier for the
         OAuth authorization code flow. Uses authenticated encryption (AEAD) to store
         the transaction and validated returnTo in the browser cookie; the code_verifier
-        is never stored in plaintext in the cookie. With intent=link, requires an
-        active cookie session and binds the intent and authenticated account.id
-        (linkUserId) into that transaction. Otherwise starts a public sign-in.
-      security:
-        - {}
-        - sessionCookie: []
+        is never stored in plaintext in the cookie. This operation only starts
+        sign-in and cannot initiate account linking.
+      security: []
       parameters:
-        - name: intent
-          in: query
-          schema: { type: string, enum: [signin, link], default: signin }
         - name: returnTo
           in: query
           description: >-
             Same-origin path beginning with a single /. The server rejects URL
             schemes, protocol-relative paths, backslashes and control characters
             (U+0000–U+001F and U+007F), and verifies that the resolved redirect
-            stays on the same origin. Defaults to / for signin and
-            /settings/account?linked=google for link.
-          schema: { type: string, pattern: '^/(?![/\\])[^\u0000-\u001F\u007F\\]*$', maxLength: 2048 }
+            stays on the same origin.
+          schema: { type: string, pattern: '^/(?![/\\])[^\u0000-\u001F\u007F\\]*$', maxLength: 2048, default: / }
       responses:
         '302':
           description: Redirect to the Google authorization endpoint.
@@ -301,9 +294,54 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
           description: 'VALIDATION_ERROR'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: 'GOOGLE_OAUTH_NOT_CONFIGURED'
+  /auth/google/link/start:
+    post:
+      operationId: startGoogleWebLink
+      tags: [Auth]
+      summary: Start linking Google from browser account settings
+      description: >-
+        Requires an active browser cookie session, an allowlisted Origin and
+        the session-bound X-CSRF-Token from GET /auth/session. Generates
+        cryptographically random state, nonce and PKCE code_verifier and binds
+        them, the validated returnTo, intent=link and the authenticated account.id
+        (linkUserId) in the AEAD-encrypted transaction cookie. The first-party
+        web client then navigates to the returned Google authorization URL.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfTokenHeader'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleWebLinkStartInput'
+      responses:
+        '200':
+          description: Google authorization URL and its matching browser transaction.
+          headers:
+            Set-Cookie:
+              description: AEAD-encrypted __Host-courtside-google-oauth transaction cookie (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain). Maximum lifetime is 10 minutes, enforced by the server.
+              schema: { type: string }
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoogleWebLinkStartResult'
+        '400':
+          $ref: '#/components/responses/Error'
+          description: 'VALIDATION_ERROR'
         '401':
           $ref: '#/components/responses/Error'
-          description: 'UNAUTHENTICATED (link intent requires an active cookie session)'
+          description: 'UNAUTHENTICATED'
+        '403':
+          $ref: '#/components/responses/Error'
+          description: 'CSRF_INVALID'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -324,7 +362,8 @@ paths:
         email_verified to be true. After valid state, access_denied redirects to
         /sign-in?error=OAUTH_CANCELLED without creating a session; other provider
         errors or missing codes return OAUTH_CODE_EXCHANGE_FAILED. For a stored
-        link intent, first require an active cookie session matching linkUserId.
+        link intent from POST /auth/google/link/start, first require an active
+        cookie session matching linkUserId.
         After token verification, atomically attach the Google provider and sub
         to that account only, without replacing a link owned by another account.
         An existing link to the same account is a no-op. Never start a new session
@@ -354,7 +393,7 @@ paths:
             /sign-in?error=ACCOUNT_LINK_REQUIRED without linking or starting a session,
             regardless of email verification. Sign in with existing Courtside
             credentials and start a fresh authorization from authenticated account
-            settings using GET /auth/google/start?intent=link. After linking, retry
+            settings using POST /auth/google/link/start. After linking, retry
             Google sign-in. A new Google user redirects to /auth/google/complete
             with a pending cookie only. Denied consent redirects to
             /sign-in?error=OAUTH_CANCELLED. Link intent redirects to returnTo on
@@ -3224,6 +3263,27 @@ components:
       properties:
         email: { type: string, format: email }
         token: { type: string, minLength: 1, writeOnly: true }
+    GoogleWebLinkStartInput:
+      type: object
+      additionalProperties: false
+      properties:
+        returnTo:
+          type: string
+          pattern: '^/(?![/\\])[^\u0000-\u001F\u007F\\]*$'
+          maxLength: 2048
+          default: /settings/account?linked=google
+          description: Same-origin path subject to the same validation as GET /auth/google/start.
+    GoogleWebLinkStartResult:
+      type: object
+      required: [authorizationUrl]
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+          description: >-
+            Google authorization URL with client_id, redirect_uri, response_type=code,
+            scope=openid email profile, prompt=select_account, state, nonce,
+            code_challenge and code_challenge_method=S256.
     GoogleMobileAuthInput:
       oneOf:
         - $ref: '#/components/schemas/GoogleMobileIdTokenInput'

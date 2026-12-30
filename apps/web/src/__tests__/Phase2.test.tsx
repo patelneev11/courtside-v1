@@ -40,8 +40,9 @@ it("groups secondary destinations under More in the compact player navigation", 
   try {
     render(<AppNav account={{ ...account, roles: ["player"] }} />);
     const nav = screen.getByRole("navigation", { name: "Main navigation" });
-    expect(nav.querySelectorAll(":scope > ul > li")).toHaveLength(4);
+    expect(nav.querySelectorAll(":scope > ul > li")).toHaveLength(5);
     expect(within(nav).getByRole("link", { name: "Play" }).getAttribute("href")).toBe("/play?tab=leagues");
+    expect(within(nav).getByRole("link", { name: "Courts" }).getAttribute("href")).toBe("/public-courts");
     const more = within(nav).getByText("More");
     await user.click(more);
     const challenges = within(nav).getByRole("link", { name: "Challenges" });

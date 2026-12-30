@@ -10,7 +10,7 @@ import { Feedback, useResource } from "./Phase2";
 import "./phase2.css";
 
 const navigation = [
-  ["Home", "/home"], ["Book", "/book"], ["Public Courts", "/public-courts"], ["Challenges", "/play"], ["AI Coach", "/ai-coach"],
+  ["Home", "/home"], ["Book", "/book"], ["Challenges", "/play"], ["Public Courts", "/public-courts"], ["AI Coach", "/ai-coach"],
   ["Feed", "/feed"], ["Profile", "/profile"], ["Coach Dashboard", "/coach"],
 ] as const;
 
@@ -32,8 +32,8 @@ export function AppNav({ account }: { account: Account }) {
   const compact = useSyncExternalStore(subscribeCompact, isCompact, () => false);
   const items = navigation.filter(([, href]) => (href !== "/coach" || isCoach) &&
     ((href !== "/play" && href !== "/feed" && href !== "/public-courts") || isPlayer));
-  const primary = compact ? items.filter(([, href]) => href === "/home" || href === "/book" || href === "/play") : items;
-  const more = items.filter(([, href]) => href !== "/home" && href !== "/book");
+  const primary = compact ? items.filter(([, href]) => href === "/home" || href === "/book" || href === "/play" || href === "/public-courts") : items;
+  const more = items.filter(([, href]) => href !== "/home" && href !== "/book" && href !== "/public-courts");
   const link = (name: string, href: string, url = href, markCurrent = true) => {
     const current = pathname === href || pathname.startsWith(href + "/") ||
       (href === "/book" && (pathname.startsWith("/coaches") || pathname.startsWith("/bookings")));
@@ -42,7 +42,11 @@ export function AppNav({ account }: { account: Account }) {
   return (
     <nav aria-label="Main navigation" className="cs-nav">
       <ul>
-        {primary.map(([name, href]) => compact && href === "/play" ? link("Play", href, "/play?tab=leagues") : link(name, href))}
+        {primary.map(([name, href]) => {
+          if (compact && href === "/play") return link("Play", href, "/play?tab=leagues");
+          if (compact && href === "/public-courts") return link("Courts", href);
+          return link(name, href);
+        })}
         {compact && <li><details className="cs-nav-more" key={pathname} onKeyDown={(event) => {
           if (event.key !== "Escape" || !event.currentTarget.open) return;
           event.currentTarget.open = false;

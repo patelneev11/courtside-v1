@@ -36,13 +36,18 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
   const googleOtherEmail = `google-other-${suffix}@example.test`;
   const completionEmail = `google-complete-${suffix}@example.test`;
 
-  async function hasGoogleSchema() {
+  async function googleSchema() {
     const { rows: [schema] } = await auth.query(
-      `SELECT count(*) = 3 AS ready FROM pg_attribute WHERE NOT attisdropped AND (
-         (attrelid = 'app.users'::regclass AND attname IN ('terms_version', 'accepted_terms_at'))
-         OR (attrelid = 'app.sessions'::regclass AND attname = 'oauth_account_id'))`,
+      `SELECT (SELECT count(*) = 2 FROM pg_attribute WHERE NOT attisdropped
+               AND attrelid = 'app.users'::regclass AND attname IN ('terms_version', 'accepted_terms_at')) AS terms,
+              EXISTS (
+                SELECT 1 FROM pg_constraint WHERE conrelid = 'app.sessions'::regclass
+                  AND confrelid = 'app.accounts'::regclass AND convalidated
+                  AND pg_get_constraintdef(oid) LIKE
+                    'FOREIGN KEY (oauth_account_id, user_id) REFERENCES %accounts(id, user_id)% ON DELETE CASCADE%'
+              ) AS cascade`,
     );
-    return schema.ready;
+    return { ...schema, ready: schema.terms && schema.cascade };
   }
 
   afterAll(async () => {
@@ -72,7 +77,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       expect(await store.getUserByEmail(googleEmail)).toBeNull();
       expect((await Promise.all([store.consumeGoogleState(state, expiry), store.consumeGoogleState(state, expiry)]))
         .filter(Boolean)).toHaveLength(1);
-      if (!await hasGoogleSchema()) {
+      if (!(await googleSchema()).ready) {
         await expect(store.register(input)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
         expect(await store.getUserByEmail(googleEmail)).toBeNull();
         expect(await store.getUserByAccount("google", suffix)).toBeNull();
@@ -101,7 +106,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     }
   });
 
-  it("requires migration 0007 for Google registration and linked sign-in over HTTP", async () => {
+  it("requires migration 0007 including the validated session cascade for Google registration and linked sign-in over HTTP", async () => {
     const sub = `complete-${suffix}`;
     const aud = "android-client";
     const termsVersion = "v1";
@@ -137,7 +142,7 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       const pending = await signIn();
       expect(pending.status).toBe(202);
       const { pendingToken } = await pending.json();
-      const migrated = await hasGoogleSchema();
+      const migrated = (await googleSchema()).ready;
       const startedAt = Date.now();
       const response = await post("complete", { transport: "bearer", pendingToken, role: "player", dateOfBirth: "1990-01-01",
         acceptedTerms: true, termsVersion });
@@ -177,7 +182,8 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
     const expires = new Date(Date.now() + 60_000);
     const token = () => randomBytes(32).toString("base64url");
     const marker = `courtside:google:session:${hashSessionToken(subject)}`;
-    const sessionStore = await hasGoogleSchema() ? store : sandboxStore;
+    const schema = await googleSchema();
+    const sessionStore = schema.ready ? store : sandboxStore;
     try {
       const accounts = await Promise.all(addresses.map((email) => store.register({ ...input, email })));
       const sessions = await Promise.all(accounts.map(({ id }) => store.createSession({ userId: id, expires, sessionToken: token() })));
@@ -194,13 +200,13 @@ describe.skipIf(!TEST_AUTH_DATABASE_URL || !TEST_APP_DATABASE_URL || !TEST_SERVI
       );
       const first = await sessionStore.createSession({ ...winner, sessionToken: token() }, subject);
       const { rows: [provenance] } = await auth.query(
-        `SELECT to_jsonb(s) ? 'oauth_account_id' AS migrated, to_jsonb(s) ->> 'oauth_account_id' AS account,
+        `SELECT to_jsonb(s) ->> 'oauth_account_id' AS account,
                 EXISTS (SELECT FROM app.verification_tokens v WHERE v.identifier = $1 AND v.token = s.session_token) AS marked
          FROM app.sessions s WHERE session_token = $2`, [marker, hashSessionToken(first.sessionToken)],
       );
-      expect(provenance).toEqual(provenance.migrated
-        ? { migrated: true, account: link.id, marked: false }
-        : { migrated: false, account: null, marked: true });
+      expect(provenance).toEqual(schema.cascade
+        ? { account: link.id, marked: false }
+        : { account: null, marked: true });
       const legacy = await store.createSession({ ...winner, sessionToken: token() });
       await auth.query("INSERT INTO app.verification_tokens (identifier, token, expires) VALUES ($1, $2, $3)",
         [marker, hashSessionToken(legacy.sessionToken), expires]);

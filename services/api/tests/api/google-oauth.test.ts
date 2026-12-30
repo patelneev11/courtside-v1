@@ -34,7 +34,7 @@ let server: Server;
 
 async function fixture(configured = true, options: {
   perIp?: number; allowedOrigins?: string[]; redirectUri?: string;
-  origin?: string; termsVersion?: string;
+  origin?: string; termsVersion?: string; credentialKey?: string | null; sandbox?: boolean;
 } = {}) {
   const store = new MemoryAuthStore();
   const claims = () => ({
@@ -47,7 +47,9 @@ async function fixture(configured = true, options: {
     redirectUri: options.redirectUri ?? `${options.origin ?? origin}/api/v1/auth/google/callback` } };
   server = createApiServer({
     store, origin: options.origin ?? origin, authSecret, allowedOrigins: options.allowedOrigins,
-    googleTermsVersion: options.termsVersion ?? complete.termsVersion, googleOAuthCredentialKey: oauthCredentialKey,
+    googleTermsVersion: options.termsVersion ?? complete.termsVersion,
+    googleOAuthCredentialKey: options.credentialKey === null ? undefined : options.credentialKey ?? oauthCredentialKey,
+    googleOAuthSandbox: options.sandbox,
     googleOAuth: configured ? { config: oauthConfig, exchangeCode, verifyIdToken } : null,
     rateLimit: options.perIp === undefined ? undefined : { perIp: options.perIp, perEmail: 5, windowMs: 60_000 },
   });
@@ -62,6 +64,7 @@ async function fixture(configured = true, options: {
     method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(data),
   });
   const me = (headers: Record<string, string>) => fetch(`${base}/me`, { headers });
+  const health = () => fetch(`${base}/health`);
   const visibility = (accessToken: string) => fetch(`${base}/leaderboards/me/visibility`, {
     headers: { authorization: `Bearer ${accessToken}` },
   });
@@ -95,7 +98,7 @@ async function fixture(configured = true, options: {
       "x-csrf-token": sessionCsrfToken(sessionToken) };
     return { account, browser, sessionToken, bearer: { authorization: `Bearer ${sessionToken}` } };
   }
-  return { store, verifyIdToken, exchangeCode, oauthConfig, get, post, me, csrf, visibility, mobileTransaction, mobile, existingAccount };
+  return { store, verifyIdToken, exchangeCode, oauthConfig, get, post, me, health, csrf, visibility, mobileTransaction, mobile, existingAccount };
 }
 
 afterEach(async () => {
@@ -129,20 +132,33 @@ async function web(fixtures: Awaited<ReturnType<typeof fixture>>, returnTo = "/m
 }
 
 describe("Google OAuth", () => {
-  it("requires a dedicated random credential key outside sandbox mode", () => {
-    const options = { store: new MemoryAuthStore(), origin, authSecret, googleOAuthCredentialKey: undefined,
-      googleOAuth: { config: { web: webConfig, mobile: mobileConfig }, exchangeCode: vi.fn(), verifyIdToken: vi.fn() } };
-    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "" })).toThrow("32-byte random key");
-    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "not-a-key" })).toThrow("32-byte random key");
-    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: "A".repeat(43) })).toThrow("32-byte random key");
+  it.each([null, "", "not-a-key", "A".repeat(43)])("keeps the API healthy but disables OAuth with key %j", async (credentialKey) => {
     vi.stubEnv("GOOGLE_OAUTH_CREDENTIAL_KEY", undefined);
     try {
-      expect(() => createApiServer(options)).toThrow("requires a randomly generated GOOGLE_OAUTH_CREDENTIAL_KEY");
-      expect(() => createApiServer({ ...options, googleOAuthSandbox: true })).not.toThrow();
+      const { health, get, post, exchangeCode, verifyIdToken } = await fixture(true, { credentialKey });
+      expect((await health()).status).toBe(200);
+      await failure(await get("start"), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
+      const callback = await get("callback");
+      expect(cookie(callback, "__Host-courtside-google-oauth")).toContain("Max-Age=0");
+      await failure(callback, 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
+      for (const path of ["mobile", "mobile/start", "link", "link/start", "complete"]) {
+        await failure(await post(path, {}), 503, "GOOGLE_OAUTH_NOT_CONFIGURED");
+      }
+      expect(exchangeCode).not.toHaveBeenCalled();
+      expect(verifyIdToken).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }
-    expect(() => createApiServer({ ...options, googleOAuthCredentialKey: oauthCredentialKey })).not.toThrow();
+  });
+
+  it("allows AUTH_SECRET fallback in explicit sandbox mode when the key is unset", async () => {
+    vi.stubEnv("GOOGLE_OAUTH_CREDENTIAL_KEY", undefined);
+    try {
+      const { get } = await fixture(true, { credentialKey: null, sandbox: true });
+      expect((await get("start")).status).toBe(302);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("fails closed when OAuth is unconfigured and does not complete without a pending token", async () => {

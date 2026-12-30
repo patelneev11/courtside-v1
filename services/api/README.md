@@ -64,7 +64,8 @@ that exceed it receive `400 VALIDATION_ERROR`. A dedicated, randomly generated
 `GOOGLE_OAUTH_CREDENTIAL_KEY` (32 bytes encoded as unpadded base64url) is
 required when Google OAuth is enabled. Falling back to `AUTH_SECRET` is
 allowed only in explicit sandbox/test mode; a loopback PostgreSQL API
-still requires the dedicated key.
+still requires the dedicated key. A missing or invalid key disables Google
+OAuth routes (`503 GOOGLE_OAUTH_NOT_CONFIGURED`) without preventing API startup.
 The callback redirects on that origin, which must match `AUTH_URL`'s origin or
 an entry in `CORS_ORIGINS`.
 After valid state, a denied Google consent request redirects to
@@ -111,8 +112,9 @@ Set `GOOGLE_OAUTH_TERMS_VERSION` to the currently published Terms/Privacy
 version. Completion rejects missing or mismatched versions with
 `400 VALIDATION_ERROR`. Acceptance is recorded in memory and in PostgreSQL.
 Apply migration `0007_google_oauth` before enabling Google registration or
-sign-in on PostgreSQL. If `terms_version`, `accepted_terms_at` or
-`sessions.oauth_account_id` is missing, registration and Google session
+sign-in on PostgreSQL. If the consent columns or the validated
+`sessions(oauth_account_id, user_id)` → `accounts(id, user_id)`
+`ON DELETE CASCADE` foreign key are missing, registration and Google session
 issuance return `503 SERVICE_UNAVAILABLE` without creating an account or session.
 The browser redirects to `/auth/google/complete` with
 `__Host-courtside-google-pending`; submit with `transport: "cookie"` and the

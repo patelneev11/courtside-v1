@@ -166,16 +166,12 @@ export function googleRoutes({
   configuredCredentialKey, sandbox,
   issueSession, sessionCookie, sessionMaxAge, bootstrapCookie, json,
 }: Options) {
-  if (oauth && !sandbox && configuredCredentialKey === undefined) {
-    throw new Error("Google OAuth requires a randomly generated GOOGLE_OAUTH_CREDENTIAL_KEY outside sandbox mode.");
-  }
-  if (oauth && configuredCredentialKey !== undefined && (!/^[A-Za-z0-9_-]{43}$/.test(configuredCredentialKey)
-    || Buffer.from(configuredCredentialKey, "base64url").toString("base64url") !== configuredCredentialKey
-    || new Set(configuredCredentialKey).size < 10)) {
-    throw new Error("GOOGLE_OAUTH_CREDENTIAL_KEY must be a base64url-encoded 32-byte random key.");
-  }
-  const credentialSecret = configuredCredentialKey ?? authSecret;
-  const credentialKey = createHash("sha256").update("courtside-google-oauth\0").update(credentialSecret).digest();
+  const validKey = configuredCredentialKey !== undefined && /^[A-Za-z0-9_-]{43}$/.test(configuredCredentialKey)
+    && Buffer.from(configuredCredentialKey, "base64url").toString("base64url") === configuredCredentialKey
+    && new Set(configuredCredentialKey).size >= 10;
+  const credentialSecret = validKey ? configuredCredentialKey : sandbox && configuredCredentialKey === undefined ? authSecret : undefined;
+  const credentialKey = credentialSecret === undefined ? undefined
+    : createHash("sha256").update("courtside-google-oauth\0").update(credentialSecret).digest();
 
   function redirectToWeb(response: ServerResponse, path: string) {
     return redirect(response, new URL(path, webOrigin).href);
@@ -238,7 +234,7 @@ export function googleRoutes({
     return account;
   }
 
-  function createPending(profile: Profile, transport: Transport) {
+  function createPending(profile: Profile, transport: Transport, credentialKey: Buffer) {
     const exp = Date.now() + credentialMaxAge * 1000;
     const kind = `pending:${transport}`;
     const token = seal(kind, { ...profile, exp }, credentialKey);
@@ -246,7 +242,7 @@ export function googleRoutes({
       : seal(kind, { ...profile, name: null, image: null, exp }, credentialKey), expiresAt: new Date(exp) };
   }
 
-  async function completeRegistration(request: IncomingMessage, response: ServerResponse) {
+  async function completeRegistration(request: IncomingMessage, response: ServerResponse, credentialKey: Buffer) {
     const parsed = completionInput.safeParse(await readJson(request));
     if (!parsed.success) throw new ApiError("VALIDATION_ERROR");
     const input = parsed.data;
@@ -290,14 +286,15 @@ export function googleRoutes({
   return async (route: Route, request: IncomingMessage, response: ServerResponse, params: URLSearchParams, limit: () => void) => {
     if (route === "complete") {
       limit();
-      return completeRegistration(request, response);
+      if (!credentialKey) throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
+      return completeRegistration(request, response, credentialKey);
     }
     if (route === "callback") {
       response.setHeader("Set-Cookie", flowCookie(stateCookie, "", 0));
       response.setHeader("Referrer-Policy", "no-referrer");
     }
     const states = route === "callback" ? params.getAll("state") : [];
-    const flow = route === "callback" && states.length === 1 && nonce.safeParse(states[0]).success
+    const flow = credentialKey && route === "callback" && states.length === 1 && nonce.safeParse(states[0]).success
       ? open("state", cookieToken(request, stateCookie), credentialKey, statePayload) : undefined;
     const matchingFlow = flow && matchesCsrfToken(states[0], flow.state) ? flow : undefined;
     const consumeState = (state: z.infer<typeof statePayload>) =>
@@ -305,7 +302,7 @@ export function googleRoutes({
     const web = oauth?.config.web;
     try {
       limit();
-      if (!oauth || ((route === "start" || route === "linkStart" || route === "callback") && !web)) {
+      if (!credentialKey || !oauth || ((route === "start" || route === "linkStart" || route === "callback") && !web)) {
         throw new ApiError("GOOGLE_OAUTH_NOT_CONFIGURED");
       }
     } catch (error) {
@@ -376,7 +373,7 @@ export function googleRoutes({
         response.appendHeader("Set-Cookie", sessionCookie(sessionToken, sessionMaxAge));
         return redirectToWeb(response, flow.returnTo);
       }
-      response.appendHeader("Set-Cookie", flowCookie(pendingCookie, createPending(profile, "cookie").token, credentialMaxAge));
+      response.appendHeader("Set-Cookie", flowCookie(pendingCookie, createPending(profile, "cookie", credentialKey).token, credentialMaxAge));
       return redirectToWeb(response, "/auth/google/complete");
     }
 
@@ -430,7 +427,7 @@ export function googleRoutes({
       return json(response, 200, { transport: "bearer", session, accessToken: sessionToken });
     }
     const { email, name, image } = profile;
-    const pending = createPending(profile, "bearer");
+    const pending = createPending(profile, "bearer", credentialKey);
     return json(response, 202, {
       status: "pending_registration", pendingToken: pending.token, expiresAt: pending.expiresAt, prefill: { email, name, image },
     });

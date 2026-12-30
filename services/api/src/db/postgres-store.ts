@@ -72,8 +72,21 @@ export class PostgresAuthStore implements AuthStore {
     const { rows: [schema] } = await client.query<{ terms: boolean; provenance: boolean }>(
       `SELECT (SELECT count(*) = 2 FROM pg_attribute WHERE attrelid = 'app.users'::regclass
                AND attname IN ('terms_version', 'accepted_terms_at') AND NOT attisdropped) AS terms,
-              EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'app.sessions'::regclass
-                      AND attname = 'oauth_account_id' AND NOT attisdropped) AS provenance`,
+              EXISTS (
+                SELECT 1 FROM pg_constraint c
+                JOIN pg_attribute session_account ON session_account.attrelid = c.conrelid
+                  AND session_account.attname = 'oauth_account_id' AND NOT session_account.attisdropped
+                JOIN pg_attribute session_owner ON session_owner.attrelid = c.conrelid
+                  AND session_owner.attname = 'user_id' AND NOT session_owner.attisdropped
+                JOIN pg_attribute account_id ON account_id.attrelid = c.confrelid
+                  AND account_id.attname = 'id' AND NOT account_id.attisdropped
+                JOIN pg_attribute account_user ON account_user.attrelid = c.confrelid
+                  AND account_user.attname = 'user_id' AND NOT account_user.attisdropped
+                WHERE c.conrelid = 'app.sessions'::regclass AND c.confrelid = 'app.accounts'::regclass
+                  AND c.contype = 'f' AND c.convalidated AND c.confdeltype = 'c'
+                  AND c.conkey = ARRAY[session_account.attnum, session_owner.attnum]
+                  AND c.confkey = ARRAY[account_id.attnum, account_user.attnum]
+              ) AS provenance`,
     );
     return schema;
   }

@@ -1,9 +1,10 @@
 "use client";
 
 import { Button, Input, Text } from "@courtside/ui/web";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import courts from "@/lib/chicago-public-courts.json";
 import { Panel } from "./Phase2";
+import { PublicCourtsMap } from "./PublicCourtsMap";
 
 const parkDistrict = "https://www.chicagoparkdistrict.com";
 const pageSize = 12;
@@ -21,8 +22,8 @@ export function PublicCourts() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
   const search = normalizeSearch(query);
-  const matching = courts.filter(({ name, address }) =>
-    [name, address].some((field) => normalizeSearch(field).includes(search)));
+  const matching = useMemo(() => courts.filter(({ name, address }) =>
+    [name, address].some((field) => normalizeSearch(field).includes(search))), [search]);
 
   return <>
     <div className="cs-stack">
@@ -33,6 +34,7 @@ export function PublicCourts() {
     <Panel>
       <Input label="Find a court" type="search" value={query} onChangeText={(value) => { setQuery(value); setLimit(pageSize); }} />
       <div role="status">{matching.length ? `${matching.length} ${matching.length === 1 ? "court location" : "court locations"}` : "No courts match your search."}</div>
+      <PublicCourtsMap locations={matching} />
       {!!matching.length && <ul className="cs-court-directory" aria-label="Chicago public court locations">
         {matching.slice(0, limit).map(({ slug, name, address }) => <li key={slug}>
           <div><Text variant="label">{name}</Text>{address && <Text variant="caption">{address}</Text>}</div>

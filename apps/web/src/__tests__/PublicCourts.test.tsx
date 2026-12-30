@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { PublicCourts } from "@/components/PublicCourts";
@@ -33,6 +33,9 @@ it("finds a court by its full displayed address", async () => {
   await user.paste(address);
   expect(screen.getByRole("link", { name: "Park details for Abbott Tennis Court" })).toBeTruthy();
   expect(screen.getByRole("status").textContent).toBe("1 court location");
+  const map = screen.getByRole("region", { name: "Map of Chicago public tennis courts" });
+  await waitFor(() => expect(Array.from(map.querySelectorAll(".cs-court-pin"), (pin) => pin.getAttribute("title")))
+    .toEqual(["Abbott Tennis Court"]));
 });
 
 it("matches a ZIP on its own without combining terms from different fields", async () => {

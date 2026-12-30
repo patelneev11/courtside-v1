@@ -72,8 +72,27 @@ it("updates the sample cards immediately and restores them on reset", async () =
   }
 });
 
-it("starts all five pricing FAQs collapsed", () => {
+it("starts all five pricing FAQs collapsed and toggles the controlled answer", () => {
   const landing = new DOMParser().parseFromString(readFileSync("public/marketing.html", "utf8"), "text/html");
-  expect(landing.querySelectorAll("#pricing-faq details:not([open]) > summary .faq-mark")).toHaveLength(5);
-  expect(landing.querySelectorAll("#pricing-faq details[open]")).toHaveLength(0);
+  const faq = landing.querySelector("#pricing-faq")!;
+  const script = Array.from(landing.scripts).find((tag) => tag.textContent?.includes("#pricing-faq button"))!;
+  document.body.append(faq);
+  try {
+    new Function(script.textContent!)();
+    const buttons = faq.querySelectorAll<HTMLButtonElement>("h4 > button[aria-expanded='false']");
+    expect(buttons).toHaveLength(5);
+    for (const button of buttons) {
+      expect(button.querySelector(".faq-mark")).not.toBeNull();
+      const answer = document.getElementById(button.getAttribute("aria-controls")!);
+      expect(answer?.hidden).toBe(true);
+      button.click();
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(answer?.hidden).toBe(false);
+      button.click();
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(answer?.hidden).toBe(true);
+    }
+  } finally {
+    faq.remove();
+  }
 });

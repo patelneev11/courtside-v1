@@ -1011,6 +1011,7 @@ paths:
         with transaction-local app.current_user_id. Accept only directory court IDs in active cities.
         Setting optedIn to false immediately removes the player from recommendations, regardless of saved interests
         or sharing settings. Clearing interestedCourtIds removes all park interests. Omit preferredFormats for no format preference.
+      parameters: [{ $ref: '#/components/parameters/CsrfTokenHeader' }]
       requestBody:
         required: true
         content:
@@ -1032,7 +1033,7 @@ paths:
           description: 'UNAUTHENTICATED'
         '403':
           $ref: '#/components/responses/Error'
-          description: 'FORBIDDEN, AGE_INELIGIBLE'
+          description: 'FORBIDDEN, AGE_INELIGIBLE, CSRF_INVALID'
         '429':
           $ref: '#/components/responses/RateLimited'
   /classes:

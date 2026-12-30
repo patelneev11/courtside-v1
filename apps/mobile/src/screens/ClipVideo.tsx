@@ -20,6 +20,16 @@ export function ClipVideo({ url, seek, onError, onProgress, overlay }: ClipVideo
     video.current.currentTime = seek.positionMs / 1000;
   }, [seek]);
 
+  // Drops the buffered media along with the signed URL.
+  useEffect(() => {
+    const element = video.current;
+    return () => {
+      if (!element) return;
+      element.removeAttribute("src");
+      element.load?.();
+    };
+  }, []);
+
   // `timeupdate` fires only a few times a second, too coarse to keep tracking lines on a swing.
   useEffect(() => {
     let frame = 0;

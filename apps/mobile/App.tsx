@@ -8,6 +8,7 @@ import { getTheme, spacing, type ThemeMode } from "@courtside/ui/tokens";
 import jetBrainsMono from "./assets/JetBrainsMono-SemiBold.ttf";
 import { ApiError, getSession, signOut, type Account, type BearerLogin, type SignUpRole } from "./src/api/auth";
 import { getPlayerProfile, type PlayerProfile } from "./src/api/profiles";
+import { setCsrfToken } from "./src/api/client";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "./src/api/session-storage";
 import { AiCoachScreen } from "./src/screens/AiCoachScreen";
 import { AppShell } from "./src/screens/AppShell";
@@ -59,7 +60,9 @@ export default function App() {
   const ageBlocked = useRef(false);
   ageBlocked.current = signupAgeBlocked;
   useEffect(() => {
+    let live = true;
     function open(url: string | null) {
+      if (!live) return;
       const target = url ? parseAppLink(url) : undefined;
       if (!target) return;
       setLink((last) => ({ tab: target.tab, id: (last?.id ?? 0) + 1 }));
@@ -69,7 +72,7 @@ export default function App() {
     }
     void Linking.getInitialURL?.()?.then(open);
     const subscription = Linking.addEventListener?.("url", ({ url }) => open(url));
-    return () => subscription?.remove();
+    return () => { live = false; subscription?.remove(); };
   }, []);
   const expiredTokenCleanup = useRef<Promise<void> | undefined>(undefined);
   const [safetyRevision, setSafetyRevision] = useState({ feed: 0, play: 0, profile: 0 });
@@ -140,12 +143,10 @@ export default function App() {
 
   async function leaveAccount() {
     if (session) {
-      try {
-        await signOut(session.accessToken);
-      } catch (cause) {
-        if (!(cause instanceof ApiError && cause.code === "UNAUTHENTICATED")) throw cause;
-      }
-      await clearAccessToken();
+      // Signing out on this device never waits on the server agreeing to revoke.
+      await signOut(session.accessToken).catch(() => undefined);
+      await clearAccessToken().catch(() => undefined);
+      setCsrfToken(undefined);
     }
     setOwnerProfile(undefined);
     setProfileCheckFailed(false);
@@ -199,7 +200,7 @@ export default function App() {
                 ...(session.session.account.roles.includes("player") ? [{
                   name: "Home",
                   render: (active: boolean, go: (tab: string) => void) => active ? <HomeScreen key={session.accessToken}
-                    token={session.accessToken} userId={session.session.account.id} isMinor={session.session.account.isMinor}
+                    token={session.accessToken} userId={session.session.account.id} isMinor={session.session.account.isMinor !== false}
                     safetyRevision={safetyRevision.feed + safetyRevision.play} go={go} /> : null,
                 }, {
                   name: "Play",
@@ -209,34 +210,34 @@ export default function App() {
                     onBlocked={() => refreshSafety("play")} onRatingChanged={refreshRating} />,
                 }, {
                   name: "Courts",
-                  render: (_active: boolean, go: (tab: string) => void) => <CourtsScreen token={session.accessToken} eligible={!session.session.account.isMinor}
-                    ownName={ownerProfile?.displayName ?? undefined} onBookClub={() => go("Book")} />,
+                  render: (_active: boolean, go: (tab: string) => void) => <CourtsScreen token={session.accessToken} eligible={session.session.account.isMinor === false}
+                    onBookClub={() => go("Book")} />,
                 }] : []),
                 ...(session.session.account.roles.includes("player") ? [{
                   name: "AI Coach",
                   render: (active: boolean, go: (tab: string) => void) => <AiCoachScreen token={session.accessToken}
-                    userId={session.session.account.id} isMinor={session.session.account.isMinor} active={active}
+                    userId={session.session.account.id} isMinor={session.session.account.isMinor !== false} active={active}
                     onSeePlans={() => go("Profile")} />,
                 }] : []),
                 ...(session.session.account.roles.includes("coach") ? [{
                   name: "Schedule",
                   render: (_active: boolean, go: (tab: string) => void) => <CoachClassesScreen token={session.accessToken}
-                    isMinor={session.session.account.isMinor} onSetUpPayouts={() => go("Earnings")} />,
+                    isMinor={session.session.account.isMinor !== false} onSetUpPayouts={() => go("Earnings")} />,
                 }, {
                   name: "Earnings",
                   render: (active: boolean) => <EarningsScreen token={session.accessToken}
-                    isMinor={session.session.account.isMinor} active={active} />,
+                    isMinor={session.session.account.isMinor !== false} active={active} />,
                 }] : []),
               ]}
               book={(onSeePlans) => <BookScreen token={session.accessToken} canBookCourts={session.session.account.roles.includes("player")}
-                isMinor={session.session.account.isMinor} profile={ownerProfile} onSeePlans={onSeePlans} />}
+                isMinor={session.session.account.isMinor !== false} profile={ownerProfile} onSeePlans={onSeePlans} />}
               challenge={session.session.account.roles.includes("player") ? (shown) => <ChallengeScreen key={session.accessToken}
-                token={session.accessToken} userId={session.session.account.id} isMinor={session.session.account.isMinor} active={shown}
+                token={session.accessToken} userId={session.session.account.id} isMinor={session.session.account.isMinor !== false} active={shown}
                 safetyRevision={safetyRevision.feed + safetyRevision.play + safetyRevision.profile}
                 initialSegment={expiredFeed ? "Activity" : undefined}
                 activity={
                 <FeedScreen key={session.accessToken} token={session.accessToken}
-                  isMinor={session.session.account.isMinor} initialRoute={expiredFeed?.route}
+                  isMinor={session.session.account.isMinor !== false} initialRoute={expiredFeed?.route}
                   safetyRevision={safetyRevision.play + safetyRevision.profile} onSafetyChanged={() => refreshSafety("feed")}
                   onSessionExpired={(route) => expireFeed(session.accessToken, route)} />} /> : undefined}
               profile={(active) => <ProfileScreen account={session.session.account} role={setupRole} token={session.accessToken}
@@ -276,6 +277,7 @@ export default function App() {
                   }
                   updateSession(login);
                 }}
+                onAgeBlocked={() => { setSignupAgeBlocked(true); setScreen("sign-up"); }}
                 onSwitch={() => { setRegistration(undefined); setExpiredFeed(undefined); setScreen(signupAgeBlocked ? "sign-up" : "choose-role"); }}
               />
               </View>

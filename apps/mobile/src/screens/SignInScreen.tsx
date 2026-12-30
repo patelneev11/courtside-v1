@@ -16,6 +16,7 @@ import { emailError, passwordError, useAuthForm } from "./auth-form";
 
 type Props = {
   initialEmail: string;
+  onAgeBlocked: () => void;
   accountCreated: boolean;
   sessionExpired?: boolean;
   onAuthenticated: (login: BearerLogin) => Promise<void>;
@@ -51,7 +52,7 @@ function Hero({ resting, still, busy, scene }: { resting: boolean; still: boolea
   );
 }
 
-export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onAuthenticated, onSwitch }: Props) {
+export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onAuthenticated, onAgeBlocked, onSwitch }: Props) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [inputFocused, setInputFocused] = useState(false);
@@ -64,7 +65,7 @@ export function SignInScreen({ initialEmail, accountCreated, sessionExpired, onA
   const scene = useRef<CourtHandle>(null);
   const emailInput = useRef<TextInput>(null);
   const passwordInput = useRef<TextInput>(null);
-  const google = useGoogleSignIn(onAuthenticated);
+  const google = useGoogleSignIn(onAuthenticated, onAgeBlocked);
   const { loading, error, fields, editField, submit } = useAuthForm((field) => {
     (field === "password" ? passwordInput : emailInput).current?.focus();
   });

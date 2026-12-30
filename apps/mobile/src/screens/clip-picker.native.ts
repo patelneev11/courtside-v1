@@ -23,5 +23,14 @@ export async function pickClip(contentTypes: string[]): Promise<PickedClip | und
     name, size: file.size ?? 0,
     type: file.type || extensions[name.split(".").pop()?.toLowerCase() ?? ""] || "",
     body: { uri: file.uri },
+    read: async (offset, length) => {
+      const handle = file.open();
+      try {
+        handle.offset = offset;
+        return handle.readBytes(length);
+      } finally {
+        handle.close();
+      }
+    },
   };
 }

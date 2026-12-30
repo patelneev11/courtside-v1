@@ -1,10 +1,10 @@
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
-import { Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import type { CoachProfile, Entitlements, PlayerProfile } from "../api/profiles";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
+import { cookieSession } from "../api/client";
 import { TennisBag } from "../screens/TennisBag";
 import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
@@ -69,6 +69,12 @@ function restoreAccount(overrides = { roles: ["player"] } as Partial<typeof acco
   fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, ...overrides } }));
 }
 
+/** Web sign-in: the login CSRF token, then a cookie session with no bearer token. */
+function mockWebSignIn(next = session) {
+  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }));
+  fetchMock.mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...next, csrfToken: "csrf" } }));
+}
+
 function fillBirthDate(value: string) {
   const [year, month, day] = value.split("-");
   fill("Month", String(Number(month)));
@@ -112,15 +118,15 @@ afterEach(() => {
 });
 
 describe("mobile authentication", () => {
-  it("finishes a Google redirect that returns to the web root", async () => {
-    window.sessionStorage.setItem("courtside.google", JSON.stringify({ state: "s", nonce: "n" }));
-    window.location.hash = "#state=s&id_token=idt";
-    fetchMock.mockResolvedValue(apiError("ACCOUNT_LINK_REQUIRED", 409));
-    // react-native-web reads the page URL once at import; a real redirect is a fresh page load.
-    vi.spyOn(Linking, "getInitialURL").mockResolvedValueOnce(window.location.href);
+  it("restores the cookie session after a Google redirect, without a bearer token", async () => {
+    vi.mocked(readAccessToken).mockResolvedValue(cookieSession);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...session, account: { ...account, roles: ["player"] }, csrfToken: "c" }));
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     render(<App />);
-    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/auth/google/mobile"))).toBe(true));
-    expect(window.location.hash).toBe("");
+    expect(await screen.findByText(account.email)).toBeTruthy();
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(init?.credentials).toBe("include");
+    expect(init?.headers).toEqual({ Accept: "application/json" });
   });
 
   it("opens with a signed-out Welcome after checking storage, without sending an anonymous request", async () => {
@@ -374,7 +380,7 @@ describe("mobile authentication", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("offers a player signup with the same birth date when the coach role is ineligible", async () => {
+  it("offers a player signup with an empty form when the coach role is ineligible", async () => {
     await openForm("Create account", "coach");
     fill("Name", account.name ?? "");
     fill("Email", account.email);
@@ -386,11 +392,12 @@ describe("mobile authentication", () => {
     fireEvent.click(button("Sign up as a player"));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("Signing up as a player.")).toBeTruthy();
-    const [year, month, day] = dateOfBirth.split("-");
-    expect(field("Month").value).toBe(String(Number(month)));
-    expect(field("Day").value).toBe(String(Number(day)));
-    expect(field("Year").value).toBe(year);
+    for (const label of ["Name", "Email", "Password", "Month", "Day", "Year"]) expect(field(label).value).toBe("");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    fill("Name", account.name ?? "");
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(dateOfBirth);
     fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: ["player"] }, { status: 201 }));
     fireEvent.click(button("Create account"));
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/signup$/), expect.objectContaining({
@@ -425,30 +432,39 @@ describe("mobile authentication", () => {
     expect(document.activeElement).toBe(field("Password"));
 
     fill("Password", password);
-    fetchMock.mockResolvedValueOnce(Response.json(login));
+    mockWebSignIn();
     fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     fireEvent.click(button("Ace it"));
-    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
-      body: JSON.stringify({ email: account.email, password, transport: "bearer" }),
-    }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/login$/), expect.objectContaining({
+      credentials: "include", body: JSON.stringify({ email: account.email, password, transport: "cookie" }),
+    })));
     expect((await screen.findByLabelText<HTMLInputElement>("Display name, required")).value).toBe(account.name);
     expect(screen.getByText(account.email)).toBeTruthy();
     expect(screen.getByText("Coach")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Coach Setup" }));
-    expect(storeAccessToken).toHaveBeenCalledWith(login.accessToken);
+    expect(storeAccessToken).toHaveBeenCalledWith(cookieSession);
 
-    fetchMock.mockResolvedValueOnce(Response.json({ status: "ok" }));
-    fireEvent.click(button("Sign out"));
-    expect((await screen.findByRole("alert")).textContent).toBe("Something went wrong. Try again.");
-    expect(screen.getByText(account.email)).toBeTruthy();
-    expect(clearAccessToken).not.toHaveBeenCalled();
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    // A revocation the server refuses still signs this device out.
+    fetchMock.mockResolvedValueOnce(apiError("UNAVAILABLE", 503));
     fireEvent.click(button("Sign out"));
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/logout$/), expect.objectContaining({
-      headers: { Accept: "application/json", Authorization: "Bearer test-session" },
+      credentials: "include", headers: { Accept: "application/json", "X-CSRF-Token": "csrf" },
     }));
     await waitFor(() => expect(screen.getByRole("heading", { name: /Tennis\s*lives\s*here\./ })).toBeTruthy());
     expect(clearAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["coach", 15, "You must be at least 18 to create a coach account."],
+    ["player", 9, "You must be at least 13 to create a Courtside account."],
+  ] as const)("stops an underage %s before the request", async (selected, age, message) => {
+    await openForm("Create account", selected);
+    fill("Email", account.email);
+    fill("Password", password);
+    fillBirthDate(`${new Date().getUTCFullYear() - age}-01-01`);
+    fireEvent.click(button("Create account"));
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("shows friendly rate-limit copy without clearing the password", async () => {
@@ -688,6 +704,13 @@ describe("authenticated mobile shell and profile", () => {
     await waitFor(() => expect([feedReads, matchReads]).toEqual([2, 2]));
   });
 
+  it("treats an account with no age signal as a minor", async () => {
+    restoreAccount({ roles: ["player"], isMinor: undefined });
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    render(<App />);
+    expect(await screen.findByText(/private by default and hidden from public directories/)).toBeTruthy();
+  });
+
   it("validates and saves the minor player's setup and seeds the selected band without exposing the profile", async () => {
     restoreAccount({ roles: ["player"], isMinor: true, name: null });
     fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
@@ -833,11 +856,11 @@ describe("authenticated mobile shell and profile", () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     fireEvent.click(button("Sign out"));
     fireEvent.click(await screen.findByRole("button", { name: "Get on court" }));
-    const nextAccount = { ...account, id: "efd8c4f3-abf9-42f4-9e8f-fb3d76cb42aa", email: "new-player@example.com", roles: ["player"] };
+    const nextAccount: typeof account = { ...account, id: "efd8c4f3-abf9-42f4-9e8f-fb3d76cb42aa", email: "new-player@example.com", roles: ["player"] };
     fill("Email", nextAccount.email);
     fill("Password", password);
-    fetchMock.mockResolvedValueOnce(Response.json({ ...login, accessToken: "new-session", session: { ...session, account: nextAccount } }))
-      .mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
+    mockWebSignIn({ ...session, account: nextAccount });
+    fetchMock.mockResolvedValueOnce(apiError("PROFILE_NOT_FOUND", 404));
     fireEvent.click(button("Ace it"));
     expect(await screen.findByRole("button", { name: "Continue to app" })).toBeTruthy();
     await act(async () => { oldSave.resolve(Response.json({ ...playerProfile, displayName: "Previous account edit" })); });

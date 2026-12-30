@@ -56,7 +56,6 @@ export function ClipFeedbackView({ token, jobId, active, onBack, onCheckStatus, 
         onRestricted(code);
         return;
       }
-      if (code !== "NETWORK_ERROR") setResult(undefined);
       setError({ code, message: (messages[code] ?? "We couldn't load your feedback. Try again.") + supportText(cause) });
     }
   }, [token, jobId, onConsentLost, onRestricted]);
@@ -66,7 +65,12 @@ export function ClipFeedbackView({ token, jobId, active, onBack, onCheckStatus, 
     if (!active || !foreground) return;
     let live = true;
     void load(() => live);
-    return () => { live = false; };
+    // Nothing granted earlier stays mounted while the next read checks it again.
+    return () => {
+      live = false;
+      setResult(undefined);
+      setPlayback(undefined);
+    };
   }, [load, active, foreground, revision]);
 
   function refresh() {

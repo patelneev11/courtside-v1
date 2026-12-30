@@ -87,11 +87,11 @@ function ProfileCard({ account, role, token, initialProfile, onSaved, onHistory 
                 <Detail label="Hourly rate" value={coach?.hourlyRateCents == null ? null : `$${(coach.hourlyRateCents / 100).toFixed(2)}/hr`} />
                 <Detail label="Certifications" value={coach?.certifications.join(", ") || null} />
                 <Detail label="Playing background" value={coach?.playingBackground} />
-                <Badge>{coach?.isPublic && !account.isMinor ? "Public" : "Private"}</Badge>
+                <Badge>{coach?.isPublic && account.isMinor === false ? "Public" : "Private"}</Badge>
               </>
             )}
             <Detail label="Home city" value={[profile?.homeCity, profile?.homeState].filter(Boolean).join(", ") || null} />
-            {account.isMinor && <Alert variant="info">{minorPrivacy}</Alert>}
+            {account.isMinor !== false && <Alert variant="info">{minorPrivacy}</Alert>}
             <Button variant="secondary" onPress={() => { setEditing(true); setSaved(false); }}>Edit {cardName.toLowerCase()}</Button>
           </>
         )}

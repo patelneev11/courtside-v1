@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, getSession, signIn, signOut, signUp } from "../api/auth";
+import { cookieSession } from "../api/client";
 import { account, apiError, dateOfBirth, login, session } from "./auth-fixtures";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
@@ -50,7 +51,6 @@ describe("Foundation auth API", () => {
   it.each([
     ["android", "http://10.0.2.2:3001"],
     ["ios", "http://localhost:3001"],
-    ["web", window.location.origin],
   ] as const)("defaults to %s's local API base", async (platform, base) => {
     vi.mocked(Platform).OS = platform;
     vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
@@ -59,13 +59,26 @@ describe("Foundation auth API", () => {
     expect(fetchMock).toHaveBeenCalledWith(`${base}/api/v1/auth/login`, expect.anything());
   });
 
-  it.each(["http://127.0.0.1:8081", "https://app.example.com"])("allows the default web origin %s", async (origin) => {
-    vi.mocked(Platform).OS = "web";
-    vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
-    vi.stubGlobal("window", { location: { origin } });
-    fetchMock.mockResolvedValue(Response.json(login));
-    await expect(signIn(credentials)).resolves.toEqual(login);
-    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/v1/auth/login`, expect.anything());
+  it.each([window.location.origin, "http://127.0.0.1:8081", "https://app.example.com"])(
+    "signs in on the web origin %s with a CSRF token and cookie, never a bearer token", async (origin) => {
+      vi.mocked(Platform).OS = "web";
+      vi.stubEnv("EXPO_PUBLIC_API_URL", undefined);
+      vi.stubGlobal("window", { location: { origin } });
+      fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }));
+      fetchMock.mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...session, csrfToken: "c" } }));
+      await expect(signIn(credentials)).resolves.toMatchObject({ accessToken: cookieSession, session });
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${origin}/api/v1/auth/csrf`);
+      expect(fetchMock).toHaveBeenLastCalledWith(`${origin}/api/v1/auth/login`, expect.objectContaining({
+        credentials: "include", body: JSON.stringify({ ...credentials, transport: "cookie" }),
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": "boot" },
+      }));
+    });
+
+  it("refuses cleartext loopback outside development builds", async () => {
+    vi.stubGlobal("__DEV__", false);
+    vi.stubEnv("EXPO_PUBLIC_API_URL", "http://localhost:4000");
+    await expect(signIn(credentials)).rejects.toMatchObject({ code: "INVALID_API_URL" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("rejects a default non-loopback HTTP web origin before sending credentials", async () => {

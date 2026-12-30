@@ -58,22 +58,28 @@ export async function deleteClipJob(token: string, jobId: string, idempotencyKey
 }
 
 export async function getClipFeedback(token: string, jobId: string) {
-  const feedback = (await apiRequest<ClipFeedback>(`${job(jobId)}/feedback`, { token })).data;
-  return { ...feedback, hud: poseHud(feedback.hud) };
+  const feedback = (await apiRequest<ClipFeedback>(`${job(jobId)}/feedback`, { token, noStore: true })).data;
+  return { ...feedback, summary: text(feedback.summary, 2000), recommendations: list(feedback.recommendations, 8).map((item) => text(item, 500)),
+    hud: poseHud(feedback.hud) };
 }
+
+const list = <T>(value: T[] | undefined, max: number): T[] => Array.isArray(value) ? value.slice(0, max) : [];
+const text = (value: unknown, max: number) => typeof value === "string" ? value.slice(0, max) : "";
 
 /** CV jobs (ADR 0009) report pose frames and stroke phases; older results only have `frames` and `markers`. */
 function poseHud(hud: ClipHud): ClipHud {
-  if (!hud?.poseFrames?.length) return hud;
-  const legacy = new Map(hud.frames?.map((frame) => [frame.offsetMs, frame]));
+  if (!Array.isArray(hud?.poseFrames) || !hud.poseFrames.length) return hud;
+  const legacy = new Map(list(hud.frames, 3600).map((frame) => [frame?.offsetMs, frame]));
   return {
     ...hud,
-    frames: hud.poseFrames.map(({ timestampMs, landmarks }) => ({
-      offsetMs: timestampMs,
-      points: landmarks.map(({ name, x, y }) => ({ landmark: name, x, y })),
-      angles: legacy.get(timestampMs)?.angles ?? [],
-      racketHeadSpeedMps: legacy.get(timestampMs)?.racketHeadSpeedMps ?? null,
+    frames: list(hud.poseFrames, 3600).map((frame) => ({
+      offsetMs: frame?.timestampMs,
+      points: list(frame?.landmarks, 64).filter((point) => typeof point?.name === "string")
+        .map(({ name, x, y }) => ({ landmark: name.slice(0, 40), x, y })),
+      angles: legacy.get(frame?.timestampMs)?.angles ?? [],
+      racketHeadSpeedMps: legacy.get(frame?.timestampMs)?.racketHeadSpeedMps ?? null,
     })),
-    markers: hud.strokePhases?.map(({ phase, timestampMs }) => ({ phase, offsetMs: timestampMs })) ?? hud.markers,
+    markers: Array.isArray(hud.strokePhases)
+      ? list(hud.strokePhases, 256).map((marker) => ({ phase: marker?.phase, offsetMs: marker?.timestampMs })) : hud.markers,
   };
 }

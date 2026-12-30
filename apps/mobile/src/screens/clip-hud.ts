@@ -11,18 +11,18 @@ export function validHud(hud: ClipHud): ClipHud {
   const durationMs = within(hud?.durationMs, 1, Number.MAX_SAFE_INTEGER) ? hud.durationMs : 0;
   let last = -1;
   const frames: ClipHudFrame[] = [];
-  for (const frame of (hud?.frames ?? []).slice(0, 3600)) {
-    if (!within(frame.offsetMs, 0, durationMs - 1) || frame.offsetMs <= last) continue;
+  for (const frame of (Array.isArray(hud?.frames) ? hud.frames : []).slice(0, 3600)) {
+    if (!frame || !within(frame.offsetMs, 0, durationMs - 1) || frame.offsetMs <= last) continue;
     last = frame.offsetMs;
     frames.push({
       offsetMs: frame.offsetMs,
-      points: (frame.points ?? []).slice(0, 64).filter((point) => within(point.x, 0, 1) && within(point.y, 0, 1)),
-      angles: (frame.angles ?? []).slice(0, 32).filter((angle) => within(angle.degrees, 0, 360) && !!angle.joint),
+      points: (Array.isArray(frame.points) ? frame.points : []).slice(0, 64).filter((point) => typeof point?.landmark === "string" && point.landmark.length <= 40 && within(point.x, 0, 1) && within(point.y, 0, 1)),
+      angles: (Array.isArray(frame.angles) ? frame.angles : []).slice(0, 32).filter((angle) => within(angle?.degrees, 0, 360) && typeof angle.joint === "string" && !!angle.joint && angle.joint.length <= 40),
       racketHeadSpeedMps: within(frame.racketHeadSpeedMps, 0, maxRacketSpeedMps) ? frame.racketHeadSpeedMps : null,
     });
   }
-  const markers = (hud?.markers ?? []).slice(0, 256)
-    .filter((marker) => within(marker.offsetMs, 0, durationMs - 1) && marker.phase in phaseNames);
+  const markers = (Array.isArray(hud?.markers) ? hud.markers : []).slice(0, 256)
+    .filter((marker) => within(marker?.offsetMs, 0, durationMs - 1) && marker.phase in phaseNames);
   return { durationMs, frames, markers, biomechanics: hud?.biomechanics };
 }
 

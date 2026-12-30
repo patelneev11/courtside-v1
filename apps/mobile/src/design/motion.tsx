@@ -6,10 +6,13 @@ import { radii, spacing } from "@courtside/ui/tokens";
 const native = Platform.OS !== "web";
 const webQuery = (query: string) => Platform.OS === "web" && typeof window !== "undefined" ? window.matchMedia?.(query) : undefined;
 
-/** True until the system says otherwise is wrong for motion, so both settings start on the safe side. */
+/** What the OS last answered. Native can only be asked asynchronously. */
+const answered: Record<string, boolean> = {};
+
+/** Native counts a setting as on until the OS answers, so nothing moves before the preference is known. */
 function useSystemSetting(query: string, read: "isReduceMotionEnabled" | "isReduceTransparencyEnabled",
   event: "reduceMotionChanged" | "reduceTransparencyChanged") {
-  const [on, setOn] = useState(() => webQuery(query)?.matches ?? false);
+  const [on, setOn] = useState(() => Platform.OS === "web" ? webQuery(query)?.matches ?? false : answered[read] ?? true);
   useEffect(() => {
     if (Platform.OS === "web") {
       const media = webQuery(query);
@@ -17,8 +20,12 @@ function useSystemSetting(query: string, read: "isReduceMotionEnabled" | "isRedu
       media?.addEventListener?.("change", change);
       return () => media?.removeEventListener?.("change", change);
     }
-    void AccessibilityInfo[read]?.()?.then(setOn);
-    const subscription = AccessibilityInfo.addEventListener?.(event, setOn);
+    const answer = (value: boolean) => {
+      answered[read] = value;
+      setOn(value);
+    };
+    void AccessibilityInfo[read]?.()?.then(answer);
+    const subscription = AccessibilityInfo.addEventListener?.(event, answer);
     return () => subscription?.remove();
   }, [query, read, event]);
   return on;

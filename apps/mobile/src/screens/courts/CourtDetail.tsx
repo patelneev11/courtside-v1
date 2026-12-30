@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, Platform, View } from "react-native";
 import { Badge, Button, Input, Text } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
@@ -37,7 +37,8 @@ const coarse = (value: number) => Math.round(value * 100) / 100;
 
 function position() {
   return new Promise<{ lat: number; lng: number }>((resolve, reject) => navigator.geolocation.getCurrentPosition(
-    ({ coords }) => resolve({ lat: coarse(coords.latitude), lng: coarse(coords.longitude) }), reject, { timeout: 10_000 }));
+    ({ coords }) => resolve({ lat: coarse(coords.latitude), lng: coarse(coords.longitude) }), reject,
+    { enableHighAccuracy: false, timeout: 10_000 }));
 }
 
 function CheckInForm({ token, court, onSaved }: { token: string; court: PublicCourt; onSaved: (status: LiveStatus | null) => void }) {
@@ -49,6 +50,9 @@ function CheckInForm({ token, court, onSaved }: { token: string; court: PublicCo
   const [issues, setIssues] = useState<CourtIssue[]>([]);
   const [message, setMessage] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // Bumped on cancel and unmount, so a location that arrives late is never sent.
+  const attempts = useRef(0);
+  useEffect(() => () => { attempts.current++; }, []);
   // The proximity check needs device location, which the native apps don't have a module for yet.
   if (Platform.OS !== "web") return <Text variant="caption">Check in from Courtside on the web. In-app check-ins are coming.</Text>;
   if (!open) return <>
@@ -62,14 +66,17 @@ function CheckInForm({ token, court, onSaved }: { token: string; court: PublicCo
   async function submit() {
     setBusy(true);
     setMessage(undefined);
+    const attempt = ++attempts.current;
     try {
       const proximity = await position();
+      if (attempt !== attempts.current) return;
       const status = await checkIn(token, court.id, { openCourts: count, waitMinutes: minutes, surfaceCondition: condition!,
         crowdedness: crowd!, courtIssues: issues }, proximity, bookingKey());
       onSaved(status);
       setOpen(false);
       setMessage("Check-in saved.");
     } catch (error) {
+      if (attempt !== attempts.current) return;
       setMessage(code(error) ? (error as Error).message : "We need your location once to confirm you're near the park.");
     } finally {
       setBusy(false);
@@ -87,7 +94,7 @@ function CheckInForm({ token, court, onSaved }: { token: string; court: PublicCo
       <Text variant="caption">Submitting shares your location once, rounded to about 1 km, to confirm you're nearby. It isn't stored.</Text>
       {message && <View accessibilityRole="alert"><Text>{message}</Text></View>}
       <Button disabled={!ready || busy} onPress={submit}>Share location and submit</Button>
-      <Button variant="ghost" onPress={() => setOpen(false)}>Cancel</Button>
+      <Button variant="ghost" onPress={() => { attempts.current++; setBusy(false); setOpen(false); }}>Cancel</Button>
     </View>
   );
 }

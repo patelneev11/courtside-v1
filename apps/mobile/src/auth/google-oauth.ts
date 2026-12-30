@@ -1,78 +1,82 @@
-import { Linking, Platform } from "react-native";
+import { Platform } from "react-native";
+import { apiBase } from "../api/client";
+import { startGoogleMobile } from "../api/google";
 import { sha256Base64Url } from "./sha256";
 
-export type GoogleCredential = { idToken: string; nonce: string };
-const authorize = "https://accounts.google.com/o/oauth2/v2/auth";
-const scope = "openid email profile";
-const storageKey = "courtside.google";
+export type GoogleCredential =
+  | { platform: "android"; mode: "id_token"; idToken: string; nonce: string }
+  | { platform: "ios"; mode: "pkce"; code: string; codeVerifier: string; redirectUri: string; nonce: string };
 
-// Android OAuth clients reject this custom-scheme redirect until "Custom URI scheme" is enabled for them
-// in Google Cloud Console.
-function clientId() {
-  return (Platform.OS === "web" ? process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
-    : Platform.OS === "ios" ? process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID
-      : process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID)?.trim();
-}
+type NativeGoogleAuth = {
+  /** Android Credential Manager. */
+  getIdToken: (serverClientId: string, nonce: string) => Promise<string | null>;
+  /** iOS ASWebAuthenticationSession. */
+  authorize: (url: string, callbackScheme: string) => Promise<string | null>;
+};
+const nativeAuth = () =>
+  (globalThis as { expo?: { modules?: { CourtsideGoogleAuth?: NativeGoogleAuth } } }).expo?.modules?.CourtsideGoogleAuth;
+
+// Android asks for a token addressed to the Web client; its own OAuth client is matched by package and signature.
+const clientId = () => (Platform.OS === "ios" ? process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID
+  : process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID)?.trim();
+
+/** Whether this native build can offer Google sign-in. */
+export const nativeGoogleReady = () => !!clientId() && !!nativeAuth();
 
 /** Unguessable value from the platform's secure generator: WebCrypto on web, Expo's native UUIDs on device. */
 function random() {
-  const native = (globalThis as { expo?: { uuidv4?: () => string } }).expo?.uuidv4;
-  const next = globalThis.crypto?.randomUUID?.bind(globalThis.crypto) ?? native;
-  return next ? next() + next() : undefined;
+  const uuid = (globalThis as { expo?: { uuidv4?: () => string } }).expo?.uuidv4;
+  const next = globalThis.crypto?.randomUUID?.bind(globalThis.crypto) ?? uuid;
+  if (!next) throw new Error("No secure random source");
+  return next() + next();
 }
 
-/** The redirect carries the reply in the fragment (web) or query (native). */
-const params = (url: string) => new URLSearchParams(url.slice(url.search(/[?#]/) + 1));
-
-/** On web, the credential Google sent back to this page, if the person is returning from it. */
-export function returnedGoogleCredential(): GoogleCredential | undefined {
-  if (Platform.OS !== "web" || !window.location.hash.includes("id_token=")) return;
-  const reply = params(window.location.hash);
-  const saved = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "null") as { state: string; nonce: string } | null;
-  window.sessionStorage.removeItem(storageKey);
-  window.history.replaceState(null, "", window.location.pathname);
-  const idToken = reply.get("id_token");
-  return saved && idToken && reply.get("state") === saved.state ? { idToken, nonce: saved.nonce } : undefined;
-}
-
-let stopWaiting: (() => void) | undefined;
-
-/**
- * Starts Google sign-in. Returns false when this build has no Google client ID. Web leaves the page and
- * finishes in `returnedGoogleCredential`; devices use PKCE in the system browser and call `onCredential`.
- */
-export function startGoogleSignIn(onCredential: (credential: GoogleCredential) => void, onError: () => void) {
-  const id = clientId(), state = random(), nonce = random(), verifier = random();
-  if (!id || !state || !nonce || !verifier) return false;
-  if (Platform.OS === "web") {
-    window.sessionStorage.setItem(storageKey, JSON.stringify({ state, nonce }));
-    const query = new URLSearchParams({ client_id: id, redirect_uri: `${window.location.origin}/`,
-      response_type: "id_token", scope, state, nonce, prompt: "select_account" });
-    window.location.assign(`${authorize}?${query}`);
-    return true;
+/** Signs in with Google on a device. Resolves null when the person backs out. */
+export async function nativeGoogleCredential(): Promise<GoogleCredential | null> {
+  const id = clientId(), native = nativeAuth();
+  if (!id || !native) return null;
+  if (Platform.OS === "android") {
+    const { nonce } = await startGoogleMobile("android", "id_token");
+    const idToken = await native.getIdToken(id, nonce);
+    return idToken ? { platform: "android", mode: "id_token", idToken, nonce } : null;
   }
-  const redirect = `com.googleusercontent.apps.${id.replace(/\.apps\.googleusercontent\.com$/, "")}:/oauthredirect`;
-  stopWaiting?.();
-  const listener = Linking.addEventListener("url", ({ url }) => {
-    if (!url.startsWith(redirect)) return;
-    const reply = params(url);
-    if (reply.get("state") !== state) return;
-    listener.remove();
-    const code = reply.get("code");
-    if (!code) return onError();
-    fetch("https://oauth2.googleapis.com/token", {
-      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: id, code, code_verifier: verifier, redirect_uri: redirect,
-        grant_type: "authorization_code" }).toString(),
-    }).then(async (response) => {
-      const { id_token: idToken } = await response.json() as { id_token?: string };
-      if (!idToken) throw new Error("Google returned no ID token");
-      onCredential({ idToken, nonce });
-    }).catch(onError);
-  });
-  stopWaiting = () => listener.remove();
-  const query = new URLSearchParams({ client_id: id, redirect_uri: redirect, response_type: "code", scope, state, nonce,
-    code_challenge: sha256Base64Url(verifier), code_challenge_method: "S256" });
-  void Linking.openURL(`${authorize}?${query}`).catch(onError);
+  const { nonce } = await startGoogleMobile("ios", "pkce");
+  const scheme = `com.googleusercontent.apps.${id.replace(/\.apps\.googleusercontent\.com$/, "")}`;
+  const redirectUri = `${scheme}:/oauthredirect`;
+  const state = random(), codeVerifier = random();
+  const query = new URLSearchParams({ client_id: id, redirect_uri: redirectUri, response_type: "code",
+    scope: "openid email profile", state, nonce, code_challenge: sha256Base64Url(codeVerifier), code_challenge_method: "S256" });
+  const callback = await native.authorize(`https://accounts.google.com/o/oauth2/v2/auth?${query}`, scheme);
+  if (!callback) return null;
+  const [target, search = ""] = callback.split("#")[0].split(/\?(.*)/s);
+  const reply = new URLSearchParams(search);
+  const states = reply.getAll("state"), codes = reply.getAll("code"), errors = reply.getAll("error");
+  if (target !== redirectUri || states.length !== 1 || states[0] !== state || codes.length + errors.length !== 1) {
+    throw new Error("Google sign-in reply did not match");
+  }
+  if (errors[0] === "access_denied") return null;
+  const code = codes[0];
+  if (!code) throw new Error("Google sign-in reply did not match");
+  return { platform: "ios", mode: "pkce", code, codeVerifier, redirectUri, nonce };
+}
+
+/** Web: the API runs the whole OAuth exchange and returns here with a session cookie. */
+export async function startWebGoogle() {
+  const url = `${apiBase()}/api/v1/auth/google/start?returnTo=%2F`;
+  // A navigation would show a server without Google as raw JSON, so ask first.
+  const probe = await fetch(url, { redirect: "manual", credentials: "include" });
+  if (probe.type !== "opaqueredirect" && !probe.ok) return false;
+  window.location.assign(url);
   return true;
+}
+
+/** Where the API's Google callback sent the browser, if it has something to tell the sign-in screen. */
+export function webGoogleReturn() {
+  if (Platform.OS !== "web") return undefined;
+  const { pathname, search } = window.location;
+  const error = pathname === "/sign-in" ? new URLSearchParams(search).get("error") : null;
+  const registration = pathname === "/auth/google/complete";
+  if (!error && !registration) return undefined;
+  window.history.replaceState(null, "", "/");
+  return { error, registration };
 }

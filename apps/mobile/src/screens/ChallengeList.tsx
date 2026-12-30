@@ -20,7 +20,7 @@ function ChallengeCard({ token, isMinor, userId, challenge }: { token: string; i
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const mine = standings.data?.myEntry;
-  const enrolled = joined ?? !!mine;
+  const enrolled = joined ?? !!standings.data?.myEnrollment;
   const ends = new Date(challenge.endsAt).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
   async function toggle() {

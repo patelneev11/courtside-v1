@@ -11,7 +11,11 @@ export type ChallengeEntry = {
   rank: number; playerId: string; displayName: string; score: number; unit: ChallengeUnit;
   achievedAt: string; verifiedActivityCount: number;
 };
-export type Standings = { items: ChallengeEntry[]; nextCursor: string | null; myEntry: ChallengeEntry | null };
+export type Standings = {
+  items: ChallengeEntry[]; nextCursor: string | null; myEntry: ChallengeEntry | null;
+  /** Present whenever the viewer is enrolled, ranked or not. */
+  myEnrollment: { challengeId: string; joinedAt: string; status: "enrolled" } | null;
+};
 
 const challenge = (id: string) => `/challenges/${encodeURIComponent(id)}`;
 

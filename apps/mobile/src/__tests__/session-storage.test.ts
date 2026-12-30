@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { afterEach, expect, it, vi } from "vitest";
+import { cookieSession } from "../api/client";
 import { clearAccessToken, readAccessToken, storeAccessToken } from "../api/session-storage";
 
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
@@ -11,27 +12,33 @@ vi.mock("expo-secure-store", () => ({
 afterEach(() => {
   vi.restoreAllMocks();
   sessionStorage.clear();
+  localStorage.clear();
   vi.clearAllMocks();
 });
 
-it("restores and clears a browser tab's session across module reloads", async () => {
+it("remembers a web cookie session across module reloads without storing any token", async () => {
   vi.mocked(Platform).OS = "web";
+  expect(await readAccessToken()).toBeNull();
+  sessionStorage.setItem("courtside.session", "legacy-bearer");
   expect(await readAccessToken()).toBeNull();
   await storeAccessToken("web-session");
   vi.resetModules();
   const reloaded = await import("../api/session-storage");
-  expect(await reloaded.readAccessToken()).toBe("web-session");
+  expect(await reloaded.readAccessToken()).toBe(cookieSession);
+  expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("web-session");
   await reloaded.clearAccessToken();
   expect(await reloaded.readAccessToken()).toBeNull();
-  expect(localStorage.getItem("courtside.session")).toBeNull();
+  expect(sessionStorage.getItem("courtside.session")).toBeNull();
   expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 });
 
 it("treats blocked browser storage as an unavailable session cache", async () => {
   vi.mocked(Platform).OS = "web";
-  vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
-    throw new DOMException("Storage is blocked", "SecurityError");
-  });
+  for (const storage of ["sessionStorage", "localStorage"] as const) {
+    vi.spyOn(window, storage, "get").mockImplementation(() => {
+      throw new DOMException("Storage is blocked", "SecurityError");
+    });
+  }
   await expect(readAccessToken()).resolves.toBeNull();
   await expect(storeAccessToken("web-session")).resolves.toBeUndefined();
   await expect(clearAccessToken()).resolves.toBeUndefined();

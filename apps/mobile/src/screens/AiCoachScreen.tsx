@@ -7,10 +7,11 @@ import {
   createClipJob, createClipUpload, deleteClip, deleteClipJob, getClipJob, grantAiCoachConsent, revokeAiCoachConsent,
   type ClipJob, type ClipUpload,
 } from "../api/ai-coach";
+import { ApiError } from "../api/client";
 import { bookingKey } from "./booking-attempt";
 import { ClipFeedbackView } from "./ClipFeedbackView";
 import { pickClip, type PickedClip } from "./clip-picker";
-import { clipLimits, clipPolicy, clipSize, fetchConsentNotice, type ConsentNotice } from "./clip-policy";
+import { clipLimits, clipAllowed, clipPolicy, clipSize, fetchConsentNotice, type ConsentNotice } from "./clip-policy";
 import { readClipRecord, writeClipRecord, type ClipRecord, type OwnedClip } from "./clip-store";
 import { putClip } from "./clip-transfer";
 import {
@@ -74,7 +75,13 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   const [noticeRevision, setNoticeRevision] = useState(0);
   const [record, setRecord] = useState<ClipRecord>();
   const [checks, setChecks] = useState({ video: false, health: false });
-  const [consented, setConsented] = useState(false);
+  const [consented, setConsentState] = useState(false);
+  // Read at the upload boundary, where a revocation must be seen before the next render.
+  const consentNow = useRef(false);
+  const setConsented = useCallback((value: boolean) => {
+    consentNow.current = value;
+    setConsentState(value);
+  }, []);
   const [clip, setClip] = useState<PickedClip>();
   const [clipError, setClipError] = useState<string>();
   const [work, setWork] = useState<"consent" | "preparing" | "uploading" | "starting">();
@@ -236,10 +243,11 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       const picked = await pickClip(policy.contentTypes);
       if (!picked) return;
       attempt.current = { uploadKey: bookingKey(), jobKey: bookingKey() };
+      // Checked before the clip is shown as selected, so it can't be submitted unchecked.
+      const invalid = !await clipAllowed(picked, policy);
       setClip(picked);
       setNotice(undefined);
       setAnnouncement(undefined);
-      const invalid = !policy.contentTypes.includes(picked.type) || picked.size < 1 || picked.size > policy.maxBytes;
       setClipError(invalid ? refusals.CLIP_INVALID : undefined);
       if (record?.jobKey) remember({ uploadId: record.uploadId });
       if (record?.jobId && !invalid) {
@@ -288,6 +296,10 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
   async function submit() {
     if (work || submitWaiting) return;
     setNotice(undefined);
+    if (!consentNow.current) {
+      refuse(new ApiError(403, "CONSENT_REQUIRED", "Consent required."));
+      return;
+    }
     if (record?.uploadId && record.jobKey) {
       await admit(record.uploadId, record.jobKey);
       setWork(undefined);
@@ -296,7 +308,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     const current = attempt.current;
     if (!clip || !current || clipError) return;
     const run = ++runs.current;
-    const canceled = () => runs.current !== run;
+    const canceled = () => runs.current !== run || !consentNow.current;
     try {
       if (current.upload && Date.parse(current.upload.expiresAt) <= Date.now()) {
         current.upload = undefined;
@@ -324,6 +336,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
       transfer.current = sending;
       await sending.done;
       transfer.current = undefined;
+      if (canceled()) return;
       await admit(current.upload.id, current.jobKey);
     } catch (cause) {
       if (canceled()) return;
@@ -338,7 +351,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
         refuse(cause);
       }
     } finally {
-      if (!canceled()) {
+      if (runs.current === run) {
         setWork(undefined);
         setProgress(undefined);
       }
@@ -442,6 +455,7 @@ export function AiCoachScreen({ token, userId, isMinor, active = true, onSeePlan
     setRestricted(code);
   }, []);
   const loseConsent = useCallback(() => {
+    if (transfer.current) stopTransfer();
     setFeedback(false);
     setConsented(false);
     setWithdrawn(true);

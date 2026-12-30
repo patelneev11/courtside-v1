@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
@@ -87,7 +87,7 @@ it("groups city court rows into parks", () => {
 it("falls back to the city directory and hides live features the server does not have", async () => {
   directoryRoutes();
   const book = vi.fn();
-  view(<CourtsScreen token="t" eligible ownName="Me" onBookClub={book} />);
+  view(<CourtsScreen token="t" eligible onBookClub={book} />);
   expect(await screen.findByText("3 courts in 2 parks")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Alexander Hamilton, 2 courts" }));
   expect(screen.getByText("Surface: Not listed")).toBeTruthy();
@@ -157,27 +157,12 @@ it("starts on Chicago and says the other cities are not live", async () => {
   expect(screen.getByText("New York City public courts are coming soon. Chicago is live now.")).toBeTruthy();
 });
 
-it("suggests opted-in Chicago players closest in Elo while matchmaking is unavailable", async () => {
-  directoryRoutes(() => page([
-    { rank: 1, displayName: "Far", courtsideRating: 1900 },
-    { rank: 2, displayName: "Me", courtsideRating: 1500 },
-    { rank: 3, displayName: "Close", courtsideRating: 1510 },
-  ]));
-  view(<CourtsScreen token="t" eligible ownName="Me" onBookClub={() => undefined} />);
-  const close = await screen.findByText("Close");
-  expect(close.compareDocumentPosition(screen.getByText("Far")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(screen.queryByText("Me")).toBeNull();
-});
-
-it("shows an empty partner list for an unranked city and hides partners from minors", async () => {
-  directoryRoutes(() => apiError("LEADERBOARD_SCOPE_NOT_FOUND", 404));
+it("never offers leaderboard players as partners when matchmaking is unavailable", async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => String(input).includes("data.cityofchicago.org")
+    ? Response.json([]) : Response.json({ error: { code: "NOT_FOUND", message: "no", details: {} } }, { status: 404 }));
   view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
-  expect(await screen.findByText("No ranked Chicago players yet.")).toBeTruthy();
-  cleanup();
-  fetchMock.mockClear();
-  view(<CourtsScreen token="t" eligible={false} onBookClub={() => undefined} />);
-  await screen.findByText("3 courts in 2 parks");
-  expect(screen.queryByText("Hitting partners near your Elo")).toBeNull();
+  expect(await screen.findByText("Hitting partner matching isn't available on this server yet.")).toBeTruthy();
+  expect(screen.queryByText("Match players")).toBeNull();
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes("leaderboards"))).toBe(false);
 });
 
@@ -212,6 +197,24 @@ it.each([
   expect(await screen.findByText("Session created.")).toBeTruthy();
   const create = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith("/runs") && init?.method === "POST")!;
   expect(JSON.parse(String(create[1]!.body))).toMatchObject({ startsAt, endsAt });
+});
+
+it("never sends a location that arrives after Cancel", async () => {
+  let arrive: (position: unknown) => void = () => {};
+  vi.stubGlobal("navigator", { geolocation: { getCurrentPosition: (done: typeof arrive) => { arrive = done; } } });
+  routes((url) => url.pathname.endsWith("/cities") ? page([{ citySlug: "chicago", city: "Chicago", cityStatus: "active" }])
+    : url.pathname.includes("/public-courts/") ? page() : page([park]));
+  view(<CourtsScreen token="t" eligible onBookClub={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Test Park, 4 courts/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
+  fireEvent.change(screen.getByLabelText("Open courts (0 to 4)", { exact: false }), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Wait in minutes", { exact: false }), { target: { value: "30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Surface: Wet" }));
+  fireEvent.click(screen.getByRole("button", { name: "Crowd: Full" }));
+  fireEvent.click(screen.getByRole("button", { name: "Share location and submit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await act(async () => arrive({ coords: { latitude: 41.9, longitude: -87.6 } }));
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/check-ins"))).toBe(false);
 });
 
 it("updates the map and keeps the park's report after a check-in", async () => {
@@ -352,7 +355,7 @@ it("joins a challenge and ranks verified entries", async () => {
   let joined = false;
   routes((url) => {
     if (url.pathname.endsWith("/enrollments")) { joined = true; return Response.json({ challengeId: "w" }, { status: 201 }); }
-    if (url.pathname.endsWith("/leaderboard")) return page(joined ? [entry] : [], { myEntry: joined ? entry : null });
+    if (url.pathname.endsWith("/leaderboard")) return page(joined ? [entry] : [], { myEntry: joined ? entry : null, myEnrollment: joined ? { challengeId: "w", joinedAt: "2030-01-01T00:00:00Z", status: "enrolled" } : null });
     return page([challenge]);
   });
   view(<ChallengeScreen token="t" userId="u" isMinor={false} active safetyRevision={0} activity={null} />);
@@ -360,6 +363,21 @@ it("joins a challenge and ranks verified entries", async () => {
   expect(await screen.findByText("Your rank #1 · 120 minutes")).toBeTruthy();
   expect(screen.getByText("Me (You)")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Leave challenge" })).toBeTruthy();
+});
+
+beforeEach(() => vi.stubEnv("EXPO_PUBLIC_APP_LINK_HOST", "courtside.example"));
+it("ignores links from other schemes and hosts", () => {
+  expect(parseAppLink("evil://app/play")).toBeUndefined();
+  expect(parseAppLink("https://evil.example/app/play")).toBeUndefined();
+  expect(parseAppLink("https://courtside.example.evil.test/sign-in")).toBeUndefined();
+});
+
+it("keeps an unranked enrolled player enrolled", async () => {
+  routes((url) => url.pathname.endsWith("/leaderboard")
+    ? page([], { myEntry: null, myEnrollment: { challengeId: "w", joinedAt: "2030-01-01T00:00:00Z", status: "enrolled" } })
+    : page([challenge]));
+  view(<ChallengeScreen token="t" userId="u" isMinor={false} active safetyRevision={0} activity={null} />);
+  expect(await screen.findByRole("button", { name: "Leave challenge" })).toBeTruthy();
 });
 
 it("says when the server has no challenges API", async () => {
@@ -371,11 +389,12 @@ it("says when the server has no challenges API", async () => {
 it("maps allowlisted app links and ignores unsafe next paths", () => {
   expect(parseAppLink("courtside://sign-in?plan=masters")).toEqual({ screen: "sign-in", tab: "Home" });
   expect(parseAppLink("https://courtside.example/sign-up?next=/app/public-courts")).toEqual({ screen: "sign-up", tab: "Courts" });
-  expect(parseAppLink("courtside://app/challenges")).toEqual({ screen: "app", tab: "Challenges" });
+  expect(parseAppLink("courtside://app/challenge")).toEqual({ screen: "app", tab: "Challenges" });
   for (const next of ["//evil.test", "https://evil.test/app/book", "/%2Fevil", "/app\\book"])
     expect(parseAppLink(`courtside://sign-in?next=${next}`)).toEqual({ screen: "sign-in", tab: "Home" });
   expect(parseAppLink("https://courtside.example/pricing")).toBeUndefined();
-  expect(parseAppLink("https://courtside.example/#state=s&id_token=t")).toEqual({ screen: "sign-in", tab: "Home" });
+  expect(parseAppLink("https://courtside.example/auth/google/complete")).toEqual({ screen: "sign-in", tab: "Home" });
+  expect(parseAppLink("https://courtside.example/#state=s&id_token=t")).toBeUndefined();
   expect(parseAppLink("https://courtside.example/#pricing")).toBeUndefined();
 });
 
@@ -407,8 +426,9 @@ it("has one marketing sign-in entry and answers pricing questions on demand", ()
   expect(screen.queryByText(/Grand Slam includes one month free/)).toBeNull();
 });
 
-it("sits the sign-in player down while the password is private and says Google sign-in is unavailable", () => {
-  view(<SignInScreen initialEmail="" accountCreated={false} onAuthenticated={vi.fn()} onSwitch={vi.fn()} />);
+it("sits the sign-in player down while the password is private and says Google sign-in is unavailable", async () => {
+  routes(() => apiError("GOOGLE_OAUTH_NOT_CONFIGURED", 503));
+  view(<SignInScreen initialEmail="" accountCreated={false} onAuthenticated={vi.fn()} onAgeBlocked={vi.fn()} onSwitch={vi.fn()} />);
   const password = screen.getByLabelText("Password, required");
   expect(screen.getByRole("img", { name: "Tennis player serving" })).toBeTruthy();
   fireEvent.focus(password);
@@ -421,5 +441,5 @@ it("sits the sign-in player down while the password is private and says Google s
   fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
   expect(screen.getByRole("img", { name: "Tennis player sitting down" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
-  expect(screen.getByText(/Google sign-in isn't available yet/)).toBeTruthy();
+  expect(await screen.findByText(/Google sign-in isn't available yet/)).toBeTruthy();
 });

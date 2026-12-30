@@ -1,4 +1,5 @@
-import { ApiError, apiRequest } from "./client";
+import { Platform } from "react-native";
+import { ApiError, apiRequest, cookieSession, setCsrfToken } from "./client";
 
 export { ApiError } from "./client";
 
@@ -47,14 +48,30 @@ export function bearerLogin(response: { status: number; data: unknown }): Bearer
   return result;
 }
 
+/**
+ * Web sessions live in an HttpOnly cookie, so no token ever reaches page scripts or storage. The rest of the app
+ * still receives a `BearerLogin`, holding the `cookieSession` marker in place of a token.
+ */
+export async function cookieRequest(path: string, body: object): Promise<BearerLogin> {
+  const { data: bootstrap } = await apiRequest<{ csrfToken?: string }>("/auth/csrf", { token: cookieSession });
+  const { status, data } = await apiRequest<{ transport?: string; session?: Session & { csrfToken?: string } }>(
+    path, { method: "POST", token: cookieSession, csrf: bootstrap?.csrfToken, body: { ...body, transport: "cookie" } });
+  const session = data?.session;
+  if (data?.transport !== "cookie" || !isSession(session)) throw new ApiError(status, "INVALID_SESSION", "Invalid session response.");
+  setCsrfToken(session.csrfToken);
+  return { transport: "bearer", accessToken: cookieSession, session };
+}
+
 export async function signIn(input: SignInInput): Promise<BearerLogin> {
+  if (Platform.OS === "web") return cookieRequest("/auth/login", input);
   return bearerLogin(await apiRequest("/auth/login", { method: "POST", body: { ...input, transport: "bearer" } }));
 }
 
 export async function getSession(token: string): Promise<Session> {
   const response = await apiRequest("/auth/session", { token });
-  const session = response.data as Session | null;
+  const session = response.data as (Session & { csrfToken?: string }) | null;
   if (!isSession(session)) throw new ApiError(response.status, "INVALID_SESSION", "Invalid session response.");
+  if (token === cookieSession) setCsrfToken(session.csrfToken);
   return session;
 }
 

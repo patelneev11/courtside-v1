@@ -3,50 +3,16 @@ import { Pressable, ScrollView, View } from "react-native";
 import { Button, Input, Pill, Text, useTheme } from "@courtside/ui/native";
 import { spacing } from "@courtside/ui/tokens";
 import { listCities, listCourts, type City, type PublicCourt } from "../api/public-courts";
-import { listLeaderboard, listRatingHistory } from "../api/ratings";
-import { Card, useCardStyle } from "../design/glass";
+import { useCardStyle } from "../design/glass";
 import { Shimmer } from "../design/motion";
 import { CityMap } from "./courts/CityMap";
 import { CourtDetail } from "./courts/CourtDetail";
-import { availability, badges, courtCount, matchesCourt, matchesPlayer, playstyles, words, type CourtFilters, type PlayerFilters } from "./courts/court-facts";
-import { code, usePlayRead } from "./play-data";
+import { availability, badges, courtCount, matchesCourt, playstyles, words, type CourtFilters, type PlayerFilters } from "./courts/court-facts";
+import { usePlayRead } from "./play-data";
 import { PlayError } from "./PlayControls";
 import { RouteHeading } from "./RouteHeading";
 
 const pageSize = 12;
-
-function HittingPartners({ token, ownName, players }: { token: string; ownName?: string; players: PlayerFilters }) {
-  const read = useCallback(async () => {
-    const [mine, board] = await Promise.all([
-      listRatingHistory(token, { limit: 1 }),
-      listLeaderboard(token, { city: "Chicago", state: "IL" }, { limit: 100 }).catch((cause: unknown) => {
-        if (code(cause) === "LEADERBOARD_SCOPE_NOT_FOUND") return { items: [] };
-        throw cause;
-      }),
-    ]);
-    const gap = (rating: number) => Math.abs(rating - mine.courtsideRating);
-    return board.items.filter((item) => item.displayName !== ownName)
-      .sort((a, b) => gap(a.courtsideRating) - gap(b.courtsideRating));
-  }, [token, ownName]);
-  const partners = usePlayRead(read);
-  const shown = partners.data?.filter((player) => matchesPlayer(player, players)).slice(0, 3);
-  return (
-    <Card>
-      <View style={{ gap: spacing.md }}>
-        <Text variant="subheading">Hitting partners near your Elo</Text>
-        {partners.loading ? <Text>Loading players…</Text>
-          : partners.error || !partners.data ? <PlayError onRetry={partners.retry}>We couldn't load players.</PlayError>
-            : shown!.length ? shown!.map((player) => <View key={`${player.rank}-${player.displayName}`}
-              style={{ flexDirection: "row", justifyContent: "space-between", gap: spacing.md }}>
-              <Text variant="label">{player.displayName}</Text>
-              <Text variant="metric">{Math.round(player.courtsideRating)}</Text>
-            </View>) : <Text>{!partners.data.length ? "No ranked Chicago players yet."
-              : players.playstyle || players.utr.trim() ? "Playstyle and UTR aren't shared on this server yet." : "No ranked players match that Elo."}</Text>}
-        <Text variant="caption">From players who chose to appear on Chicago leaderboards. Playstyle matching and invites aren't available yet.</Text>
-      </View>
-    </Card>
-  );
-}
 
 const courtChips: { label: string; key: keyof CourtFilters; value: string | boolean }[] = [
   { label: "Open now", key: "open", value: "open" }, { label: "Full", key: "open", value: "full" },
@@ -93,7 +59,7 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
       <Text variant="label">{matches.reduce((sum, court) => sum + court.courtCount, 0)} courts in {matches.length} parks</Text>
       {!live && <Text variant="caption">This server doesn't report capacity, surface or conditions yet, so those filters have nothing to show.</Text>}
       <Input label="Search by park or neighborhood" value={search} onChangeText={(value) => narrow(value, filters)} />
-      {eligible && <View style={{ gap: spacing.sm }}>
+      {live && eligible && <View style={{ gap: spacing.sm }}>
         <Text variant="subheading">Match players</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }} accessibilityLabel="Playstyle">
           {playstyles.map((style) => <Pill key={style} selected={players.playstyle === style} accessibilityLabel={`Playstyle: ${words(style)}`}
@@ -101,7 +67,7 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
         </ScrollView>
         <Input label="Near UTR (±1)" value={players.utr} onChangeText={(utr) => onPlayers({ ...players, utr })} />
         <Input label="Near Elo (±150)" value={players.elo} onChangeText={(elo) => onPlayers({ ...players, elo })} />
-        <Text variant="caption">{live ? "Pick a park to see its players." : "Filters the hitting partners below."}</Text>
+        <Text variant="caption">Pick a park to see its players.</Text>
       </View>}
       {selected && <CourtDetail key={selected.id} token={token} court={selected} live={live} eligible={eligible}
         players={players} onClose={() => setSelectedId(undefined)}
@@ -133,8 +99,8 @@ function CourtList({ token, city, live, eligible, players, onPlayers }: {
   );
 }
 
-export function CourtsScreen({ token, eligible, ownName, onBookClub }: {
-  token: string; eligible: boolean; ownName?: string; onBookClub: () => void;
+export function CourtsScreen({ token, eligible, onBookClub }: {
+  token: string; eligible: boolean; onBookClub: () => void;
 }) {
   const read = useCallback(() => listCities(token), [token]);
   const cities = usePlayRead(read);
@@ -154,7 +120,7 @@ export function CourtsScreen({ token, eligible, ownName, onBookClub }: {
             {city?.cityStatus === "active" ? <>
               <CourtList key={city.citySlug} token={token} city={city} live={cities.data.live} eligible={eligible}
                 players={players} onPlayers={setPlayers} />
-              {!cities.data.live && eligible && <HittingPartners token={token} ownName={ownName} players={players} />}
+              {!cities.data.live && eligible && <Text variant="caption">Hitting partner matching isn't available on this server yet.</Text>}
             </> : <Text>{city?.city} public courts are coming soon. Chicago is live now.</Text>}
           </>}
       <Button variant="ghost" onPress={onBookClub}>Reserve a club court instead</Button>

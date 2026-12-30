@@ -1,120 +1,207 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ThemeProvider } from "@courtside/ui/native";
-import { Linking, Platform } from "react-native";
+import { Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { startGoogleSignIn } from "../auth/google-oauth";
+import { cookieSession } from "../api/client";
 import { sha256Base64Url } from "../auth/sha256";
 import { SignInScreen } from "../screens/SignInScreen";
 
+vi.mock("react-native", async (original) => ({ ...await original<typeof import("react-native")>(), findNodeHandle: () => null }));
+vi.mock("expo-secure-store", () => ({ setItemAsync: vi.fn(), getItemAsync: vi.fn(), deleteItemAsync: vi.fn(async () => undefined) }));
+
 const fetchMock = vi.fn();
+const getIdToken = vi.fn(), authorize = vi.fn();
 const account = { id: "u", name: "Sam", email: "sam@example.com", emailVerified: null, roles: ["player"], image: null,
   isMinor: false, createdAt: "2030-01-01T00:00:00Z", updatedAt: "2030-01-01T00:00:00Z" };
-const login = { transport: "bearer", accessToken: "t", session: { account, expiresAt: "2030-01-01T00:00:00Z" } };
+const session = { account, expiresAt: "2030-01-01T00:00:00Z" };
+const login = { transport: "bearer", accessToken: "t", session };
 const pending = { status: "pending_registration", pendingToken: "p", expiresAt: "2030-01-01T00:00:00Z",
   prefill: { email: "sam@example.com", name: "Sam", image: null } };
 const failure = (code: string, status: number) => Response.json({ error: { code, message: code, details: {} } }, { status });
+const started = () => Response.json({ nonce: "server-nonce", expiresAt: "2030-01-01T00:00:00Z" });
+const url = (call: number) => String(fetchMock.mock.calls[call]![0]);
+const sent = (call: number) => JSON.parse(fetchMock.mock.calls[call]![1].body);
+const original = Platform.OS;
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("expo", { uuidv4: () => "uuid", modules: { CourtsideGoogleAuth: { getIdToken, authorize } } });
   vi.stubEnv("EXPO_PUBLIC_API_URL", "https://sandbox.example.com");
+  vi.stubEnv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "web.apps.googleusercontent.com");
+  vi.stubEnv("EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID", "123-abc.apps.googleusercontent.com");
+  vi.stubEnv("EXPO_PUBLIC_TERMS_VERSION", "2026-12-v1");
 });
 afterEach(() => {
   cleanup();
+  Platform.OS = original;
+  vi.clearAllMocks();
   fetchMock.mockReset();
+  localStorage.clear();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
-  window.location.hash = "";
+  window.history.replaceState(null, "", "/");
 });
 
-function returnFromGoogle(response: Response) {
-  fetchMock.mockResolvedValueOnce(response);
-  window.sessionStorage.setItem("courtside.google", JSON.stringify({ state: "s", nonce: "n" }));
-  window.location.hash = "#id_token=idt&state=s";
-  const authenticated = vi.fn(async () => undefined);
-  render(<ThemeProvider mode="light"><SignInScreen initialEmail="" accountCreated={false} onAuthenticated={authenticated} onSwitch={vi.fn()} /></ThemeProvider>);
-  return authenticated;
+function view() {
+  const authenticated = vi.fn(async () => undefined), ageBlocked = vi.fn();
+  render(<ThemeProvider mode="light"><SignInScreen initialEmail="" accountCreated={false} onAuthenticated={authenticated}
+    onAgeBlocked={ageBlocked} onSwitch={vi.fn()} /></ThemeProvider>);
+  return { authenticated, ageBlocked };
 }
-const sent = (call: number) => JSON.parse(fetchMock.mock.calls[call]![1].body);
+const press = () => fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
+
+/** Android sign-in up to the server's answer to the ID token. */
+function onAndroid(response: Response) {
+  Platform.OS = "android";
+  getIdToken.mockResolvedValue("idt");
+  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(response);
+  const mounted = view();
+  press();
+  return mounted;
+}
+
+async function fillRegistration(dateOfBirth: string) {
+  expect(await screen.findByText("Finish creating your account")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Date of birth (YYYY-MM-DD)", { exact: false }), { target: { value: dateOfBirth } });
+  fireEvent.click(screen.getByRole("checkbox"));
+}
+const create = () => fireEvent.click(screen.getByRole("button", { name: "Create account" }));
 
 // Expected value from `openssl dgst -sha256`.
 it("computes the PKCE S256 challenge", () => {
   expect(sha256Base64Url("dBjftJeZ4CVP-mB92K27uhbUJU1gwzMTrSDw1YDBKjk")).toBe("GaNY_2CLuv0tOAhWRuy-k6NFJjHGaK4rqaMpyaV1umY");
 });
 
-it("sends web sign-in back to the root page", () => {
-  vi.stubEnv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "web.apps.googleusercontent.com");
-  const assign = vi.fn();
-  vi.stubGlobal("window", { location: { origin: "https://app.example", assign }, sessionStorage: { setItem: vi.fn() } });
-  expect(startGoogleSignIn(vi.fn(), vi.fn())).toBe(true);
-  expect(new URL(assign.mock.calls[0]![0]).searchParams.get("redirect_uri")).toBe("https://app.example/");
-});
-
-it("uses the reversed client ID redirect on Android", async () => {
-  vi.stubEnv("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID", "123-abc.apps.googleusercontent.com");
-  const redirect = "com.googleusercontent.apps.123-abc:/oauthredirect";
-  const platform = Platform.OS;
-  Platform.OS = "android";
-  const open = vi.spyOn(Linking, "openURL").mockResolvedValue(undefined);
-  let reply: (event: { url: string }) => void = () => {};
-  const listen = vi.spyOn(Linking, "addEventListener").mockImplementation((_, listener) => {
-    reply = listener as typeof reply;
-    return { remove: vi.fn() } as unknown as ReturnType<typeof Linking.addEventListener>;
-  });
-  try {
-    fetchMock.mockResolvedValueOnce(Response.json({ id_token: "idt" }));
-    const credential = vi.fn();
-    expect(startGoogleSignIn(credential, vi.fn())).toBe(true);
-    const request = new URL(open.mock.calls[0]![0]).searchParams;
-    expect(request.get("redirect_uri")).toBe(redirect);
-    reply({ url: `${redirect}?code=c&state=${request.get("state")}` });
-    await waitFor(() => expect(credential).toHaveBeenCalledWith({ idToken: "idt", nonce: request.get("nonce") }));
-    expect(new URLSearchParams(fetchMock.mock.calls[0]![1].body).get("redirect_uri")).toBe(redirect);
-  } finally {
-    Platform.OS = platform;
-    open.mockRestore();
-    listen.mockRestore();
-  }
-});
-
-it("says Google sign-in is unavailable without a client ID", () => {
-  render(<ThemeProvider mode="light"><SignInScreen initialEmail="" accountCreated={false} onAuthenticated={vi.fn()} onSwitch={vi.fn()} /></ThemeProvider>);
-  fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
-  expect(screen.getByText(/Google sign-in isn't available yet/)).toBeTruthy();
-  expect(fetchMock).not.toHaveBeenCalled();
-});
-
-it("signs an existing account in with the returned ID token", async () => {
-  const authenticated = returnFromGoogle(Response.json(login));
+it("uses a server nonce and a Credential Manager ID token for the Web client on Android", async () => {
+  const { authenticated } = onAndroid(Response.json(login));
   await waitFor(() => expect(authenticated).toHaveBeenCalledWith(login));
-  expect(String(fetchMock.mock.calls[0]![0])).toContain("/api/v1/auth/google/mobile");
-  expect(sent(0)).toEqual({ mode: "id_token", idToken: "idt", nonce: "n" });
+  expect(url(0)).toContain("/api/v1/auth/google/mobile/start");
+  expect(sent(0)).toEqual({ platform: "android", mode: "id_token" });
+  expect(getIdToken).toHaveBeenCalledWith("web.apps.googleusercontent.com", "server-nonce");
+  expect(sent(1)).toEqual({ platform: "android", mode: "id_token", idToken: "idt", nonce: "server-nonce" });
+  expect(authorize).not.toHaveBeenCalled();
 });
 
-it("collects age, role and terms before creating a new Google account", async () => {
-  const authenticated = returnFromGoogle(Response.json(pending, { status: 202 }));
-  expect(await screen.findByText("Finish creating your account")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-  expect(screen.getByText("Enter your date of birth.")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Date of birth (YYYY-MM-DD)", { exact: false }), { target: { value: "2000-01-02" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-  expect(screen.getByText("Accept the Terms and Privacy Policy to continue.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("checkbox"));
-  fetchMock.mockResolvedValueOnce(failure("ROLE_INELIGIBLE", 403));
-  fireEvent.click(screen.getByRole("button", { name: "I'm a coach" }));
-  fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-  expect(await screen.findByText("You must be at least 18 to create a coach account.")).toBeTruthy();
-  fetchMock.mockResolvedValueOnce(Response.json(login, { status: 201 }));
-  fireEvent.click(screen.getByRole("button", { name: "I'm a player" }));
-  fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+const redirect = "com.googleusercontent.apps.123-abc:/oauthredirect";
+const reply = (change: (state: string) => string) => async (request: string) => change(new URL(request).searchParams.get("state")!);
+
+it("posts the iOS code and verifier to Courtside, never to Google", async () => {
+  Platform.OS = "ios";
+  authorize.mockImplementation(reply((state) => `${redirect}?code=c&state=${state}`));
+  fetchMock.mockResolvedValueOnce(started()).mockResolvedValueOnce(Response.json(login));
+  const { authenticated } = view();
+  press();
   await waitFor(() => expect(authenticated).toHaveBeenCalledWith(login));
-  expect(sent(2)).toEqual({ pendingToken: "p", role: "player", dateOfBirth: "2000-01-02", name: "Sam", transport: "bearer", acceptedTerms: true });
+  const request = new URL(authorize.mock.calls[0]![0]).searchParams;
+  expect(request.get("nonce")).toBe("server-nonce");
+  const body = sent(1);
+  expect(body).toEqual({ platform: "ios", mode: "pkce", code: "c", codeVerifier: body.codeVerifier, redirectUri: redirect, nonce: "server-nonce" });
+  expect(request.get("code_challenge")).toBe(sha256Base64Url(body.codeVerifier));
+  expect(fetchMock.mock.calls.every(([target]) => String(target).startsWith("https://sandbox.example.com/"))).toBe(true);
 });
 
 it.each([
-  ["ACCOUNT_LINK_REQUIRED", 409, /Sign in with your password instead/],
+  ["a longer path", (state: string) => `${redirect}evil?code=c&state=${state}`],
+  ["a wrong state", () => `${redirect}?code=c&state=other`],
+  ["a repeated state", (state: string) => `${redirect}?code=c&state=${state}&state=${state}`],
+  ["both a code and an error", (state: string) => `${redirect}?code=c&error=x&state=${state}`],
+])("refuses an iOS callback with %s", async (_, change) => {
+  Platform.OS = "ios";
+  authorize.mockImplementation(reply(change));
+  fetchMock.mockResolvedValueOnce(started());
+  view();
+  press();
+  expect(await screen.findByText("Google sign-in didn't finish. Try again.")).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("asks the API whether web sign-in is available before leaving the page", async () => {
+  fetchMock.mockResolvedValueOnce(failure("GOOGLE_OAUTH_NOT_CONFIGURED", 503));
+  view();
+  press();
+  expect(await screen.findByText(/Google sign-in isn't available yet/)).toBeTruthy();
+  expect(url(0)).toBe("https://sandbox.example.com/api/v1/auth/google/start?returnTo=%2F");
+});
+
+it("says Google sign-in is unavailable on a device build without a client ID", async () => {
+  Platform.OS = "android";
+  vi.stubEnv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "");
+  view();
+  press();
+  expect(await screen.findByText(/Google sign-in isn't available yet/)).toBeTruthy();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("keeps the pending token in secure storage and sends the active terms version", async () => {
+  const { authenticated } = onAndroid(Response.json(pending, { status: 202 }));
+  expect(await screen.findByText("Terms of Service and Privacy Policy, version 2026-12-v1.")).toBeTruthy();
+  expect(SecureStore.setItemAsync).toHaveBeenCalledWith("courtside.google.pending", "p");
+  const player = screen.getByRole("radio", { name: "I'm a player" }), coach = screen.getByRole("radio", { name: "I'm a coach" });
+  expect([player.getAttribute("aria-checked"), coach.getAttribute("aria-checked")]).toEqual(["true", "false"]);
+  fireEvent.click(coach);
+  expect(coach.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(player);
+  vi.mocked(SecureStore.getItemAsync).mockResolvedValue("p");
+  create();
+  expect(screen.getByText("Enter your date of birth.")).toBeTruthy();
+  await fillRegistration("2000-01-02");
+  fetchMock.mockResolvedValueOnce(Response.json(login, { status: 201 }));
+  vi.mocked(SecureStore.deleteItemAsync).mockClear();
+  create();
+  await waitFor(() => expect(authenticated).toHaveBeenCalledWith(login));
+  expect(sent(2)).toEqual({ pendingToken: "p", role: "player", dateOfBirth: "2000-01-02", name: "Sam", transport: "bearer",
+    acceptedTerms: true, termsVersion: "2026-12-v1" });
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("courtside.google.pending");
+});
+
+it.each(["AGE_INELIGIBLE", "ROLE_INELIGIBLE", "CSRF_INVALID"])("discards the registration after %s", async (code) => {
+  const { ageBlocked } = onAndroid(Response.json(pending, { status: 202 }));
+  await fillRegistration("2000-01-02");
+  fetchMock.mockResolvedValueOnce(failure(code, 403));
+  vi.mocked(SecureStore.deleteItemAsync).mockClear();
+  create();
+  await waitFor(() => expect(screen.queryByText("Finish creating your account")).toBeNull());
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("courtside.google.pending");
+  expect(ageBlocked).toHaveBeenCalledTimes(code === "AGE_INELIGIBLE" ? 1 : 0);
+});
+
+it("blocks an under-13 birth date before sending it", async () => {
+  const { ageBlocked } = onAndroid(Response.json(pending, { status: 202 }));
+  await fillRegistration(`${new Date().getUTCFullYear() - 5}-01-01`);
+  create();
+  await waitFor(() => expect(ageBlocked).toHaveBeenCalled());
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Finish creating your account")).toBeNull();
+});
+
+it.each([
+  ["ACCOUNT_LINK_REQUIRED", 409, /then link Google from your account settings/],
   ["GOOGLE_OAUTH_NOT_CONFIGURED", 503, /isn't available yet/],
 ])("explains %s", async (code, status, text) => {
-  const authenticated = returnFromGoogle(failure(code, status));
+  const { authenticated } = onAndroid(failure(code, status));
   expect(await screen.findByText(text)).toBeTruthy();
   expect(authenticated).not.toHaveBeenCalled();
+});
+
+it("finishes a web registration with the cookie and CSRF token only", async () => {
+  window.history.replaceState(null, "", "/auth/google/complete");
+  const { authenticated } = view();
+  await fillRegistration("2000-01-02");
+  fetchMock.mockResolvedValueOnce(Response.json({ csrfToken: "boot" }))
+    .mockResolvedValueOnce(Response.json({ transport: "cookie", session: { ...session, csrfToken: "c" } }, { status: 201 }));
+  create();
+  await waitFor(() => expect(authenticated).toHaveBeenCalledWith({ transport: "bearer", accessToken: cookieSession, session: { ...session, csrfToken: "c" } }));
+  const [, init] = fetchMock.mock.calls[1]!;
+  expect(init.credentials).toBe("include");
+  expect(init.headers["X-CSRF-Token"]).toBe("boot");
+  expect(init.headers.Authorization).toBeUndefined();
+  expect(sent(1)).toEqual({ role: "player", dateOfBirth: "2000-01-02", transport: "cookie", acceptedTerms: true, termsVersion: "2026-12-v1" });
+});
+
+it("explains an error the web callback returns with", async () => {
+  window.history.replaceState(null, "", "/sign-in?error=ACCOUNT_LINK_REQUIRED");
+  view();
+  expect(await screen.findByText(/then link Google from your account settings/)).toBeTruthy();
+  expect(window.location.pathname).toBe("/");
 });

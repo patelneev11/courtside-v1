@@ -68,12 +68,13 @@ export function CityMap({ courts, selected, onSelect }: {
                 <Pressable key={court.id} accessibilityRole="button" accessibilityState={{ selected: active }}
                   accessibilityLabel={["Map pin", court.parkName, courtCount(court.courtCount), state.label].filter(Boolean).join(", ")}
                   onPress={() => onSelect(court.id)}
-                  style={{ position: "absolute", left: x * mapWidth - 14, top: y * mapHeight - 14, width: 28, height: 28,
+                  style={{ position: "absolute", left: x * mapWidth - minTouchTarget / 2, top: y * mapHeight - minTouchTarget / 2,
+                    width: minTouchTarget, height: minTouchTarget,
                     alignItems: "center", justifyContent: "center", zIndex: active ? 2 : 1 }}>
                   <View style={{ width: size, height: size, borderRadius: size / 2, borderWidth: active ? 4 : 2,
                     borderColor: active ? colors.ink : colors.surface,
                     backgroundColor: state.kind === "full" ? colors.punch : state.kind === "open" ? "#2F8F62" : colors.clay }} />
-                  {level > 0 && state.short && <View pointerEvents="none" style={{ position: "absolute", top: 24, width: 72, alignItems: "center" }}>
+                  {level > 0 && state.short && <View pointerEvents="none" style={{ position: "absolute", top: 32, width: 72, alignItems: "center" }}>
                     <Label style={[inter(700), { fontSize: 10, lineHeight: 14, color: colors.ink, backgroundColor: colors.surface,
                       paddingHorizontal: 4, borderRadius: 4, overflow: "hidden" }]}>{state.short}</Label>
                   </View>}

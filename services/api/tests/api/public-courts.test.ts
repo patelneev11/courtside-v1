@@ -215,6 +215,26 @@ it("rejects runs longer than six hours and accepts exactly six hours", async () 
   expect((await request(`${path}/runs`, "POST", actor, { ...input, endsAt: endsAt(max) })).status).toBe(201);
 });
 
+it("replays a run creation after the scheduled start but rejects a new request", async () => {
+  const actor = await player();
+  const target = `${path}/runs`;
+  const key = randomUUID();
+  const input = { ...timeInput(), startsAt: new Date(Date.now() + 30_000).toISOString(), format: "singles", maxPlayers: 2 };
+  const created = await request(target, "POST", actor, input, key);
+  expect(created.status).toBe(201);
+  const saved = await created.json();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(input.startsAt) + 1);
+  try {
+    const replay = await request(target, "POST", actor, input, key);
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual(saved);
+    await error(await request(target, "POST", actor, input), 400, "VALIDATION_ERROR");
+    expect(store.createRun).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("rate-limits join submissions per player but does not charge idempotent retries", async () => {
   const actor = await player();
   const key = randomUUID();

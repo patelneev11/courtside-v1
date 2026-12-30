@@ -109,11 +109,13 @@ export function publicCourtRoutes({ store, receipts, competition }: PublicCourtO
     }
     if (creatingRun) {
       const input = parse(runInput, await ctx.readJson());
-      if (Date.parse(input.startsAt) <= now || (input.format === "group"
-        && (court.maxGroupRunPlayers === null || input.maxPlayers > court.maxGroupRunPlayers))) {
-        throw new ApiError("VALIDATION_ERROR");
-      }
-      return mutate(writeContext, input, async () => created(await store.createRun(courtId, actor.id, input)));
+      return mutate(writeContext, input, async () => {
+        if (Date.parse(input.startsAt) <= now || (input.format === "group"
+          && (court.maxGroupRunPlayers === null || input.maxPlayers > court.maxGroupRunPlayers))) {
+          throw new ApiError("VALIDATION_ERROR");
+        }
+        return created(await store.createRun(courtId, actor.id, input));
+      });
     }
     if (listingRuns) {
       const page = parse(publicCourtPageQuery, query(ctx.url));

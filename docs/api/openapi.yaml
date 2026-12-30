@@ -262,14 +262,19 @@ paths:
       summary: Start Google sign-in in a browser
       description: >-
         Generates cryptographically random state, nonce and PKCE code_verifier for the
-        OAuth authorization code flow. Stores the transaction and validated returnTo
-        in the short-lived browser cookie.
+        OAuth authorization code flow. Uses authenticated encryption (AEAD) to store
+        the transaction and validated returnTo in the browser cookie; the code_verifier
+        is never stored in plaintext in the cookie.
       security: []
       parameters:
         - name: returnTo
           in: query
-          description: Same-origin path beginning with /. The server rejects external URLs, protocol-relative paths and other values that would redirect off origin.
-          schema: { type: string, pattern: '^/(?!/)', default: / }
+          description: >-
+            Same-origin path beginning with a single /. The server rejects URL
+            schemes, protocol-relative paths, backslashes and control characters
+            (U+0000–U+001F and U+007F), and verifies that the resolved redirect
+            stays on the same origin.
+          schema: { type: string, pattern: '^/(?![/\\])[^\u0000-\u001F\u007F\\]*$', maxLength: 2048, default: / }
       responses:
         '302':
           description: Redirect to the Google authorization endpoint.
@@ -281,7 +286,7 @@ paths:
                 code_challenge_method=S256.
               schema: { type: string, format: uri }
             Set-Cookie:
-              description: Short-lived __Host-courtside-google-oauth transaction cookie (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain).
+              description: AEAD-encrypted __Host-courtside-google-oauth transaction cookie (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain). Maximum lifetime is 10 minutes, enforced by the server.
               schema: { type: string }
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -310,15 +315,15 @@ paths:
         - name: state
           in: query
           required: true
-          schema: { type: string, minLength: 1 }
+          schema: { type: string, minLength: 1, maxLength: 256 }
         - name: code
           in: query
           description: Authorization code returned by Google on consent.
-          schema: { type: string, minLength: 1 }
+          schema: { type: string, minLength: 1, maxLength: 2048 }
         - name: error
           in: query
           description: OAuth error returned by Google instead of an authorization code.
-          schema: { type: string, minLength: 1 }
+          schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         '302':
           description: >-
@@ -337,9 +342,9 @@ paths:
             Set-Cookie:
               description: >-
                 Clears the transaction cookie and, when applicable, sets the Auth.js
-                session cookie or the short-lived, signed, single-use
+                session cookie or the signed, server-enforced single-use
                 __Host-courtside-google-pending cookie (Secure, HttpOnly, SameSite=Lax,
-                Path=/, no Domain).
+                Path=/, no Domain; maximum lifetime 10 minutes).
               schema: { type: string }
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -358,7 +363,10 @@ paths:
       summary: Sign in or begin Google registration on mobile
       description: >-
         Verifies a Google ID token supplied directly or obtained by exchanging a PKCE
-        authorization code. Checks signature, iss, aud against GOOGLE_CLIENT_ID or
+        authorization code. Before exchanging a PKCE code, requires an exact
+        redirectUri match in the server-configured GOOGLE_MOBILE_REDIRECT_URIS
+        allowlist; otherwise returns 400 VALIDATION_ERROR. Checks signature,
+        iss, aud against GOOGLE_CLIENT_ID or
         GOOGLE_MOBILE_CLIENT_IDS, exp and the supplied nonce (required for id_token
         mode), and requires email_verified to be true. Resolves an existing Google sub
         link first; otherwise links only to an account with matching normalized email
@@ -408,8 +416,13 @@ paths:
       description: >-
         Requires age eligibility, a player or coach role, and acceptance of the Terms
         and Privacy Policy before account creation. Rejects applicants under 13 and
-        coach applicants under 18. Consumes the pending registration on success and
-        starts a session using the requested transport. Cookie transport requires an
+        coach applicants under 18. Never persists or logs dateOfBirth; stores only
+        age_screened_at and is_minor from age screening. Accounts for players aged
+        13–17 default to private profile, participation and location settings.
+        The server rejects expired, revoked or used pending credentials and consumes
+        the credential atomically with account creation, preventing replay of either
+        the pending cookie or the bearer pendingToken. Starts a session using the
+        requested transport. Cookie transport requires an
         allowlisted browser Origin and the X-CSRF-Token from GET /auth/csrf with its
         matching cookie. Bearer transport does not use cookies.
       security: []
@@ -3019,24 +3032,31 @@ components:
       required: [mode, idToken, nonce]
       properties:
         mode: { type: string, const: id_token }
-        idToken: { type: string, minLength: 1, writeOnly: true }
-        nonce: { type: string, minLength: 1 }
+        idToken: { type: string, minLength: 1, maxLength: 4096, writeOnly: true }
+        nonce: { type: string, minLength: 1, maxLength: 256 }
     GoogleMobilePkceInput:
       type: object
       additionalProperties: false
       required: [mode, code, codeVerifier, redirectUri]
       properties:
         mode: { type: string, const: pkce }
-        code: { type: string, minLength: 1, writeOnly: true }
-        codeVerifier: { type: string, minLength: 1, writeOnly: true }
-        redirectUri: { type: string, format: uri }
-        nonce: { type: string, minLength: 1 }
+        code: { type: string, minLength: 1, maxLength: 2048, writeOnly: true }
+        codeVerifier: { type: string, minLength: 43, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$', writeOnly: true }
+        redirectUri:
+          type: string
+          format: uri
+          description: Must exactly match an entry in the server-configured GOOGLE_MOBILE_REDIRECT_URIS allowlist. Other values are rejected with 400 VALIDATION_ERROR.
+        nonce: { type: string, minLength: 1, maxLength: 256 }
     GooglePendingRegistrationResult:
       type: object
       required: [status, pendingToken, expiresAt, prefill]
       properties:
         status: { type: string, const: pending_registration }
-        pendingToken: { type: string, minLength: 1, description: Short-lived single-use credential to complete Google registration. }
+        pendingToken:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Server-enforced single-use credential to complete Google registration. Expires within 10 minutes and can be revoked by the server.
         expiresAt: { type: string, format: date-time }
         prefill:
           type: object
@@ -3054,13 +3074,18 @@ components:
         pendingToken:
           type: string
           minLength: 1
+          maxLength: 2048
           writeOnly: true
           description: Required for bearer transport. For cookie transport the server reads the credential from __Host-courtside-google-pending.
         role: { type: string, enum: [player, coach] }
-        dateOfBirth: { type: string, format: date, writeOnly: true }
+        dateOfBirth:
+          type: string
+          format: date
+          writeOnly: true
+          description: Used only for server-side age screening. Never persisted or logged; only age_screened_at and is_minor are stored.
         acceptedTerms: { type: boolean, const: true, description: Acceptance of the Terms and Privacy Policy. }
-        termsVersion: { type: string }
-        name: { type: string }
+        termsVersion: { type: string, maxLength: 64 }
+        name: { type: string, maxLength: 120 }
       if:
         properties:
           transport: { const: bearer }

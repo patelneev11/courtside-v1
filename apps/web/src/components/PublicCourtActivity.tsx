@@ -7,7 +7,7 @@ import { AuthError } from "@/lib/auth";
 import {
   courtConditions, courtCrowding, courtFormats, courtIssues, courtPlaystyles, getPublicCourt, partnerFormats, ratingSharing,
   type CreatePublicCourtRunInput, type MatchmakingCriteria, type PublicCourt, type PublicCourtLiveStatus,
-  type PublicCourtMatchmakingPreferences,
+  type PublicCourtMatchmakingPreferences, type PublicCourtRun,
 } from "@/lib/public-courts";
 import { useAccount } from "./AppShell";
 import { collect, Feedback, Panel, useResource } from "./Phase2";
@@ -130,7 +130,9 @@ function readRange(data: FormData, name: string, lower: number, upper: number) {
   return { min: Number(min), max: Number(max) };
 }
 
-function Runs({ court }: { court: PublicCourt }) {
+function Runs({ court, selectedRunId, selectRun }: {
+  court: PublicCourt; selectedRunId?: string; selectRun: (run: PublicCourtRun) => void;
+}) {
   const runs = useResource(() => collect((cursor) => activity.listRuns(court.id, { cursor })), court.id);
   const [format, setFormat] = useState<CreatePublicCourtRunInput["format"]>("singles");
   const [busy, setBusy] = useState<string>();
@@ -188,6 +190,7 @@ function Runs({ court }: { court: PublicCourt }) {
     void changeRun(async () => {
       const result = await activity.createRun(court.id, input, createKey.current ??= crypto.randomUUID());
       createKey.current = undefined;
+      if (input.matchmakingCriteria) selectRun(result);
       return result;
     }, "create", "Run created.");
   }
@@ -213,6 +216,9 @@ function Runs({ court }: { court: PublicCourt }) {
       <strong>{label(run.format)} · {label(run.status)}</strong>
       <div>{date(run.startsAt)} – {date(run.endsAt)}</div>
       <div>{run.joinedCount} / {run.maxPlayers} joined · {run.waitlistCount} on waitlist · {label(run.myStatus)}</div>
+      <div><button type="button" className="cs-action cs-link" aria-pressed={run.id === selectedRunId}
+        aria-label={`Matching players for ${label(run.format)} on ${dateTime.format(new Date(run.startsAt))}`}
+        onClick={() => selectRun(run)}>Matching players</button></div>
       <div>{run.myStatus !== "not_joined" ? <Button variant="secondary" loading={busy === run.id} disabled={!!busy}
         onPress={() => void changeRun(() => activity.leaveRun(court.id, run.id), run.id, "You left the run.")}>Leave run</Button> :
         (run.status === "open" || run.status === "full") && <Button variant="secondary" loading={busy === run.id} disabled={!!busy}
@@ -246,14 +252,16 @@ function Runs({ court }: { court: PublicCourt }) {
   </Panel>;
 }
 
-function Preferences({ courtId, initial }: { courtId: string; initial: PublicCourtMatchmakingPreferences }) {
+function Preferences({ courtId, initial, run, clearRun }: {
+  courtId: string; initial: PublicCourtMatchmakingPreferences; run?: PublicCourtRun; clearRun: () => void;
+}) {
   const [saved, setSaved] = useState(initial);
   const [optedIn, setOptedIn] = useState(initial.optedIn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
-  const partners = useResource(() => collect((cursor) => activity.findPartners(courtId, { cursor })),
-    saved.optedIn ? courtId : null);
+  const partners = useResource(() => collect((cursor) => activity.findPartners(courtId, { cursor, runId: run?.id })),
+    saved.optedIn ? JSON.stringify([courtId, run?.id]) : null);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -296,6 +304,10 @@ function Preferences({ courtId, initial }: { courtId: string; initial: PublicCou
       </fieldset>
     </form>
     <Feedback loading={busy ? "Saving preferences…" : undefined} error={error} status={status} />
+    {run && <div className="cs-row">
+      <Text>Matching players for {label(run.format)} · {date(run.startsAt)}. {!saved.optedIn && "Opt in to see matches for this run."}</Text>
+      <Button variant="secondary" onPress={clearRun}>Show all court partners</Button>
+    </div>}
     {saved.optedIn && <>
       <Text variant="label">Hitting partners</Text>
       {partners.loading && <Text>Loading hitting partners…</Text>}
@@ -306,7 +318,7 @@ function Preferences({ courtId, initial }: { courtId: string; initial: PublicCou
           {partner.playstyle && <div>{label(partner.playstyle)}</div>}
           {partner.courtsideRating != null && <div>Courtside Elo: {partner.courtsideRating}</div>}
           {partner.selfReportedUtr != null && <div>Self-reported UTR: {partner.selfReportedUtr}</div>}
-        </li>)}</ul> : <Text>No hitting partners found for this court.</Text>)}
+        </li>)}</ul> : <Text>{run ? "No hitting partners found for this run." : "No hitting partners found for this court."}</Text>)}
     </>}
   </>;
 }
@@ -319,6 +331,7 @@ export function PublicCourtActivity({ court }: { court: PublicCourt }) {
   const restriction = preferences.error instanceof AuthError &&
     (preferences.error.status === 401 || ["AGE_INELIGIBLE", "FORBIDDEN"].includes(preferences.error.code)) ? preferences.error : undefined;
   const [liveStatus, setLiveStatus] = useState<{ value: PublicCourtLiveStatus | null }>();
+  const [selectedRun, setSelectedRun] = useState<PublicCourtRun>();
   return <section className="cs-stack" aria-labelledby="public-court-activity">
     <h2 id="public-court-activity" tabIndex={-1}>{court.parkName}: live court activity</h2>
     <Panel>
@@ -333,12 +346,13 @@ export function PublicCourtActivity({ court }: { court: PublicCourt }) {
           detail.data && !preferences.loading && <CheckIn court={detail.data} update={(value) => setLiveStatus({ value })} />}
     </Panel>
     {eligible && detail.data && !restriction && <>
-      {!preferences.loading && <Runs court={detail.data} />}
+      {!preferences.loading && <Runs court={detail.data} selectedRunId={selectedRun?.id} selectRun={setSelectedRun} />}
       <Panel><Text variant="subheading">Public court matchmaking</Text>
         {preferences.loading && <Text>Loading matchmaking preferences…</Text>}
         {!!preferences.error && <><Feedback error={errorMessage(preferences.error, "Matchmaking preferences couldn’t be loaded.")} />
           <div><Button variant="secondary" onPress={preferences.retry}>Retry preferences</Button></div></>}
-        {preferences.data && <Preferences courtId={court.id} initial={preferences.data} />}
+        {preferences.data && <Preferences courtId={court.id} initial={preferences.data} run={selectedRun}
+          clearRun={() => setSelectedRun(undefined)} />}
       </Panel>
     </>}
   </section>;

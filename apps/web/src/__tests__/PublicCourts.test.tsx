@@ -134,6 +134,20 @@ it("explains denied location and out-of-radius check-in separately", async () =>
   expect(await screen.findByText("Check in within 2 km of this court.")).toBeTruthy();
 });
 
+it("loads hitting partners for the selected run and can return to court-wide results", async () => {
+  const { user, fetch } = await openLiveCourt((path) => {
+    if (path.endsWith("/matchmaking-preferences")) return Response.json({ ...defaultPreferences, optedIn: true });
+    if (path.endsWith("/runs")) return Response.json({ items: [futureRun], nextCursor: null });
+    if (path.includes("/matchmaking")) return Response.json({ items: [], nextCursor: null });
+  });
+  await screen.findByText("No hitting partners found for this court.");
+  await user.click(await screen.findByRole("button", { name: /Matching players for Singles/ }));
+  await screen.findByText("No hitting partners found for this run.");
+  expect(fetch.mock.calls.map(([path]) => path)).toContain(`/api/v1/public-courts/court/matchmaking?runId=${futureRun.id}`);
+  await user.click(screen.getByRole("button", { name: "Show all court partners" }));
+  await screen.findByText("No hitting partners found for this court.");
+});
+
 it("creates a run and displays the server's waitlist and leave results", async () => {
   const created = { ...futureRun, id: "new-run", format: "doubles", maxPlayers: 4, joinedCount: 1, status: "open", myStatus: "joined" };
   const { user, fetch } = await openLiveCourt((path, request) => {

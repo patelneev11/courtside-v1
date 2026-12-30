@@ -100,7 +100,7 @@ async function signIn(page, person) {
   await page.getByLabel("Password").fill(password);
   const [response] = await Promise.all([
     page.waitForResponse((r) => r.url() === web + "/api/v1/auth/login" && r.request().method() === "POST"),
-    page.getByRole("button", { name: "Sign in", exact: true }).click(),
+    page.getByRole("button", { name: /^(Sign in|Ace it)$/ }).click(),
   ]);
   assert.equal(response.status(), 200, "browser cookie login");
   await page.waitForURL("**/home");

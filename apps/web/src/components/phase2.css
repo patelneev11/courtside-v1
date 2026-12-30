@@ -91,7 +91,7 @@
   }
   .cs-grid > :nth-child(3n + 2) [data-courtside-card] { animation-delay: var(--cs-duration-instant); }
   .cs-grid > :nth-child(3n + 3) [data-courtside-card] { animation-delay: var(--cs-duration-fast); }
-  .cs-metric-pop { display: inline-block; animation: cs-metric-rise var(--cs-duration-normal) var(--cs-easing-spring); }
+  :is(.cs-metric-pop, [data-metric-pop]) { display: inline-block; animation: cs-metric-rise var(--cs-duration-normal) var(--cs-easing-spring); }
   .cs-dialog[open] { animation: cs-widget-reveal var(--cs-duration-normal) var(--cs-easing-spring); }
   .cs-shell-signed-in :is(.cs-feed-skeleton, .cs-play-skeleton, .cs-clip-skeleton span) {
     background-image: linear-gradient(105deg, transparent 28%, color-mix(in srgb, var(--cs-color-text) 14%, transparent) 50%, transparent 72%);
